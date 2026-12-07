@@ -1,0 +1,288 @@
+//! Wheel scrolling of the library list and the queue: port of the HTML engine (rollScroll / springAdv / stepAdv / bounce /
+//! edge glow). Wheel events over a list are taken out of the raw input, so egui's own scrolling never sees them.
+//! User override of the HTML (it multiplies by 10 only in a narrow strip at the right edge): the distance grows from
+//! WMUL at the middle of the pane to ES at the right edge.
+use eframe::egui;
+
+const SMT: f32 = 0.4;
+const HYS: f32 = 1.0;
+const WMUL: f32 = 1.5; // distance per wheel pixel, left half of the pane
+const MINV: f32 = 110.0;
+const ES: f32 = 10.0; // distance per wheel pixel at the right edge
+const RAMP_FROM: f32 = 0.5; // where the acceleration starts (0 = left edge, 1 = right edge)
+const LINE_PX: f32 = 100.0; // one wheel notch (what the browser reports on Windows)
+
+fn multiplier(fx: f32, es: f32) -> f32 {
+    let t = ((fx - RAMP_FROM) / (1.0 - RAMP_FROM)).clamp(0.0, 1.0);
+    WMUL + (es - WMUL) * t
+}
+
+pub struct Scroller {
+    area: egui::Rect,
+    layer: Option<egui::LayerId>,
+    off: f32, // offset the list really had last frame
+    max: f32,
+    pending: Vec<f32>,        // wheel pixels
+    running: bool,
+    first: bool,
+    pos: f32,
+    sp: f32,
+    sv: f32,
+    stp: f32,
+    tgt: f32,
+    tu: f32,
+    last: f32,
+    moved: f32,
+    bounced: bool,
+    lv: f32,
+    over: f32,
+    ov: f32,
+    springing: bool,
+    spring_first: bool,
+    es: f32, // multiplier at the right edge
+}
+
+impl Scroller {
+    pub fn new() -> Self {
+        Scroller {
+            area: egui::Rect::NOTHING,
+            layer: None,
+            off: 0.0,
+            max: 0.0,
+            pending: Vec::new(),
+            running: false,
+            first: false,
+            pos: 0.0,
+            sp: 0.0,
+            sv: 0.0,
+            stp: 0.0,
+            tgt: 0.0,
+            tu: 0.0,
+            last: 0.0,
+            moved: 0.0,
+            bounced: false,
+            lv: 0.0,
+            over: 0.0,
+            ov: 0.0,
+            springing: false,
+            spring_first: false,
+            es: ES,
+        }
+    }
+
+    /// Takes a wheel event if it belongs to this list.
+    pub fn wheel(&mut self, pos: egui::Pos2, top: Option<egui::LayerId>, unit: egui::MouseWheelUnit, dy: f32) -> bool {
+        if dy == 0.0 || self.max <= 1.0 || self.layer.is_none() || top != self.layer || !self.area.contains(pos) {
+            return false;
+        }
+        let px = match unit {
+            egui::MouseWheelUnit::Point => 1.0,
+            egui::MouseWheelUnit::Line => LINE_PX,
+            egui::MouseWheelUnit::Page => self.area.height(),
+        };
+        let fx = ((pos.x - self.area.left()) / self.area.width().max(1.0)).clamp(0.0, 1.0);
+        // egui: positive = towards the top; the HTML's deltaY is the other way round
+        self.pending.push(-dy * px * multiplier(fx, self.es));
+        true
+    }
+
+    /// Before the list is shown: returns the offset to set, if any. `req` (a jump from elsewhere) wins over the glide.
+    pub fn pre(&mut self, ctx: &egui::Context, req: Option<f32>) -> Option<f32> {
+        let dt = ctx.input(|i| i.stable_dt).min(0.05);
+        if req.is_some() {
+            self.running = false;
+            self.pending.clear();
+        }
+        for dy in std::mem::take(&mut self.pending) {
+            self.roll(dy);
+        }
+        let want = req.or_else(|| if self.running { self.step(dt) } else { None });
+        if self.springing {
+            let dt = if self.spring_first { 1.0 / 60.0 } else { dt };
+            self.spring_first = false;
+            self.over = (self.over + self.ov * dt).clamp(-110.0, 110.0);
+            self.ov -= (self.ov * 2.0 * 12.5 + self.over * 156.0) * dt;
+            if self.over.abs() < 0.3 {
+                self.over = 0.0;
+                self.ov = 0.0;
+                self.springing = false;
+            }
+        }
+        if self.running || self.springing {
+            ctx.request_repaint();
+        }
+        want
+    }
+
+    pub fn hide(&mut self) {
+        self.layer = None;
+    }
+
+    /// After the list is shown.
+    pub fn post(&mut self, layer: egui::LayerId, area: egui::Rect, content_h: f32, off: f32) {
+        self.layer = Some(layer);
+        self.area = area;
+        self.max = (content_h - area.height()).max(0.0);
+        self.off = off;
+    }
+
+    pub fn set_max_accel(&mut self, es: f32) {
+        self.es = es;
+    }
+
+    /// Overscroll in points; positive = pulled past the bottom (the rows are drawn that much higher).
+    pub fn over(&self) -> f32 {
+        self.over
+    }
+
+    fn bounce(&mut self, add: f32) {
+        self.ov = (self.ov + add * 25.0 * (1.0 - self.over.abs() / 110.0).max(0.0)).clamp(-3600.0, 3600.0);
+        if !self.springing {
+            self.springing = true;
+            self.spring_first = true;
+        }
+    }
+
+    fn roll(&mut self, dy: f32) {
+        let (off, lim) = (self.off, self.max);
+        if self.running && (off - self.last).abs() > 2.0 {
+            self.running = false;
+        }
+        if !self.running {
+            self.pos = off;
+            self.sp = off;
+            self.tgt = off;
+            self.tu = off;
+            self.last = off;
+            self.sv = 0.0;
+            self.stp = 0.0;
+            self.moved = 0.0;
+            self.bounced = false;
+            self.lv = 0.0;
+        }
+        let want = self.tu + dy;
+        self.tgt = want.clamp(0.0, lim);
+        let at_end = if want < self.tgt { off <= 0.5 } else { off >= lim - 0.5 };
+        if want != self.tgt && at_end {
+            self.bounce((want - self.tgt) * 0.8); // already at that end: bounce at once
+            self.tu = self.tgt;
+        } else {
+            self.tu = want.clamp(-3000.0, lim + 3000.0); // unclamped, so a fast glide reaches the end still moving
+        }
+        if !self.running {
+            self.running = true;
+            self.first = true;
+            self.sv = (self.tgt - self.pos) / SMT;
+        }
+    }
+
+    fn step(&mut self, dt: f32) -> Option<f32> {
+        if (self.off - self.last).abs() > 2.0 {
+            self.running = false; // something else moved the list (scrollbar, jump, new list): let that win
+            return None;
+        }
+        // the wheel event woke the app up: the first step is one normal frame
+        let dt = if self.first { dt.min(1.0 / 60.0) } else { dt };
+        self.first = false;
+        let mx = self.max;
+        self.tgt = self.tgt.min(mx);
+        if mx == 0.0 {
+            self.tu = self.tgt;
+        }
+        // critically damped spring towards the target
+        let w = 2.0 / SMT;
+        let c1 = self.sp - self.tu;
+        let c2 = self.sv + w * c1;
+        let e = (-w * dt).exp();
+        let p0 = self.sp;
+        let dir = if self.tu >= p0 { 1.0 } else { -1.0 };
+        let mv = MINV * dt;
+        self.sv = (c2 - w * (c1 + c2 * dt)) * e;
+        self.sp = self.tu + (c1 + c2 * dt) * e;
+        if (self.sp - p0) * dir >= 0.0 && (self.sp - p0) * dir < mv {
+            self.sp = p0 + dir * mv;
+            self.sv = dir * MINV;
+        }
+        if (self.tu - self.sp) * dir <= 0.0 || ((self.sp - self.tu).abs() < 0.05 && self.sv.abs() < 3.0) {
+            self.sp = self.tu;
+            self.sv = 0.0;
+        }
+        if self.sp < 0.0 || self.sp > mx {
+            let v = self.sv;
+            self.sp = if self.sp < 0.0 { 0.0 } else { mx };
+            self.sv = 0.0;
+            self.tu = self.sp;
+            self.tgt = self.sp;
+            self.bounce(if v < 0.0 { -1.0 } else { 1.0 } * (v.abs() * 0.012).max(70.0)); // reached an end still moving
+            self.bounced = true;
+        }
+        // whole-pixel stepper
+        let p_before = self.pos;
+        let mut k = self.stp;
+        let need = self.sp - self.pos;
+        if need - k > HYS {
+            k += 1.0;
+        } else if need - k < -HYS {
+            k -= 1.0;
+        }
+        if (need - k).abs() > 3.0 {
+            k = need.round();
+        }
+        if self.sp == self.tu && (self.tu - self.pos).abs() <= k.abs().max(1.5) {
+            self.pos = self.tu.round();
+            k = 0.0;
+        } else {
+            self.pos += k;
+        }
+        self.stp = k;
+        let done = self.sp == self.tu && self.pos == self.tu.round();
+        if done && self.tgt >= mx {
+            self.pos = mx;
+        }
+        self.pos = self.pos.clamp(0.0, mx);
+        self.moved += (self.pos - p_before).abs();
+        if dt > 0.0 && self.pos != p_before {
+            self.lv = (self.pos - p_before) / dt;
+        }
+        if done && !self.bounced && mx > 0.0 && self.moved > 2.0 && (self.pos >= mx - 0.5 || self.pos <= 0.5) {
+            self.bounced = true;
+            let sign = if self.pos <= 0.5 { -1.0 } else { 1.0 };
+            self.bounce(sign * (self.lv.abs() * 0.012).max(70.0)); // gliding to either end bounces
+        }
+        self.last = self.pos;
+        self.running = !done;
+        Some(self.pos)
+    }
+
+    /// Accent glow at the pulled edge: 90 px tall radial gradient (62 % of the width), centred in the pane (user; the HTML follows the pointer).
+    pub fn glow(&self, painter: &egui::Painter, area: egui::Rect, accent: egui::Color32) {
+        if self.over == 0.0 {
+            return;
+        }
+        let k = (self.over.abs() / 40.0).min(1.0);
+        let top = self.over < 0.0;
+        let h = 90.0 * (0.55 + 0.45 * k);
+        let rx = area.width() * 0.62;
+        let c = egui::pos2(area.center().x, if top { area.top() } else { area.bottom() });
+        let sy = if top { 1.0 } else { -1.0 };
+        let col = |a: f32| egui::Color32::from_rgba_unmultiplied(accent.r(), accent.g(), accent.b(), (a * k * 0.85 * 255.0).round() as u8);
+        const SEG: u32 = 32;
+        let mut m = egui::Mesh::default();
+        m.colored_vertex(c, col(0.6));
+        for (r, a) in [(0.48, 0.22), (0.74, 0.0)] {
+            for i in 0..=SEG {
+                let t = std::f32::consts::PI * i as f32 / SEG as f32;
+                m.colored_vertex(c + egui::vec2(t.cos() * rx * r, sy * t.sin() * h * r), col(a));
+            }
+        }
+        let ring = SEG + 1;
+        for i in 0..SEG {
+            let a = 1 + i;
+            let b = a + ring;
+            m.add_triangle(0, a, a + 1);
+            m.add_triangle(a, b, b + 1);
+            m.add_triangle(a, b + 1, a + 1);
+        }
+        painter.with_clip_rect(area.intersect(painter.clip_rect())).add(egui::Shape::mesh(m));
+    }
+}

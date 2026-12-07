@@ -1,0 +1,256 @@
+//! Folder scanner: walks the music folders, reads tags + duration with the own reader `tagread` (in parallel) for new or changed files only.
+//! v0.14c: for MP3 files the cover thumbnail is made in the same pass (the picture sits right behind the tag we just read).
+use crate::db::{self, Song};
+use std::collections::HashSet;
+use std::path::Path;
+use std::sync::mpsc::Sender;
+use std::time::UNIX_EPOCH;
+
+pub const AUDIO: [&str; 9] = ["mp3", "m4a", "aac", "wav", "ogg", "oga", "opus", "flac", "weba"];
+
+pub enum Msg {
+    Status(String),
+    Done { added: usize, removed: usize },
+}
+
+struct Found {
+    path: String,
+    size: u64,
+    mtime: i64,
+}
+
+fn walk(dir: &Path, out: &mut Vec<Found>) {
+    let Ok(rd) = std::fs::read_dir(dir) else { return };
+    for e in rd.flatten() {
+        let Ok(ft) = e.file_type() else { continue };
+        let name = e.file_name().to_string_lossy().into_owned();
+        if ft.is_dir() {
+            if !name.starts_with('.') {
+                walk(&e.path(), out);
+            }
+        } else if ft.is_file() {
+            let ext = name.rsplit_once('.').map(|x| x.1.to_lowercase()).unwrap_or_default();
+            if AUDIO.contains(&ext.as_str()) {
+                let Ok(md) = e.metadata() else { continue };
+                let mtime = md.modified().ok().and_then(|t| t.duration_since(UNIX_EPOCH).ok()).map_or(0, |d| d.as_millis() as i64);
+                out.push(Found { path: e.path().to_string_lossy().into_owned(), size: md.len(), mtime });
+            }
+        }
+    }
+}
+
+/// Raw bytes of an ID3 picture frame (`off`, `len` from `piclen`), read from the file.
+fn read_frame(path: &str, off: u64, len: u64) -> Option<Vec<u8>> {
+    use std::io::{Read, Seek, SeekFrom};
+    let mut f = std::fs::File::open(path).ok()?;
+    f.seek(SeekFrom::Start(off)).ok()?;
+    let mut v = Vec::with_capacity(len as usize);
+    f.take(len).read_to_end(&mut v).ok()?;
+    (v.len() as u64 == len).then_some(v)
+}
+
+/// Fallback for files the own reader cannot parse (wav, aac, weba, unsynchronised ID3, damage): lofty, relaxed, no cover bytes.
+fn lofty_read(path: &str) -> Option<crate::tagread::Info> {
+    use lofty::config::{ParseOptions, ParsingMode};
+    use lofty::file::{AudioFile, TaggedFileExt};
+    use lofty::tag::Accessor;
+    let opts = ParseOptions::new().read_cover_art(false).parsing_mode(ParsingMode::Relaxed);
+    let tf = lofty::probe::Probe::open(path).ok()?.options(opts).read().ok()?;
+    let mut o = crate::tagread::Info { title: String::new(), artist: String::new(), album: String::new(), genre: String::new(), track: 0, year: String::new(), dur: 0.0 };
+    o.dur = tf.properties().duration().as_secs_f32();
+    if let Some(t) = tf.primary_tag().or_else(|| tf.first_tag()) {
+        fn g(v: Option<std::borrow::Cow<'_, str>>) -> String {
+            v.map(|x| x.trim().to_string()).unwrap_or_default()
+        }
+        o.title = g(t.title());
+        o.artist = g(t.artist());
+        o.album = g(t.album());
+        o.genre = g(t.genre());
+        o.track = t.track().unwrap_or(0);
+        o.year = t.date().map(|d| d.year).filter(|y| *y > 0).map(|y| y.to_string()).unwrap_or_default();
+    }
+    Some(o)
+}
+
+/// Reads one file. The second result is a cover thumbnail (album key, JPEG) when this file is the first of its album key
+/// that has an embedded ID3 picture and the key is not stored yet; `claimed` holds the keys taken (stored or in work).
+/// Anything not made here (folder covers, flac / m4a / ogg pictures, failures) is left to the warm-up, which skips stored keys.
+fn read_song(f: &Found, claimed: &std::sync::Mutex<HashSet<String>>) -> (Song, Option<(String, Vec<u8>)>) {
+    let stem = Path::new(&f.path).file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
+    // the same read as `piclen::pic_len` (-1 unknown, 0 none, else the picture length), keeping the picture's position
+    let ptags = crate::piclen::read_tags(Path::new(&f.path));
+    let piclen = match &ptags {
+        Ok(t) => t.pic.as_ref().map_or(0, |r| r.len as i64),
+        Err(_) => -1,
+    };
+    // where the first ID3 picture frame lies (MP3 only), kept for the thumbnail below
+    let frame: Option<(u64, u64)> = match &ptags {
+        Ok(t) => t.pic.as_ref().filter(|r| matches!(r.kind, crate::piclen::Kind::Apic | crate::piclen::Kind::Pic2) && r.len <= 16 << 20).map(|r| (r.off, r.len)),
+        Err(_) => None,
+    };
+    let mut s = Song { path: f.path.clone(), title: stem, size: f.size, mtime: f.mtime, piclen, lrc: Path::new(&f.path).with_extension("lrc").is_file(), ..Default::default() };
+    // own reader (never reads the picture bytes); a file it cannot read keeps the file name as title
+    if let Some(o) = crate::tagread::read(&f.path).or_else(|| lofty_read(&f.path)) {
+        if !o.title.is_empty() {
+            s.title = o.title;
+        }
+        s.artist = o.artist;
+        s.album = o.album;
+        s.genre = o.genre;
+        s.track = o.track;
+        s.year = o.year;
+        s.dur = o.dur;
+    }
+    // thumbnail in the same pass: same key as the warm-up (`art::base_key` with the folder as `sdir` in app.rs)
+    let mut thumb = None;
+    if let (Some((off, len)), true) = (frame, s.piclen > 0) {
+        let dir = Path::new(&s.path).parent().map(|p| p.to_string_lossy().into_owned()).unwrap_or_default();
+        let key = crate::art::base_key(&s.path, &dir, &s.album, s.piclen);
+        if claimed.lock().unwrap_or_else(|e| e.into_inner()).insert(key.clone()) {
+            let jpg = read_frame(&s.path, off, len).and_then(|b| crate::art::thumb_from_id3_frame(&b));
+            if let Some(j) = jpg {
+                thumb = Some((key, j));
+            }
+        }
+    }
+    (s, thumb)
+}
+
+/// Scans `folders`; sends progress on `tx`. Runs on its own thread with its own DB connection.
+/// `force` re-reads every file (and replaces its row) even when size and date are unchanged.
+pub fn run(folders: Vec<String>, force: bool, tx: Sender<Msg>) {
+    let mut c = match db::open() {
+        Ok(c) => c,
+        Err(e) => {
+            let _ = tx.send(Msg::Status(format!("database error: {e}")));
+            let _ = tx.send(Msg::Done { added: 0, removed: 0 });
+            return;
+        }
+    };
+    if force {
+        db::art_clear(&c);
+    }
+    // album keys that already have a stored thumbnail (none after a forced scan): the scan makes no thumbnail for them
+    let claimed = std::sync::Mutex::new(db::art_keys(&c));
+    let _ = tx.send(Msg::Status("Listing files...".into()));
+    let mut found = Vec::new();
+    for f in &folders {
+        walk(Path::new(f), &mut found);
+    }
+    let known = db::known(&c);
+    let present: HashSet<&str> = found.iter().map(|f| f.path.as_str()).collect();
+    let roots: Vec<String> = folders.iter().map(|f| db::with_sep(f)).collect();
+    // songs in the DB under a scanned folder that are no longer on disk
+    let gone: Vec<String> =
+        known.keys().filter(|p| roots.iter().any(|r| p.starts_with(r.as_str())) && !present.contains(p.as_str())).cloned().collect();
+    let todo: Vec<&Found> = found.iter().filter(|f| force || known.get(&f.path) != Some(&(f.size, f.mtime))).collect();
+    let total = todo.len();
+    let _ = tx.send(Msg::Status(format!("Reading tags of {total} new or changed files...")));
+    // Reading tags waits on the disk, so use more threads than cores. Results stream to this
+    // thread, which writes them to SQLite in batches while the workers keep reading.
+    let cores = std::thread::available_parallelism().map_or(4, |n| n.get());
+    let threads = (cores * 2).clamp(8, 32);
+    let mut added = 0;
+    let mut seen = 0;
+    let mut buf: Vec<Song> = Vec::with_capacity(1000);
+    let mut abuf: Vec<(String, Vec<u8>)> = Vec::new(); // thumbnails made in this pass, written in batches
+    let flush = |c: &mut rusqlite::Connection, buf: &mut Vec<Song>, added: &mut usize| {
+        if db::upsert(c, buf).is_ok() {
+            *added += buf.len();
+        }
+        buf.clear();
+    };
+    std::thread::scope(|sc| {
+        let (stx, srx) = std::sync::mpsc::channel::<(Song, Option<(String, Vec<u8>)>)>();
+        let todo = &todo;
+        let claimed = &claimed;
+        std::thread::Builder::new()
+            .name("scan-read".into())
+            .spawn_scoped(sc, move || {
+                // the workers take the files strictly in directory order (one shared counter), so at any moment
+                // all of them read neighbouring files and the disk heads stay in one area
+                let next = std::sync::atomic::AtomicUsize::new(0);
+                let next = &next;
+                std::thread::scope(|inner| {
+                    for n in 0..threads {
+                        let stx = stx.clone();
+                        let _ = std::thread::Builder::new().name(format!("scan-w{n}")).spawn_scoped(inner, move || loop {
+                            let i = next.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                            let Some(f) = todo.get(i) else { break };
+                            let (s, th) = read_song(f, claimed);
+                            if stx.send((s, th)).is_err() {
+                                break;
+                            }
+                        });
+                    }
+                });
+                drop(stx); // the workers are done (scope joined): closes the channel
+            })
+            .ok();
+        for (song, th) in srx {
+            if let Some(t) = th {
+                abuf.push(t);
+                if abuf.len() >= 100 {
+                    db::art_put_many(&mut c, &abuf);
+                    abuf.clear();
+                }
+            }
+            buf.push(song);
+            seen += 1;
+            if buf.len() >= 1000 {
+                flush(&mut c, &mut buf, &mut added);
+            }
+            if seen % 200 == 0 {
+                let _ = tx.send(Msg::Status(format!("Read {seen} of {total}")));
+            }
+        }
+        if !buf.is_empty() {
+            flush(&mut c, &mut buf, &mut added);
+        }
+        if !abuf.is_empty() {
+            db::art_put_many(&mut c, &abuf);
+            abuf.clear();
+        }
+    });
+    let _ = tx.send(Msg::Status(format!("Read {total} of {total}")));
+    let removed = gone.len();
+    let _ = db::delete_paths(&mut c, &gone);
+    let _ = tx.send(Msg::Done { added, removed });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Scans a temp folder holding copies of the test media (set RSP_TEST_MEDIA), twice: second run must add nothing.
+    #[test]
+    fn scan_reads_durations_and_is_incremental() {
+        let Ok(src) = std::env::var("RSP_TEST_MEDIA") else { return };
+        let tmp = std::env::temp_dir().join(format!("rsp_test_{}", std::process::id()));
+        let music = tmp.join("music");
+        std::fs::create_dir_all(music.join("sub")).unwrap();
+        for f in ["t.opus", "t.mp3", "t.flac", "t.m4a"] {
+            std::fs::copy(format!("{src}/{f}"), music.join("sub").join(f)).unwrap();
+        }
+        std::env::set_var("XDG_DATA_HOME", &tmp);
+        let folder = music.to_string_lossy().into_owned();
+        let (tx, rx) = std::sync::mpsc::channel();
+        run(vec![folder.clone()], false, tx);
+        let last = rx.iter().last().unwrap();
+        assert!(matches!(last, Msg::Done { added: 4, removed: 0 }));
+        let c = db::open().unwrap();
+        let songs = db::all_songs(&c);
+        assert_eq!(songs.len(), 4);
+        for s in &songs {
+            assert!((s.dur - 5.0).abs() < 0.1, "{} dur {}", s.path, s.dur);
+        }
+        let (tx, rx) = std::sync::mpsc::channel();
+        run(vec![folder.clone()], false, tx);
+        assert!(matches!(rx.iter().last().unwrap(), Msg::Done { added: 0, removed: 0 }));
+        std::fs::remove_file(music.join("sub/t.mp3")).unwrap();
+        let (tx, rx) = std::sync::mpsc::channel();
+        run(vec![folder], false, tx);
+        assert!(matches!(rx.iter().last().unwrap(), Msg::Done { added: 0, removed: 1 }));
+        let _ = std::fs::remove_dir_all(&tmp);
+    }
+}

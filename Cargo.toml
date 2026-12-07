@@ -1,0 +1,44 @@
+[package]
+name = "rsplayer"
+version = "0.7.1"
+edition = "2021"
+rust-version = "1.87"
+
+[[bin]]
+name = "rsmus"
+path = "src/main.rs"
+
+[dependencies]
+eframe = "0.38"
+cpal = "0.18"
+rtrb = "0.3"
+symphonia = { version = "0.6.1", features = ["mp3", "flac", "ogg", "vorbis", "isomp4", "aac", "wav", "mkv"] }
+symphonia-opus = "0.1"
+lofty = "0.25"
+image = { version = "0.25", default-features = false, features = ["jpeg", "png", "webp"] }
+jpeg-decoder = { version = "0.3", default-features = false }
+rusqlite = { version = "0.43", features = ["bundled"] }
+fast_image_resize = "6"
+jpeg-encoder = "0.7"
+rfd = "0.15"
+dirs = "6"
+egui_extras = { version = "0.38", default-features = false, features = ["svg"] }
+regex = "1"
+rubato = { version = "5.1", default-features = false } # sample-rate conversion (asynchronous sinc resampler only; the FFT resamplers are not needed)
+serde_json = "1"
+unicode-normalization = "0.1"
+ureq = { version = "3", default-features = false, features = ["native-tls"] }
+musixmatch-inofficial = { version = "0.5", default-features = false, features = ["native-tls"] }
+tokio = { version = "1", default-features = false, features = ["rt", "rt-multi-thread", "net", "time", "sync"] }
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.59", features = ["Win32_Foundation", "Win32_System_Threading"] }
+
+[target.'cfg(windows)'.build-dependencies]
+winresource = "0.1"
+
+[profile.release]
+# FINAL build (user, 2026-12-06): full LTO
+lto = true
+codegen-units = 1
+opt-level = 3

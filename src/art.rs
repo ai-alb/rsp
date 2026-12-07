@@ -1,0 +1,499 @@
+//! Album art, loaded lazily and off the UI thread.
+//! Order: cover file in the song's folder (cover / folder / front / album), else the art embedded in the song.
+//! Thumbnails (96 px) are cached in the SQLite table `art`; the Now Playing picture is decoded at up to 640 px (1200 px when the cover on screen is bigger, see `get_hi`) and not cached.
+use crate::db;
+use eframe::egui;
+use image::{DynamicImage, GenericImageView};
+use lofty::config::{ParseOptions, ParsingMode};
+use lofty::file::TaggedFileExt;
+use lofty::picture::PictureType;
+use lofty::probe::Probe;
+use std::cell::{Cell, RefCell};
+use std::collections::{HashMap, HashSet, VecDeque};
+use std::io::Cursor;
+use std::path::{Path, PathBuf};
+use std::sync::mpsc::{channel, Receiver, Sender};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::{Arc, Condvar, Mutex};
+
+const THUMB: u32 = 96;
+pub const FULL: u32 = 640;
+const HIGH: u32 = 1200;
+const BIG_KEEP: usize = 8; // at most this many Now Playing textures (640 and 1200 px) are kept; older unused ones are freed
+const COVER_NAMES: [&str; 5] = ["cover", "folder", "front", "album", "albumart"];
+const IMG_EXT: [&str; 4] = ["jpg", "jpeg", "png", "webp"];
+
+struct Req {
+    key: String,  // key in the UI map ("T..." thumb / "F..." full)
+    base: String, // album key used in the database
+    path: String, // a song of the album
+    pic: i64,     // embedded picture length of that song (see piclen.rs)
+    full: bool,
+    hi: bool,    // with `full`: the 1200 px version (key "H...") instead of 640 px ("F...")
+    warm: bool,  // background warm-up: only fills the database, nothing is shown
+}
+
+struct Done {
+    key: String,
+    img: Option<(usize, usize, Vec<u8>)>,
+}
+
+#[derive(Default)]
+struct Queues {
+    stack: Vec<Req>,       // asked for by the UI, newest first
+    warm: VecDeque<Req>,   // background warm-up, only when the stack is empty
+}
+
+#[derive(Default)]
+struct Shared {
+    q: Mutex<Queues>,
+    cv: Condvar,
+    left: AtomicUsize, // covers still to make in the warm-up
+    hold: AtomicBool, // a forced scan is reading the tags: cover workers wait (only the Now Playing cover is made)
+}
+
+enum Slot {
+    Pending,
+    Missing,
+    Ready(egui::TextureHandle),
+}
+
+pub struct ArtCache {
+    map: RefCell<HashMap<String, (Slot, Cell<u64>)>>,
+    shared: Arc<Shared>,
+    rx: Receiver<Done>,
+    frame: Cell<u64>,
+    px32: RefCell<HashMap<String, Vec<u8>>>, // 32x32 RGBA of thumbnails, for the cover colour
+}
+
+/// Same cover = same key, like the HTML (`albumArt`): folder + album tag + length of the embedded picture, so two songs of
+/// one album with different pictures get their own cover. `pic` 0 = no embedded picture (the folder cover is used),
+/// -1 = unknown. A song without an album tag gets its own key.
+pub fn base_key(path: &str, dir: &str, album: &str, pic: i64) -> String {
+    if album.is_empty() {
+        path.to_string()
+    } else if pic > 0 {
+        format!("{dir}\0{album}\0{pic}")
+    } else if pic == 0 {
+        format!("{dir}\0{album}")
+    } else {
+        format!("{dir}\0{album}\0u")
+    }
+}
+
+impl ArtCache {
+    pub fn new(ctx: &egui::Context) -> ArtCache {
+        let shared = Arc::new(Shared::default());
+        let (tx, rx) = channel::<Done>();
+        // reading covers waits on the disk, so use more threads than cores (like the thumbpack CLI)
+        let workers = (std::thread::available_parallelism().map_or(4, |n| n.get()) * 2).clamp(8, 24);
+        // one writer thread stores thumbnails in batches (one transaction per batch)
+        let (wtx, wrx) = channel::<(String, Vec<u8>)>();
+        let _ = std::thread::Builder::new().name("art-write".into()).spawn(move || writer(wrx));
+        for n in 0..workers {
+            let shared = shared.clone();
+            let tx = tx.clone();
+            let wtx = wtx.clone();
+            let ctx = ctx.clone();
+            let _ = std::thread::Builder::new().name(format!("art-{n}")).spawn(move || worker(shared, tx, wtx, ctx));
+        }
+        ArtCache { map: RefCell::new(HashMap::new()), shared, rx, frame: Cell::new(0), px32: RefCell::new(HashMap::new()) }
+    }
+
+    /// Called once per frame: turns finished images into textures and forgets old ones when there are many.
+    pub fn poll(&self, ctx: &egui::Context) {
+        self.frame.set(self.frame.get() + 1);
+        let mut got = false;
+        while let Ok(d) = self.rx.try_recv() {
+            got = true;
+            let slot = match d.img {
+                Some((w, h, px)) => {
+                    if d.key.starts_with('T') {
+                        let mut m = self.px32.borrow_mut();
+                        if m.len() > 4000 {
+                            m.clear();
+                        }
+                        m.insert(d.key.clone(), small32(w, h, &px));
+                    }
+                    let ci = egui::ColorImage::from_rgba_unmultiplied([w, h], &px);
+                    let tex = ctx.load_texture(format!("art{}", d.key.len()), ci, egui::TextureOptions::LINEAR);
+                    Slot::Ready(tex)
+                }
+                None => Slot::Missing,
+            };
+            self.map.borrow_mut().insert(d.key, (slot, Cell::new(self.frame.get())));
+        }
+        if got {
+            // the big Now Playing textures are few: keep the newest BIG_KEEP, free older ones that were not drawn lately
+            let mut m = self.map.borrow_mut();
+            let now = self.frame.get();
+            let mut big: Vec<(u64, String)> = m.iter().filter(|(k, (s, _))| (k.starts_with('F') || k.starts_with('H')) && matches!(s, Slot::Ready(_))).map(|(k, (_, l))| (l.get(), k.clone())).collect();
+            if big.len() > BIG_KEEP {
+                big.sort();
+                let n = big.len() - BIG_KEEP;
+                for (l, k) in big.into_iter().take(n) {
+                    if l + 5 < now {
+                        m.remove(&k);
+                    }
+                }
+            }
+            drop(m);
+            ctx.request_repaint();
+        }
+        let mut m = self.map.borrow_mut();
+        if m.len() > 900 {
+            let now = self.frame.get();
+            let mut ready: Vec<(u64, String)> = m.iter().filter(|(_, (s, l))| matches!(s, Slot::Ready(_)) && l.get() + 5 < now).map(|(k, (_, l))| (l.get(), k.clone())).collect();
+            ready.sort();
+            for (_, k) in ready.into_iter().take(400) {
+                m.remove(&k);
+            }
+        }
+    }
+
+    /// The texture for a song's cover, or None while it is loading / when there is none (a request is queued the first time).
+    pub fn get(&self, path: &str, dir: &str, album: &str, pic: i64, full: bool) -> Option<egui::TextureHandle> {
+        self.get_k(path, dir, album, pic, full, false, true)
+    }
+
+    /// The 1200 px Now Playing cover. `ask` false = only look (a texture that is already there), never queue a request.
+    pub fn get_hi(&self, path: &str, dir: &str, album: &str, pic: i64, ask: bool) -> Option<egui::TextureHandle> {
+        self.get_k(path, dir, album, pic, true, true, ask)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn get_k(&self, path: &str, dir: &str, album: &str, pic: i64, full: bool, hi: bool, ask: bool) -> Option<egui::TextureHandle> {
+        let base = base_key(path, dir, album, pic);
+        let key = format!("{}{}", if hi { 'H' } else if full { 'F' } else { 'T' }, base);
+        {
+            let m = self.map.borrow();
+            if let Some((slot, last)) = m.get(&key) {
+                last.set(self.frame.get());
+                return match slot {
+                    Slot::Ready(t) => Some(t.clone()),
+                    _ => None,
+                };
+            }
+        }
+        if !ask {
+            return None;
+        }
+        let mut m = self.map.borrow_mut();
+        m.insert(key.clone(), (Slot::Pending, Cell::new(self.frame.get())));
+        let mut q = self.shared.q.lock().unwrap();
+        q.stack.push(Req { key, base, path: path.to_string(), pic, full, hi, warm: false });
+        if q.stack.len() > 80 {
+            // scrolled far away: forget the oldest requests so they can be asked for again later
+            for r in q.stack.drain(..20) {
+                m.remove(&r.key);
+            }
+        }
+        drop(q);
+        self.shared.cv.notify_one();
+        None
+    }
+
+    /// 32x32 pixels of a song's thumbnail: Some(Some(px)) ready, Some(None) the song has no cover, None still loading.
+    pub fn pixels32(&self, path: &str, dir: &str, album: &str, pic: i64) -> Option<Option<Vec<u8>>> {
+        let key = format!("T{}", base_key(path, dir, album, pic));
+        if let Some(p) = self.px32.borrow().get(&key) {
+            return Some(Some(p.clone()));
+        }
+        match self.map.borrow().get(&key) {
+            Some((Slot::Missing, _)) => Some(None),
+            _ => None,
+        }
+    }
+
+    /// Background warm-up: makes the thumbnails of all albums that are not stored yet (items = album key, a song of it).
+    /// Covers the UI asks for meanwhile are made first.
+    pub fn warm(&self, items: Vec<(String, String, i64)>) {
+        let shared = self.shared.clone();
+        let _ = std::thread::Builder::new().name("art-warm".into()).spawn(move || {
+            let have: HashSet<String> = db::open().ok().map(|c| db::art_keys(&c)).unwrap_or_default();
+            let todo: Vec<Req> = items
+                .into_iter()
+                .filter(|(b, _, _)| !have.contains(b))
+                .map(|(base, path, pic)| Req { key: String::new(), base, path, pic, full: false, hi: false, warm: true })
+                .collect();
+            let mut q = shared.q.lock().unwrap();
+            q.warm.clear();
+            shared.left.store(todo.len(), Ordering::Relaxed);
+            q.warm.extend(todo);
+            drop(q);
+            shared.cv.notify_all();
+        });
+    }
+
+    /// Covers the warm-up still has to make.
+    pub fn warm_left(&self) -> usize {
+        self.shared.left.load(Ordering::Relaxed)
+    }
+
+    /// While on, the cover workers wait (except for the Now Playing cover): a forced scan reads the tags of all files
+    /// first, so the cold disk is not shared with the cover warm-up and the list thumbnails.
+    pub fn hold(&self, on: bool) {
+        self.shared.hold.store(on, Ordering::Relaxed);
+        if !on {
+            self.shared.cv.notify_all();
+        }
+    }
+
+    /// Forget the pictures of one album key (`base_key`): after a cover was written into a song, the next draw loads it again.
+    pub fn forget(&self, base: &str) {
+        self.map.borrow_mut().retain(|k, _| k.get(1..) != Some(base));
+        self.px32.borrow_mut().remove(&format!("T{base}"));
+    }
+
+    /// Forget everything (after a database rebuild).
+    pub fn clear(&self) {
+        self.map.borrow_mut().retain(|_, (s, _)| matches!(s, Slot::Pending));
+    }
+}
+
+/// Stores thumbnails: takes everything that is waiting (up to 64) and writes it in one transaction.
+fn writer(rx: Receiver<(String, Vec<u8>)>) {
+    crate::prio::set(crate::prio::Prio::Low);
+    let Ok(mut conn) = db::open() else { return };
+    let _ = conn.busy_timeout(std::time::Duration::from_secs(5));
+    while let Ok(first) = rx.recv() {
+        let mut batch = vec![first];
+        while batch.len() < 64 {
+            match rx.try_recv() {
+                Ok(x) => batch.push(x),
+                Err(_) => break,
+            }
+        }
+        db::art_put_many(&mut conn, &batch);
+    }
+}
+
+fn worker(shared: Arc<Shared>, tx: std::sync::mpsc::Sender<Done>, wtx: Sender<(String, Vec<u8>)>, ctx: egui::Context) {
+    crate::prio::set(crate::prio::Prio::Low);
+    let conn = db::open().ok();
+    if let Some(c) = &conn {
+        let _ = c.busy_timeout(std::time::Duration::from_secs(5));
+    }
+    let mut covers: HashMap<PathBuf, Option<PathBuf>> = HashMap::new();
+    loop {
+        let req = {
+            let mut q = shared.q.lock().unwrap();
+            loop {
+                if shared.hold.load(Ordering::Relaxed) {
+                    // forced scan running: the disk belongs to the scan; only the Now Playing cover is made
+                    if let Some(i) = q.stack.iter().rposition(|r| r.full) {
+                        break q.stack.remove(i);
+                    }
+                    q = shared.cv.wait_timeout(q, std::time::Duration::from_millis(500)).unwrap().0;
+                    continue;
+                }
+                if let Some(r) = q.stack.pop() {
+                    break r; // newest first: what is on screen now
+                }
+                if let Some(r) = q.warm.pop_front() {
+                    break r;
+                }
+                q = shared.cv.wait(q).unwrap();
+            }
+        };
+        if req.warm {
+            let _ = load(conn.as_ref(), &wtx, &mut covers, &req);
+            shared.left.fetch_sub(1, Ordering::Relaxed);
+            continue;
+        }
+        let img = load(conn.as_ref(), &wtx, &mut covers, &req);
+        let _ = tx.send(Done { key: req.key, img });
+        ctx.request_repaint();
+    }
+}
+
+fn find_cover(dir: &Path) -> Option<PathBuf> {
+    let mut best: Option<(usize, PathBuf)> = None;
+    for e in std::fs::read_dir(dir).ok()?.flatten() {
+        let p = e.path();
+        let Some(stem) = p.file_stem().map(|s| s.to_string_lossy().to_lowercase()) else { continue };
+        let ext = p.extension().map(|s| s.to_string_lossy().to_lowercase()).unwrap_or_default();
+        if !IMG_EXT.contains(&ext.as_str()) {
+            continue;
+        }
+        if let Some(rank) = COVER_NAMES.iter().position(|n| *n == stem) {
+            if best.as_ref().map_or(true, |b| rank < b.0) {
+                best = Some((rank, p));
+            }
+        }
+    }
+    best.map(|b| b.1)
+}
+
+/// The original cover of a song (cover file in its folder, else the embedded picture), for "Open album art".
+pub fn cover_bytes(path: &str) -> Option<Vec<u8>> {
+    if let Some(b) = embedded(path) {
+        return Some(b);
+    }
+    let dir = Path::new(path).parent()?;
+    find_cover(dir).and_then(|f| std::fs::read(f).ok())
+}
+
+fn embedded(path: &str) -> Option<Vec<u8>> {
+    let opts = ParseOptions::new().read_cover_art(true).parsing_mode(ParsingMode::Relaxed);
+    let tf = Probe::open(path).ok()?.options(opts).read().ok()?;
+    let tag = tf.primary_tag().or_else(|| tf.first_tag())?;
+    let pics = tag.pictures();
+    let pic = pics.iter().find(|p| p.pic_type() == PictureType::CoverFront).or_else(|| pics.first())?;
+    Some(pic.data().to_vec())
+}
+
+/// Thumbnail (96 px JPEG, the bytes stored in the `art` table) from the raw payload of an ID3 APIC / PIC frame: the image
+/// starts after the encoding, mime type, picture type and description, so look for the JPEG / PNG signature near the start.
+/// Same steps as `load` (decode at 2x, centre square, resize, JPEG quality 82). None = no usable picture (the warm-up decides then).
+pub fn thumb_from_id3_frame(frame: &[u8]) -> Option<Vec<u8>> {
+    let head = &frame[..frame.len().min(4096)];
+    let jpg = head.windows(3).position(|w| w == &[0xFFu8, 0xD8, 0xFF][..]);
+    let png = head.windows(8).position(|w| w == &[0x89u8, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A][..]);
+    let start = match (jpg, png) {
+        (Some(a), Some(b)) => a.min(b),
+        (Some(a), None) => a,
+        (None, Some(b)) => b,
+        (None, None) => return None,
+    };
+    let img = decode(&frame[start..], THUMB * 2).map(square)?;
+    let rgb = shrink(img, THUMB);
+    let mut out = Vec::new();
+    jpeg_encoder::Encoder::new(&mut out, 82).encode(rgb.as_raw(), rgb.width() as u16, rgb.height() as u16, jpeg_encoder::ColorType::Rgb).ok()?;
+    Some(out)
+}
+
+/// Decodes a cover. JPEGs are decoded already shrunk (1/2, 1/4 or 1/8 size, never below `side`), which is several times faster.
+fn decode(bytes: &[u8], side: u32) -> Option<DynamicImage> {
+    if bytes.starts_with(&[0xFF, 0xD8]) {
+        let mut d = jpeg_decoder::Decoder::new(Cursor::new(bytes));
+        if let Ok((w, h)) = d.scale(side as u16, side as u16) {
+            if let Ok(px) = d.decode() {
+                match d.info().map(|i| i.pixel_format) {
+                    Some(jpeg_decoder::PixelFormat::RGB24) => {
+                        if let Some(b) = image::RgbImage::from_raw(w as u32, h as u32, px) {
+                            return Some(DynamicImage::ImageRgb8(b));
+                        }
+                    }
+                    Some(jpeg_decoder::PixelFormat::L8) => {
+                        if let Some(b) = image::GrayImage::from_raw(w as u32, h as u32, px) {
+                            return Some(DynamicImage::ImageLuma8(b));
+                        }
+                    }
+                    _ => {}
+                }
+            }
+        }
+    }
+    image::load_from_memory(bytes).ok()
+}
+
+fn square(img: DynamicImage) -> DynamicImage {
+    let (w, h) = img.dimensions();
+    let side = w.min(h);
+    if w == h {
+        img
+    } else {
+        img.crop_imm((w - side) / 2, (h - side) / 2, side, side)
+    }
+}
+
+fn rgba(img: &DynamicImage) -> (usize, usize, Vec<u8>) {
+    let r = img.to_rgba8();
+    (r.width() as usize, r.height() as usize, r.into_raw())
+}
+
+fn load(conn: Option<&rusqlite::Connection>, wtx: &Sender<(String, Vec<u8>)>, covers: &mut HashMap<PathBuf, Option<PathBuf>>, req: &Req) -> Option<(usize, usize, Vec<u8>)> {
+    if !req.full && !req.warm {
+        if let Some(c) = conn {
+            if let Some(b) = db::art_get(c, &req.base) {
+                if b.is_empty() {
+                    return None; // known: this album has no cover
+                }
+                if let Ok(img) = image::load_from_memory(&b) {
+                    return Some(rgba(&img));
+                }
+            }
+        }
+    }
+    // HTML artOf: the song's own embedded picture first, the folder cover only when there is none
+    let mut bytes = None;
+    if req.pic != 0 {
+        bytes = embedded(&req.path);
+    }
+    if bytes.is_none() {
+        let dir = Path::new(&req.path).parent().map(|p| p.to_path_buf()).unwrap_or_default();
+        let file = covers.entry(dir).or_insert_with_key(|d| find_cover(d)).clone();
+        if let Some(f) = file {
+            bytes = std::fs::read(f).ok();
+        }
+    }
+    if bytes.is_none() && req.pic == 0 {
+        bytes = embedded(&req.path); // the fast tag reader may have missed a picture
+    }
+    let side = if req.full { if req.hi { HIGH } else { FULL } } else { THUMB };
+    let img = bytes.and_then(|b| decode(&b, if req.full { side } else { side * 2 })).map(square);
+    let Some(img) = img else {
+        if !req.full {
+            let _ = wtx.send((req.base.clone(), Vec::new()));
+        }
+        return None;
+    };
+    let rgb = shrink(img, side);
+    if !req.full {
+        let mut out = Vec::new();
+        let ok = jpeg_encoder::Encoder::new(&mut out, 82).encode(rgb.as_raw(), rgb.width() as u16, rgb.height() as u16, jpeg_encoder::ColorType::Rgb).is_ok();
+        if ok {
+            let _ = wtx.send((req.base.clone(), out)); // stored by the writer thread
+        }
+    }
+    let img = DynamicImage::ImageRgb8(rgb);
+    Some(rgba(&img))
+}
+
+/// Square image -> `side` x `side` RGB (SIMD Catmull-Rom resize; smaller images are left as they are).
+fn shrink(img: DynamicImage, side: u32) -> image::RgbImage {
+    use fast_image_resize::images::{Image, ImageRef};
+    use fast_image_resize::{FilterType, PixelType, ResizeAlg, ResizeOptions, Resizer};
+    let rgb = img.into_rgb8();
+    let (w, h) = rgb.dimensions();
+    if w <= side || h == 0 {
+        return rgb;
+    }
+    let Ok(src) = ImageRef::new(w, h, rgb.as_raw(), PixelType::U8x3) else { return rgb };
+    let mut dst = Image::new(side, side, PixelType::U8x3);
+    let opts = ResizeOptions::new().resize_alg(ResizeAlg::Convolution(FilterType::CatmullRom));
+    if Resizer::new().resize(&src, &mut dst, &opts).is_err() {
+        return rgb;
+    }
+    image::RgbImage::from_raw(side, side, dst.into_vec()).unwrap_or(rgb)
+}
+
+/// Area-average of an RGBA image down to 32x32.
+fn small32(w: usize, h: usize, px: &[u8]) -> Vec<u8> {
+    let mut out = vec![0u8; 32 * 32 * 4];
+    for y in 0..32usize {
+        let (y0, y1) = (y * h / 32, ((y + 1) * h / 32).max(y * h / 32 + 1).min(h));
+        for x in 0..32usize {
+            let (x0, x1) = (x * w / 32, ((x + 1) * w / 32).max(x * w / 32 + 1).min(w));
+            let (mut r, mut g, mut b, mut a, mut n) = (0u32, 0u32, 0u32, 0u32, 0u32);
+            for yy in y0..y1 {
+                for xx in x0..x1 {
+                    let i = (yy * w + xx) * 4;
+                    r += px[i] as u32;
+                    g += px[i + 1] as u32;
+                    b += px[i + 2] as u32;
+                    a += px[i + 3] as u32;
+                    n += 1;
+                }
+            }
+            let n = n.max(1);
+            let o = (y * 32 + x) * 4;
+            out[o] = (r / n) as u8;
+            out[o + 1] = (g / n) as u8;
+            out[o + 2] = (b / n) as u8;
+            out[o + 3] = (a / n) as u8;
+        }
+    }
+    out
+}

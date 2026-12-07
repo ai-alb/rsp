@@ -1,0 +1,283 @@
+//! Lyrics: the .lrc file of a song, the "Aa" settings and the little animation helper (HTML parseLrc / loadRaw / ly).
+//! The drawing is in `lyview.rs` (included in app.rs).
+use std::path::Path;
+
+/// What a song's .lrc file holds: timed lines, else plain lines, else nothing.
+#[derive(Default)]
+pub struct Doc {
+    pub synced: Vec<(f64, String)>,
+    pub plain: Vec<String>,
+}
+
+impl Doc {
+    pub fn is_empty(&self) -> bool {
+        self.synced.is_empty() && self.plain.is_empty()
+    }
+
+    pub fn len(&self) -> usize {
+        if self.synced.is_empty() {
+            self.plain.len()
+        } else {
+            self.synced.len()
+        }
+    }
+
+    /// The last synced line whose time has come (HTML: t <= position + .15).
+    pub fn current(&self, pos: f64) -> Option<usize> {
+        let t = pos + 0.15;
+        self.synced.partition_point(|l| l.0 <= t).checked_sub(1)
+    }
+}
+
+/// `m:ss`, `m:ss.x` -> seconds.
+fn stamp(s: &str) -> Option<f64> {
+    let (m, sec) = s.split_once(':')?;
+    if m.is_empty() || !m.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    let (whole, frac) = match sec.split_once('.') {
+        Some((w, f)) => (w, Some(f)),
+        None => (sec, None),
+    };
+    let digits = |x: &str| !x.is_empty() && x.bytes().all(|b| b.is_ascii_digit());
+    if !digits(whole) || frac.is_some_and(|f| !digits(f)) {
+        return None;
+    }
+    Some(m.parse::<f64>().ok()? * 60.0 + sec.parse::<f64>().ok()?)
+}
+
+/// `<m:ss.xx>` word stamps inside a line.
+fn is_word_stamp(s: &str) -> bool {
+    stamp(s).is_some() || s.rsplit_once(':').is_some_and(|(a, b)| stamp(a).is_some() && !b.is_empty() && b.bytes().all(|c| c.is_ascii_digit()))
+}
+
+pub fn parse(text: &str) -> Doc {
+    let text = text.trim_start_matches('\u{feff}');
+    // [offset:ms] > 0 shows the lines earlier
+    let off = text
+        .lines()
+        .find_map(|l| {
+            let l = l.trim().to_ascii_lowercase();
+            let v = l.strip_prefix("[offset:")?.split(']').next()?.trim().parse::<f64>().ok()?;
+            Some(v / 1000.0)
+        })
+        .unwrap_or(0.0);
+    let mut synced: Vec<(f64, String)> = vec![];
+    for line in text.lines() {
+        let mut times = vec![];
+        let mut words = String::new();
+        let mut rest = line;
+        while let Some(c) = rest.chars().next() {
+            let close = match c {
+                '[' => Some(']'),
+                '<' => Some('>'),
+                _ => None,
+            };
+            if let Some(close) = close {
+                if let Some(end) = rest.find(close) {
+                    let inner = &rest[1..end];
+                    if c == '[' {
+                        if let Some(t) = stamp(inner) {
+                            times.push(t);
+                        }
+                        rest = &rest[end + 1..];
+                        continue;
+                    } else if is_word_stamp(inner) {
+                        rest = &rest[end + 1..];
+                        continue;
+                    }
+                }
+            }
+            words.push(c);
+            rest = &rest[c.len_utf8()..];
+        }
+        let words = words.trim();
+        for t in times {
+            synced.push(((t - off).max(0.0), words.to_string()));
+        }
+    }
+    synced.sort_by(|a, b| a.0.total_cmp(&b.0));
+    let plain = if synced.is_empty() && !text.trim().is_empty() { text.lines().map(str::to_string).collect() } else { vec![] };
+    Doc { synced, plain }
+}
+
+/// The song's lyrics text: the copy kept in the app database (`db`, when the folder was read-only) wins over the .lrc file next to the song
+/// (UTF-8, or UTF-16 with a byte order mark).
+pub fn read_text(song: &str, db: Option<String>) -> String {
+    if let Some(t) = db.filter(|t| !t.is_empty()) {
+        return t;
+    }
+    let Ok(b) = std::fs::read(Path::new(song).with_extension("lrc")) else { return String::new() };
+    let utf16 = |le: bool| {
+        let u: Vec<u16> = b[2..].chunks_exact(2).map(|c| if le { u16::from_le_bytes([c[0], c[1]]) } else { u16::from_be_bytes([c[0], c[1]]) }).collect();
+        String::from_utf16_lossy(&u)
+    };
+    if b.starts_with(&[0xff, 0xfe]) {
+        utf16(true)
+    } else if b.starts_with(&[0xfe, 0xff]) {
+        utf16(false)
+    } else {
+        String::from_utf8_lossy(&b).into_owned()
+    }
+}
+
+/// (setting value, name in the list)
+pub const FONTS: [(&str, &str); 6] = [("sans", "Default"), ("serif", "Serif"), ("rounded", "Rounded"), ("mono", "Monospace"), ("cond", "Condensed"), ("hand", "Handwriting")];
+pub const WEIGHTS: [(u16, &str); 4] = [(400, "Regular"), (500, "Medium"), (700, "Bold"), (900, "Black")];
+
+/// The "Aa" panel (HTML `ly`, defaults LDEF).
+#[derive(Clone, PartialEq)]
+pub struct Style {
+    pub font: usize,
+    pub size: i32,    // percent
+    pub spacing: i32, // line height, percent
+    pub weight: usize,
+    pub align: u8, // 0 left, 1 centre, 2 right
+    pub auto_hide: bool,
+}
+
+impl Default for Style {
+    fn default() -> Self {
+        Style { font: 1, size: 100, spacing: 130, weight: 0, align: 1, auto_hide: false }
+    }
+}
+
+impl Style {
+    pub fn to_setting(&self) -> String {
+        format!("{},{},{},{},{},{}", FONTS[self.font].0, self.size, self.spacing, WEIGHTS[self.weight].0, self.align, self.auto_hide as u8)
+    }
+
+    pub fn parse(s: &str) -> Style {
+        let mut st = Style::default();
+        let p: Vec<&str> = s.split(',').collect();
+        if p.len() == 6 {
+            st.font = FONTS.iter().position(|f| f.0 == p[0]).unwrap_or(st.font);
+            st.size = p[1].parse().unwrap_or(st.size).clamp(70, 180);
+            st.spacing = p[2].parse().unwrap_or(st.spacing).clamp(100, 200);
+            st.weight = WEIGHTS.iter().position(|w| p[3].parse() == Ok(w.0)).unwrap_or(st.weight);
+            st.align = p[4].parse().unwrap_or(st.align).min(2);
+            st.auto_hide = p[5] == "1";
+        }
+        st
+    }
+
+    /// Name of the egui font family for the chosen face and weight (registered by `setup_fonts`).
+    pub fn family(&self) -> &'static str {
+        let w = WEIGHTS[self.weight].0;
+        let heavy = w >= 700;
+        match FONTS[self.font].0 {
+            "serif" => if heavy { "ly-serif-b" } else { "ly-serif" },
+            "mono" => if heavy { "ly-mono-b" } else { "ly-mono" },
+            "cond" => if heavy { "ly-cond-b" } else { "ly-cond" },
+            "hand" => if heavy { "ly-hand-b" } else { "ly-hand" },
+            // Default and Rounded both end up as Segoe UI on Windows
+            _ => if w >= 900 { "ly-black" } else if heavy { "bold" } else { "ly-sans" },
+        }
+    }
+}
+
+/// (family name, Windows font files to try in order)
+pub const FACES: [(&str, &[&str]); 10] = [
+    ("ly-sans", &[]),
+    ("ly-black", &["seguibl.ttf", "segoeuib.ttf"]),
+    ("ly-serif", &["georgia.ttf", "times.ttf"]),
+    ("ly-serif-b", &["georgiab.ttf", "timesbd.ttf"]),
+    ("ly-mono", &["consola.ttf"]),
+    ("ly-mono-b", &["consolab.ttf"]),
+    ("ly-cond", &["ARIALN.TTF", "impact.ttf"]),
+    ("ly-cond-b", &["ARIALNB.TTF", "impact.ttf"]),
+    ("ly-hand", &["segoepr.ttf", "comic.ttf"]),
+    ("ly-hand-b", &["segoeprb.ttf", "comicbd.ttf"]),
+];
+
+/// A value that moves to its target like a CSS transition (same curve from wherever it is now).
+#[derive(Clone, Copy)]
+pub struct Tween {
+    from: f32,
+    to: f32,
+    t0: f64,
+}
+
+impl Tween {
+    pub fn at(v: f32) -> Tween {
+        Tween { from: v, to: v, t0: -100.0 }
+    }
+
+    /// Heads for `to` (jumps there when `jump`), returns the value now and whether it is still moving.
+    pub fn to(&mut self, to: f32, now: f64, dur: f64, curve: [f32; 4], jump: bool) -> (f32, bool) {
+        if jump {
+            *self = Tween::at(to);
+        } else if to != self.to {
+            self.from = self.value(now, dur, curve);
+            self.to = to;
+            self.t0 = now;
+        }
+        (self.value(now, dur, curve), now - self.t0 < dur)
+    }
+
+    fn value(&self, now: f64, dur: f64, curve: [f32; 4]) -> f32 {
+        let x = ((now - self.t0) / dur).clamp(0.0, 1.0) as f32;
+        if x >= 1.0 {
+            self.to
+        } else {
+            self.from + (self.to - self.from) * crate::fx::bez(curve, x)
+        }
+    }
+}
+
+/// Everything the lyrics pane remembers between frames.
+pub struct State {
+    pub pane_lyrics: bool,            // the saved choice (HTML ly.pane)
+    pub over: Option<bool>,           // auto-hide mode: the choice made for this song only (HTML paneOv)
+    pub shown: bool,                  // the right pane shows lyrics (HTML shownPane)
+    pub style: Style,
+    pub path: Option<String>,         // song `doc` belongs to
+    pub doc: Doc,
+    pub act: Option<usize>,           // current line
+    pub fade: Vec<Tween>,             // opacity of every line
+    pub user_t: f64,                  // last wheel / press in the pane (no auto-scroll for 3 s after it)
+    pub wheeled: bool,                // the scroll engine took a wheel event for the pane
+    pub off: f32,                     // scroll offset of the last frame
+    pub glide: Option<(f32, f32, f64)>, // smooth scroll: from, to, start
+    pub center: bool,                 // jump to the current line (pane just shown, size or style changed)
+    pub req: Option<f32>,             // offset to set (scrollbar drag)
+    pub view: (f32, f32),             // pane size of the last frame
+    pub set_open: bool,               // Aa panel
+    pub aa_btn: eframe::egui::Rect,
+    pub pact: eframe::egui::Rect,      // the white pane pill (the wheel there switches panes)
+    pub full: Tween,                  // 0 = queue beside the player, 1 = lyrics over the whole width
+    pub np_alpha: Tween,
+    pub wheel_acc: f32,               // wheel over the switch pills
+    pub wheel_dir: f32,
+    pub wheel_lock: f64,
+}
+
+impl State {
+    pub fn new(pane_lyrics: bool, style: Style) -> State {
+        State {
+            pane_lyrics,
+            over: None,
+            shown: pane_lyrics,
+            style,
+            path: None,
+            doc: Doc::default(),
+            act: None,
+            fade: vec![],
+            user_t: -10.0,
+            wheeled: false,
+            off: 0.0,
+            glide: None,
+            center: true,
+            req: None,
+            view: (0.0, 0.0),
+            set_open: false,
+            aa_btn: eframe::egui::Rect::NOTHING,
+            pact: eframe::egui::Rect::NOTHING,
+            full: Tween::at(0.0),
+            np_alpha: Tween::at(1.0),
+            wheel_acc: 0.0,
+            wheel_dir: 0.0,
+            wheel_lock: 0.0,
+        }
+    }
+}

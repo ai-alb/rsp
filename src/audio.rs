@@ -1,0 +1,580 @@
+//! Audio engine: a decoder thread (symphonia + pure-Rust Opus) fills a ring buffer of stereo frames at the device sample rate;
+//! the cpal output callback drains it. Seek / load flush the ring via a handshake so the callback stays lock-free.
+//! Seamless next song: the UI names it ahead (`preload`), the decoder opens it and at the end of the current song goes straight on
+//! into it, with no flush. `Timeline::bound` marks the frame where it starts; the UI picks that up with `take_advanced`.
+use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
+use cpal::{FromSample, SizedSample};
+use std::fs::File;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicUsize, Ordering::*};
+use std::sync::mpsc::{channel, Receiver, Sender, TryRecvError};
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+use symphonia::core::audio::sample::Sample as _;
+use symphonia::core::codecs::audio::{AudioDecoder, AudioDecoderOptions};
+use symphonia::core::codecs::registry::CodecRegistry;
+use symphonia::core::common::Tier;
+use symphonia::core::errors::Error as SymError;
+use symphonia::core::formats::probe::Hint;
+use symphonia::core::formats::{FormatOptions, FormatReader, SeekMode, SeekTo, TrackType};
+use symphonia::core::io::MediaSourceStream;
+use symphonia::core::meta::MetadataOptions;
+use symphonia::core::units::Time;
+use symphonia_opus::OpusDecoder;
+
+type Frame = [f32; 2];
+
+enum Cmd {
+    Load { path: PathBuf, start: f64 },
+    Seek(f64),
+    Stop,
+    Preload(Option<PathBuf>),
+}
+
+/// Where the current song (the one the UI shows) sits among the frames played since the last flush. Never locked by the callback.
+#[derive(Default)]
+struct Timeline {
+    start: u64,                    // frame where the current song starts
+    base: f64,                     // its position (seconds) at that frame
+    done: u64,                     // load / seek / stop commands the decoder has carried out
+    bound: Option<(u64, PathBuf)>, // the decoder went on into this song at this frame; cleared when the UI takes it over
+}
+
+#[derive(Default)]
+struct Shared {
+    playing: AtomicBool,
+    volume: AtomicU32,   // f32 bits
+    consumed: AtomicU64, // frames played since the last flush
+    tl: Mutex<Timeline>,
+    sent: AtomicU64, // load / seek / stop commands sent by the UI
+    flush_req: AtomicBool,
+    eof: AtomicBool,      // decoder pushed everything
+    finished: AtomicBool, // ring drained after eof (set once)
+    rate: AtomicU32,
+    err: Mutex<Option<String>>,
+    wave: Vec<AtomicU32>, // last WMASK+1 mono output samples (f32 bits), for the visualiser
+    wpos: AtomicUsize,    // total samples written to `wave`
+}
+
+const WMASK: usize = 4095;
+
+impl Shared {
+    fn tl(&self) -> std::sync::MutexGuard<'_, Timeline> {
+        self.tl.lock().unwrap_or_else(|e| e.into_inner())
+    }
+}
+
+pub struct Engine {
+    tx: Sender<Cmd>,
+    sh: Arc<Shared>,
+    _stream: cpal::Stream,
+}
+
+impl Engine {
+    pub fn new() -> Result<Engine, String> {
+        let host = cpal::default_host();
+        let device = host.default_output_device().ok_or("no audio output device")?;
+        let cfg = device.default_output_config().map_err(|e| e.to_string())?;
+        let fmt = cfg.sample_format();
+        let config: cpal::StreamConfig = cfg.into();
+        let rate = config.sample_rate as u32;
+        let mut shd = Shared::default();
+        shd.wave = (0..=WMASK).map(|_| AtomicU32::new(0)).collect();
+        let sh = Arc::new(shd);
+        sh.volume.store(1.0f32.to_bits(), Relaxed);
+        sh.rate.store(rate, Relaxed);
+        let (prod, cons) = rtrb::RingBuffer::<Frame>::new(rate as usize * 6); // 6 s: rides out disk / scheduling stalls of the decoder thread
+        let stream = match fmt {
+            cpal::SampleFormat::F32 => build::<f32>(&device, config, cons, sh.clone()),
+            cpal::SampleFormat::I16 => build::<i16>(&device, config, cons, sh.clone()),
+            cpal::SampleFormat::U16 => build::<u16>(&device, config, cons, sh.clone()),
+            cpal::SampleFormat::I32 => build::<i32>(&device, config, cons, sh.clone()),
+            other => Err(format!("unsupported sample format {other}")),
+        }?;
+        stream.play().map_err(|e| e.to_string())?;
+        let (tx, rx) = channel();
+        let sh2 = sh.clone();
+        std::thread::Builder::new().name("decoder".into()).spawn(move || decoder_thread(rx, prod, sh2, rate)).map_err(|e| e.to_string())?;
+        Ok(Engine { tx, sh, _stream: stream })
+    }
+
+    pub fn load(&self, path: &str, start: f64, play: bool) {
+        self.sh.playing.store(play, Relaxed);
+        self.sh.sent.fetch_add(1, AcqRel);
+        let _ = self.tx.send(Cmd::Load { path: PathBuf::from(path), start });
+    }
+    pub fn seek(&self, secs: f64) {
+        self.sh.sent.fetch_add(1, AcqRel);
+        let _ = self.tx.send(Cmd::Seek(secs));
+    }
+    pub fn stop(&self) {
+        self.sh.playing.store(false, Relaxed);
+        self.sh.sent.fetch_add(1, AcqRel);
+        let _ = self.tx.send(Cmd::Stop);
+    }
+    /// The song to go on into when the current one ends (None = stop there). A load drops it.
+    pub fn preload(&self, path: Option<&str>) {
+        let _ = self.tx.send(Cmd::Preload(path.map(PathBuf::from)));
+    }
+    /// Once, when playback has moved on into the preloaded song: its path.
+    pub fn take_advanced(&self) -> Option<PathBuf> {
+        let mut tl = self.sh.tl();
+        if tl.done != self.sh.sent.load(Acquire) {
+            return None; // a load / seek / stop is on its way: it decides which song plays
+        }
+        let at = tl.bound.as_ref().map(|b| b.0)?;
+        if self.sh.consumed.load(Relaxed) < at {
+            return None;
+        }
+        tl.start = at;
+        tl.base = 0.0;
+        tl.bound.take().map(|b| b.1)
+    }
+    pub fn set_playing(&self, p: bool) {
+        self.sh.playing.store(p, Relaxed);
+    }
+    /// Output sample rate in Hz (the rate of the samples returned by `wave`).
+    pub fn sample_rate(&self) -> f32 {
+        self.sh.rate.load(Relaxed).max(1) as f32
+    }
+    pub fn is_playing(&self) -> bool {
+        self.sh.playing.load(Relaxed)
+    }
+    pub fn set_volume(&self, v: f32) {
+        self.sh.volume.store(v.clamp(0.0, 1.0).to_bits(), Relaxed);
+    }
+    /// Copies the most recent `out.len()` mono output samples (after volume), oldest first (visualiser = the HTML analyser).
+    pub fn wave(&self, out: &mut [f32]) {
+        let n = out.len();
+        let end = self.sh.wpos.load(Acquire);
+        for (i, o) in out.iter_mut().enumerate() {
+            let idx = end.wrapping_sub(n).wrapping_add(i) & WMASK;
+            *o = f32::from_bits(self.sh.wave[idx].load(Relaxed));
+        }
+    }
+    pub fn position(&self) -> f64 {
+        let rate = self.sh.rate.load(Relaxed).max(1) as f64;
+        let tl = self.sh.tl();
+        let mut at = self.sh.consumed.load(Relaxed);
+        if let Some((b, _)) = &tl.bound {
+            at = at.min(*b); // the old song stays at its end until `take_advanced`
+        }
+        tl.base + at.saturating_sub(tl.start) as f64 / rate
+    }
+    /// True once when the current song has played to its end.
+    pub fn take_finished(&self) -> bool {
+        self.sh.finished.swap(false, AcqRel)
+    }
+    pub fn take_error(&self) -> Option<String> {
+        self.sh.err.lock().ok().and_then(|mut e| e.take())
+    }
+}
+
+fn build<T>(device: &cpal::Device, config: cpal::StreamConfig, mut cons: rtrb::Consumer<Frame>, sh: Arc<Shared>) -> Result<cpal::Stream, String>
+where
+    T: SizedSample + FromSample<f32>,
+{
+    let ch = config.channels as usize;
+    device
+        .build_output_stream(
+            config,
+            move |data: &mut [T], _| {
+                if sh.flush_req.load(Acquire) {
+                    while cons.pop().is_ok() {}
+                    sh.consumed.store(0, Relaxed);
+                    sh.flush_req.store(false, Release);
+                }
+                let playing = sh.playing.load(Relaxed);
+                let vol = f32::from_bits(sh.volume.load(Relaxed));
+                let mut n = 0u64;
+                let mut wp = sh.wpos.load(Relaxed);
+                for frame in data.chunks_mut(ch) {
+                    let f = if playing { cons.pop().ok() } else { None };
+                    let (l, r) = match f {
+                        Some(f) => {
+                            n += 1;
+                            let (l, r) = (f[0] * vol, f[1] * vol);
+                            sh.wave[wp & WMASK].store(((l + r) * 0.5).to_bits(), Relaxed);
+                            wp = wp.wrapping_add(1);
+                            (l, r)
+                        }
+                        None => (0.0, 0.0),
+                    };
+                    for (i, s) in frame.iter_mut().enumerate() {
+                        *s = T::from_sample(if ch == 1 { (l + r) * 0.5 } else if i % 2 == 0 { l } else { r });
+                    }
+                }
+                sh.wpos.store(wp, Release);
+                if n > 0 {
+                    sh.consumed.fetch_add(n, Relaxed);
+                }
+                if playing && n < (data.len() / ch) as u64 && cons.is_empty() {
+                    if sh.eof.swap(false, AcqRel) {
+                        sh.finished.store(true, Release);
+                    }
+                }
+            },
+            |e| eprintln!("audio stream error: {e}"),
+            None,
+        )
+        .map_err(|e| e.to_string())
+}
+
+struct Active {
+    fmt: Box<dyn FormatReader>,
+    dec: Box<dyn AudioDecoder>,
+    track_id: u32,
+    tb: Option<symphonia::core::units::TimeBase>,
+    rs: Option<crate::resamp::Resampler>, // None until the first packet tells the file's rate (high-quality sinc, or pass-through at the output rate)
+    buf: Vec<f32>,
+}
+
+fn open(reg: &CodecRegistry, path: &Path) -> Result<Active, String> {
+    // Read the whole song into memory (a few MB): no disk or drive stall can interrupt playback mid-song.
+    let size = std::fs::metadata(path).map(|m| m.len()).unwrap_or(0);
+    let src: Box<dyn symphonia::core::io::MediaSource> = if size > 0 && size <= 300 * 1024 * 1024 {
+        let bytes = std::fs::read(path).map_err(|e| format!("{}: {e}", path.display()))?;
+        Box::new(std::io::Cursor::new(bytes))
+    } else {
+        Box::new(File::open(path).map_err(|e| format!("{}: {e}", path.display()))?)
+    };
+    let mss = MediaSourceStream::new(src, Default::default());
+    let mut hint = Hint::new();
+    if let Some(e) = path.extension().and_then(|e| e.to_str()) {
+        hint.with_extension(e);
+    }
+    let fmt = symphonia::default::get_probe()
+        .probe(&hint, mss, FormatOptions::default(), MetadataOptions::default())
+        .map_err(|e| format!("unsupported file: {e}"))?;
+    let track = fmt.default_track(TrackType::Audio).ok_or("no audio track")?;
+    let params = track.codec_params.as_ref().and_then(|c| c.audio()).ok_or("no audio parameters")?.clone();
+    let (track_id, tb) = (track.id, track.time_base);
+    let dec = reg.make_audio_decoder(&params, &AudioDecoderOptions::default()).map_err(|e| format!("no decoder: {e}"))?;
+    Ok(Active { fmt, dec, track_id, tb, rs: None, buf: Vec::new() })
+}
+
+fn registry() -> CodecRegistry {
+    let mut reg = CodecRegistry::new();
+    symphonia::default::register_enabled_codecs(&mut reg);
+    reg.register_audio_decoder_at_tier::<OpusDecoder>(Tier::Fallback);
+    reg
+}
+
+/// Decodes a whole file for the quality analysis (not for playback): the first channel at the file's own rate, no resampling.
+/// `sink(rate, samples)` gets every decoded block. Returns the codec's short name, or None when `cancel` was set.
+pub fn decode_first_channel(path: &Path, cancel: &AtomicBool, mut sink: impl FnMut(u32, &[f32])) -> Result<Option<&'static str>, String> {
+    let reg = registry();
+    let mut a = open(&reg, path)?;
+    let codec = a.dec.codec_info().short_name;
+    let mut mono: Vec<f32> = Vec::new();
+    loop {
+        if cancel.load(Relaxed) {
+            return Ok(None);
+        }
+        let packet = match a.fmt.next_packet() {
+            Ok(Some(p)) => p,
+            Ok(None) | Err(SymError::IoError(_)) | Err(SymError::ResetRequired) => return Ok(Some(codec)),
+            Err(e) => return Err(format!("read error: {e}")),
+        };
+        if packet.track_id != a.track_id {
+            continue;
+        }
+        match a.dec.decode(&packet) {
+            Ok(b) => {
+                let ch = b.spec().channels().count().max(1);
+                let rate = b.spec().rate();
+                a.buf.resize(b.samples_interleaved(), f32::MID);
+                b.copy_to_slice_interleaved(&mut a.buf);
+                mono.clear();
+                mono.extend(a.buf.chunks_exact(ch).map(|f| f[0]));
+                sink(rate, &mono);
+            }
+            Err(SymError::DecodeError(_)) => {} // a damaged packet is skipped
+            Err(e) => return Err(format!("decode error: {e}")),
+        }
+    }
+}
+
+fn decoder_thread(rx: Receiver<Cmd>, mut prod: rtrb::Producer<Frame>, sh: Arc<Shared>, out_rate: u32) {
+    crate::prio::set(crate::prio::Prio::High); // the decoder must never wait behind cover/scan threads
+    let reg = registry();
+
+    let mut act: Option<Active> = None;
+    let mut pending: Vec<Frame> = Vec::new();
+    let mut pend_i = 0usize;
+    let mut tmp: Vec<Frame> = Vec::new();
+
+    let flush = |sh: &Shared, base_secs: f64| {
+        sh.tl().bound = None; // first: the UI must not take over a song that is being thrown away
+        sh.eof.store(false, Release);
+        sh.finished.store(false, Release);
+        sh.flush_req.store(true, Release);
+        for _ in 0..300 {
+            if !sh.flush_req.load(Acquire) {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        let mut tl = sh.tl();
+        tl.start = 0;
+        tl.base = base_secs.max(0.0);
+    };
+
+    let mut cur: Option<PathBuf> = None; // the song `act` decodes (kept after its end); None after a failure
+    let mut prev: Option<PathBuf> = None; // the song before `cur`, needed while `bound` is set
+    let mut next: Option<(PathBuf, Active)> = None; // preloaded, opened ahead
+    let mut ended = false; // `act` reached its end; what follows is decided once `pending` is in the ring
+    let mut pushed = 0u64; // frames put into the ring since the last flush
+    let mut done = 0u64;
+
+    loop {
+        // commands
+        let cmd = if act.is_none() && !ended && pend_i >= pending.len() {
+            match rx.recv() {
+                Ok(c) => Some(c),
+                Err(_) => return,
+            }
+        } else {
+            match rx.try_recv() {
+                Ok(c) => Some(c),
+                Err(TryRecvError::Empty) => None,
+                Err(TryRecvError::Disconnected) => return,
+            }
+        };
+        if let Some(c) = cmd {
+            if let Cmd::Preload(want) = c {
+                // Has the decoder already gone on into a song that is not wanted any more and not yet heard?
+                let rewind = {
+                    let mut tl = sh.tl();
+                    let played = sh.consumed.load(Relaxed);
+                    let unheard = tl.bound.as_ref().is_some_and(|(b, p)| played < *b && want.as_ref() != Some(p));
+                    if unheard {
+                        tl.bound = None;
+                        Some(tl.base + played.saturating_sub(tl.start) as f64 / out_rate as f64)
+                    } else {
+                        None
+                    }
+                };
+                if let Some(pos) = rewind {
+                    // go back to the song that is playing, at the place it has reached
+                    pending.clear();
+                    pend_i = 0;
+                    ended = false;
+                    next = None;
+                    act = None;
+                    cur = prev.take();
+                    if let Some(p) = cur.as_ref() {
+                        match open(&reg, p) {
+                            Ok(mut a) => {
+                                let at = seek(&mut a, pos).unwrap_or(0.0);
+                                flush(&sh, at);
+                                pushed = 0;
+                                act = Some(a);
+                            }
+                            Err(e) => {
+                                flush(&sh, 0.0);
+                                pushed = 0;
+                                cur = None;
+                                if let Ok(mut g) = sh.err.lock() {
+                                    *g = Some(e);
+                                }
+                                sh.eof.store(true, Release);
+                            }
+                        }
+                    }
+                }
+                // already inside the wanted song (gone on, not yet taken over): nothing to open
+                let inside = sh.tl().bound.as_ref().is_some_and(|(_, p)| want.as_ref() == Some(p));
+                if !inside && next.as_ref().map(|n| &n.0) != want.as_ref() {
+                    // a file that does not open is left to the normal song change, which reports it
+                    next = want.and_then(|p| open(&reg, &p).ok().map(|a| (p, a)));
+                }
+                // the current song was already decoded to its end: join the late preload if it has not run out yet
+                if next.is_some() && cur.is_some() && act.is_none() && !ended && sh.eof.compare_exchange(true, false, AcqRel, Acquire).is_ok() {
+                    ended = true;
+                }
+                continue;
+            }
+            pending.clear();
+            pend_i = 0;
+            ended = false;
+            match c {
+                Cmd::Stop => {
+                    act = None;
+                    next = None;
+                    cur = None;
+                    prev = None;
+                    flush(&sh, 0.0);
+                    pushed = 0;
+                }
+                Cmd::Load { path, start } => {
+                    // drop the old song's buffered audio (up to 6 s) BEFORE the slow part (reading + probing the new file),
+                    // otherwise the previous song keeps playing from the ring until the new file is ready
+                    drop(act.take());
+                    next = None;
+                    cur = None;
+                    prev = None;
+                    flush(&sh, 0.0);
+                    pushed = 0;
+                    match open(&reg, &path) {
+                        Ok(mut a) => {
+                            if start > 0.5 {
+                                let at = seek(&mut a, start).unwrap_or(0.0);
+                                flush(&sh, at);
+                            }
+                            act = Some(a);
+                            cur = Some(path);
+                        }
+                        Err(e) => {
+                            if let Ok(mut g) = sh.err.lock() {
+                                *g = Some(e);
+                            }
+                            sh.eof.store(true, Release); // lets the UI move on to the next song
+                        }
+                    }
+                }
+                Cmd::Seek(s) => {
+                    // The UI seeks in the song it shows. That is `prev` if the decoder has already gone on, and the file has to be
+                    // opened again then, or when it was decoded to its end (the last seconds are only in the ring).
+                    let gone_on = sh.tl().bound.is_some();
+                    if !gone_on && act.is_some() {
+                        if let Some(a) = act.as_mut() {
+                            let at = seek(a, s).unwrap_or(s);
+                            flush(&sh, at);
+                            pushed = 0;
+                        }
+                    } else {
+                        let later = if gone_on { cur.take() } else { None };
+                        if gone_on {
+                            cur = prev.take();
+                        }
+                        if let Some(p) = cur.as_ref() {
+                            if let Ok(mut a) = open(&reg, p) {
+                                let at = seek(&mut a, s).unwrap_or(0.0);
+                                flush(&sh, at);
+                                pushed = 0;
+                                act = Some(a);
+                                if let Some(p) = later {
+                                    next = open(&reg, &p).ok().map(|a| (p, a));
+                                }
+                            }
+                        }
+                    }
+                }
+                Cmd::Preload(_) => {} // handled above
+            }
+            done += 1;
+            sh.tl().done = done;
+            continue;
+        }
+
+        // push what is waiting (never while a flush is still pending: the callback would throw the new audio away)
+        if pend_i < pending.len() {
+            if sh.flush_req.load(Acquire) {
+                std::thread::sleep(Duration::from_millis(1));
+                continue;
+            }
+            let n = prod.slots().min(pending.len() - pend_i);
+            if n > 0 {
+                if let Ok(mut w) = prod.write_chunk_uninit(n) {
+                    let (a, b) = w.as_mut_slices();
+                    let (ra, rb) = pending[pend_i..pend_i + n].split_at(a.len());
+                    for (d, s) in a.iter_mut().zip(ra) {
+                        d.write(*s);
+                    }
+                    for (d, s) in b.iter_mut().zip(rb) {
+                        d.write(*s);
+                    }
+                    unsafe { w.commit_all() };
+                    pend_i += n;
+                    pushed += n as u64;
+                }
+            }
+            if pend_i < pending.len() {
+                std::thread::sleep(Duration::from_millis(4));
+            } else {
+                pending.clear();
+                pend_i = 0;
+            }
+            continue;
+        }
+
+        // decode the next packet
+        if act.is_none() {
+            if ended {
+                ended = false;
+                // one boundary at a time: a song shorter than the ring ends the normal way
+                let free = sh.tl().bound.is_none();
+                let taken = if free { next.take() } else { None };
+                match taken {
+                    Some((p, a)) => {
+                        sh.tl().bound = Some((pushed, p.clone()));
+                        prev = cur.replace(p);
+                        act = Some(a);
+                    }
+                    None => sh.eof.store(true, Release),
+                }
+            }
+            continue;
+        }
+        let Some(a) = act.as_mut() else { continue };
+        let packet = match a.fmt.next_packet() {
+            Ok(Some(p)) => p,
+            Ok(None) | Err(SymError::IoError(_)) | Err(SymError::ResetRequired) => {
+                if let Some(rs) = a.rs.as_mut() {
+                    rs.finish(&mut pending); // the last samples still inside the filter
+                }
+                act = None;
+                ended = true;
+                continue;
+            }
+            Err(e) => {
+                if let Ok(mut g) = sh.err.lock() {
+                    *g = Some(format!("read error: {e}"));
+                }
+                act = None;
+                sh.eof.store(true, Release);
+                continue;
+            }
+        };
+        if packet.track_id != a.track_id {
+            continue;
+        }
+        match a.dec.decode(&packet) {
+            Ok(b) => {
+                let ch = b.spec().channels().count().max(1);
+                let rate = b.spec().rate();
+                a.buf.resize(b.samples_interleaved(), f32::MID);
+                b.copy_to_slice_interleaved(&mut a.buf);
+                tmp.clear();
+                for f in a.buf.chunks_exact(ch) {
+                    tmp.push(if ch == 1 { [f[0], f[0]] } else { [f[0], f[1]] });
+                }
+                let rs = a.rs.get_or_insert_with(|| crate::resamp::Resampler::new(rate, out_rate));
+                rs.process(&tmp, &mut pending);
+            }
+            Err(SymError::DecodeError(_)) => {} // a damaged packet is skipped
+            Err(e) => {
+                if let Ok(mut g) = sh.err.lock() {
+                    *g = Some(format!("decode error: {e}"));
+                }
+                act = None;
+                sh.eof.store(true, Release);
+            }
+        }
+    }
+}
+
+/// Seeks `a` to `secs`; returns the position actually reached.
+fn seek(a: &mut Active, secs: f64) -> Option<f64> {
+    let whole = secs.floor() as i64;
+    let nanos = ((secs - secs.floor()) * 1e9) as u32;
+    let time = Time::try_new(whole, nanos.min(999_999_999))?;
+    let to = SeekTo::Time { time, track_id: Some(a.track_id) };
+    let r = a.fmt.seek(SeekMode::Accurate, to).ok()?;
+    a.dec.reset();
+    a.rs = None;
+    let t = a.tb?.calc_time(r.actual_ts)?;
+    let (s, ns) = (t.as_secs_f64(), 0.0);
+    Some(s + ns)
+}

@@ -1,0 +1,67 @@
+name: build
+on:
+  push:
+    branches: [main]
+    paths-ignore: ['**.md', 'reference/**']
+  workflow_dispatch:
+permissions:
+  contents: write
+concurrency:
+  group: build
+  cancel-in-progress: true   # only the newest push builds; older runs stop (and cannot overwrite the release later)
+jobs:
+  windows:
+    runs-on: windows-latest
+    env:
+      RUSTFLAGS: -C target-feature=+crt-static -C target-cpu=znver1   # tuned for the user's Ryzen 5 2600 (Zen+); runs on AMD Zen CPUs only
+    steps:
+      - uses: actions/checkout@v4
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: v3
+      - name: Build
+        shell: bash
+        env:
+          CARGO_TERM_COLOR: never
+        run: |
+          cargo build --release --locked 2>&1 | tee build.log
+          rc=${PIPESTATUS[0]}
+          echo "Crates compiled: $(grep -c '^ *Compiling' build.log)" >> "$GITHUB_STEP_SUMMARY"
+          grep '^ *Compiling' build.log | head -40 >> "$GITHUB_STEP_SUMMARY" || true
+          exit $rc
+      - name: Publish build log (branch buildlog)
+        if: always()
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          # separate temp repo: the workspace (Cargo.toml / Cargo.lock / target) must stay untouched, the rust-cache post step needs it
+          cp RELEASE_NOTES.md "$RUNNER_TEMP/RELEASE_NOTES.md"
+          bl="$RUNNER_TEMP/bl"
+          rm -rf "$bl"; mkdir "$bl"
+          cp build.log "$bl/build.log"
+          echo "$GITHUB_SHA" > "$bl/sha.txt"
+          cd "$bl"
+          git init -q
+          git checkout -q --orphan buildlog
+          git config user.name "build"
+          git config user.email "build@example.com"
+          git add build.log sha.txt
+          git commit -qm "build log for $GITHUB_SHA"
+          git push -f "https://x-access-token:${GH_TOKEN}@github.com/${GITHUB_REPOSITORY}.git" buildlog
+      - uses: actions/upload-artifact@v4
+        with:
+          name: rsplayer-windows
+          path: target/release/rsmus.exe
+          retention-days: 1   # the exe lives in release `latest`; artifacts would only fill the storage quota
+      - name: Publish release (tag = version of RELEASE_NOTES.md)
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          ver="$(head -n 1 "$RUNNER_TEMP/RELEASE_NOTES.md" | sed 's/^# *//; s/[[:space:]].*//')"
+          [ -n "$ver" ] || ver=latest
+          # only the newest build is kept: remove every older release and its tag, then tag this commit
+          for t in $(gh release list --limit 100 --json tagName --jq '.[].tagName'); do gh release delete "$t" --yes --cleanup-tag || true; done
+          { echo "Build of ${GITHUB_SHA::7}"; echo; cat "$RUNNER_TEMP/RELEASE_NOTES.md"; } > "$RUNNER_TEMP/notes.md"
+          gh release create "$ver" target/release/rsmus.exe --target "$GITHUB_SHA" --latest --title "rsmus $ver" --notes-file "$RUNNER_TEMP/notes.md"
