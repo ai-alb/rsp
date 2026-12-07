@@ -65,3 +65,15 @@ jobs:
           for t in $(gh release list --limit 100 --json tagName --jq '.[].tagName'); do gh release delete "$t" --yes --cleanup-tag || true; done
           { echo "Build of ${GITHUB_SHA::7}"; echo; cat "$RUNNER_TEMP/RELEASE_NOTES.md"; } > "$RUNNER_TEMP/notes.md"
           gh release create "$ver" target/release/rsmus.exe --target "$GITHUB_SHA" --latest --title "rsmus $ver" --notes-file "$RUNNER_TEMP/notes.md"
+      - name: Delete merged branches
+        if: always()
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          # every branch except main / buildlog whose commits are all in main is removed (the session that pushes cannot delete branches)
+          for b in $(gh api "repos/${GITHUB_REPOSITORY}/branches?per_page=100" --jq '.[].name'); do
+            case "$b" in main|buildlog) continue ;; esac
+            st="$(gh api "repos/${GITHUB_REPOSITORY}/compare/main...$b" --jq .status || true)"
+            if [ "$st" = behind ] || [ "$st" = identical ]; then gh api -X DELETE "repos/${GITHUB_REPOSITORY}/git/refs/heads/$b" || true; fi
+          done
