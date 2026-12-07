@@ -7,9 +7,8 @@ use serde_json::Value;
 use std::sync::mpsc::Sender;
 use std::sync::{Arc, Mutex, OnceLock};
 
-// MusicBrainz asks for a User-Agent with contact info (name/version + URL or e-mail); without it requests are throttled with 503.
-// Chrome-like string first (as the other sources use), app name + contact URL appended so MusicBrainz can tell the app apart.
-const UA_MB: &str = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36 rsmus/1.4f ( https://github.com/ai-alb/rsp )";
+// MusicBrainz asks for a User-Agent in the form `AppName/version ( contact URL or e-mail )`. Plain documented form since v1.4g.
+const UA_MB: &str = "rsmus/1.4g ( https://github.com/ai-alb/rsp )";
 const NE: &str = "https://music.163.com/";
 const PER_SOURCE: usize = 8;
 /// A download larger than this is refused.
@@ -77,14 +76,16 @@ fn text(v: &Value) -> String {
 }
 
 // ------------------------------------------------------------------ MusicBrainz + Cover Art Archive
-/// One MusicBrainz request. MusicBrainz allows 1 request per second for the whole app and answers 503 when it is exceeded
-/// (the retry with the cleaned album title used to follow the first request at once). All calls queue here, 1.1 s apart.
-/// 503 / 429 is retried up to 3 times after 2 s.
+/// One MusicBrainz request. MusicBrainz allows 1 request per second for the whole app: all calls queue here, 1.1 s apart.
+/// It also sheds load: a share of the requests gets 503 / 429 with `Retry-After: 1` (seen 2026-12, about 2 of 3 failed). Its advice
+/// is to retry, at least 1 s apart, until one gets through. So up to 8 tries, 1.5 to 3 s apart. A timeout or network error is retried the same way.
 fn mb_get(url: &str) -> Result<(u16, String), String> {
     use std::time::{Duration, Instant};
     static LAST: Mutex<Option<Instant>> = Mutex::new(None);
+    const WAIT_MS: [u64; 7] = [1500, 1500, 2000, 2000, 2500, 2500, 3000];
     let mut out = (0u16, String::new());
-    for attempt in 0..4 {
+    let mut err = String::new();
+    for attempt in 0..=WAIT_MS.len() {
         {
             // the lock is held while waiting, so concurrent callers line up behind each other
             let mut last = LAST.lock().unwrap_or_else(|e| e.into_inner());
@@ -96,15 +97,31 @@ fn mb_get(url: &str) -> Result<(u16, String), String> {
             }
             *last = Some(Instant::now());
         }
-        out = http(url, None, &[], UA_MB)?;
-        if out.0 != 503 && out.0 != 429 {
-            break;
+        match http(url, None, &[], UA_MB) {
+            Ok(o) => {
+                err.clear();
+                out = o;
+                if out.0 != 503 && out.0 != 429 {
+                    return Ok(out);
+                }
+            }
+            Err(e) => err = e,
         }
-        if attempt < 3 {
-            std::thread::sleep(Duration::from_millis(2000));
+        if attempt < WAIT_MS.len() {
+            std::thread::sleep(Duration::from_millis(WAIT_MS[attempt]));
         }
     }
-    Ok(out)
+    if err.is_empty() {
+        Ok(out)
+    } else {
+        Err(err)
+    }
+}
+
+/// Answers of this run: the same search is not asked twice (MusicBrainz is overloaded, every request counts). Only non-empty lists.
+fn mb_cache() -> &'static Mutex<std::collections::HashMap<String, Vec<ArtCand>>> {
+    static C: OnceLock<Mutex<std::collections::HashMap<String, Vec<ArtCand>>>> = OnceLock::new();
+    C.get_or_init(|| Mutex::new(std::collections::HashMap::new()))
 }
 
 fn musicbrainz(artist: &str, album: &str) -> Result<Vec<ArtCand>, String> {
@@ -117,7 +134,13 @@ fn musicbrainz(artist: &str, album: &str) -> Result<Vec<ArtCand>, String> {
         q.push_str(&format!(" AND artist:\"{}\"", lucene(artist)));
     }
     let url = format!("https://musicbrainz.org/ws/2/release/?query={}&fmt=json&limit=25", uenc(&q));
+    if let Some(v) = mb_cache().lock().unwrap_or_else(|e| e.into_inner()).get(&url) {
+        return Ok(v.clone());
+    }
     let (st, body) = mb_get(&url)?;
+    if st == 503 || st == 429 {
+        return Err(format!("busy: HTTP {st}, try again in a minute"));
+    }
     if !(200..300).contains(&st) {
         return Err(format!("HTTP {st}"));
     }
@@ -160,11 +183,39 @@ fn musicbrainz(artist: &str, album: &str) -> Result<Vec<ArtCand>, String> {
             break;
         }
     }
-    let ok: Vec<bool> = std::thread::scope(|sc| {
-        let hs: Vec<_> = cands.iter().map(|c| sc.spawn(move || fetch(&c.thumb).is_ok())).collect();
-        hs.into_iter().map(|h| h.join().unwrap_or(false)).collect()
+    // the small picture of the Cover Art Archive is made on demand and sometimes fails: then the next size is tried
+    let thumbs: Vec<Option<String>> = std::thread::scope(|sc| {
+        let hs: Vec<_> = cands
+            .iter()
+            .map(|c| {
+                sc.spawn(move || {
+                    let alt = c.thumb.replace("/front-250", "/front-500");
+                    if fetch(&c.thumb).is_ok() {
+                        Some(c.thumb.clone())
+                    } else if fetch(&alt).is_ok() {
+                        Some(alt)
+                    } else {
+                        None
+                    }
+                })
+            })
+            .collect();
+        hs.into_iter().map(|h| h.join().unwrap_or(None)).collect()
     });
-    let out: Vec<ArtCand> = cands.into_iter().zip(ok).filter(|(_, k)| *k).map(|(c, _)| c).take(PER_SOURCE).collect();
+    let out: Vec<ArtCand> = cands
+        .into_iter()
+        .zip(thumbs)
+        .filter_map(|(mut c, t)| {
+            t.map(|t| {
+                c.thumb = t;
+                c
+            })
+        })
+        .take(PER_SOURCE)
+        .collect();
+    if !out.is_empty() {
+        mb_cache().lock().unwrap_or_else(|e| e.into_inner()).insert(url, out.clone());
+    }
     Ok(out)
 }
 
