@@ -25,6 +25,7 @@ struct ArtEd {
     srx: Option<Receiver<Msg>>,
     pending: usize, // sources that have not answered yet
     fails: Vec<String>,
+    on: [bool; 4], // which sources are searched (same order as artsearch::SOURCES), remembered in setting `art_src`
     trx: Option<Receiver<ArtThumb>>,
     ttx: Option<std::sync::mpsc::Sender<ArtThumb>>,
     save: Option<Receiver<Result<(u32, u32), String>>>,
@@ -63,6 +64,25 @@ fn art_line(ui: &egui::Ui, text: &str, font: egui::FontId, color: egui::Color32,
     ui.painter().layout_job(j)
 }
 
+/// Names of the sources that are switched on.
+fn art_on_names(on: &[bool; 4]) -> Vec<&'static str> {
+    crate::artsearch::SOURCES.iter().zip(on.iter()).filter(|(_, o)| **o).map(|(n, _)| *n).collect()
+}
+
+/// Reads setting `art_src` (comma separated names). Missing or empty = all sources.
+fn art_on_parse(s: Option<String>) -> [bool; 4] {
+    let mut on = [false; 4];
+    if let Some(s) = s {
+        for (i, n) in crate::artsearch::SOURCES.iter().enumerate() {
+            on[i] = s.split(',').any(|x| x == *n);
+        }
+    }
+    if !on.iter().any(|o| *o) {
+        on = [true; 4];
+    }
+    on
+}
+
 /// Starts a new search with the two fields. A new search replaces the channels, so late answers of the old one are dropped.
 fn art_search(ctx: &egui::Context, e: &mut ArtEd) {
     e.items.retain(|i| i.local.is_some()); // chosen files stay
@@ -81,11 +101,12 @@ fn art_search(ctx: &egui::Context, e: &mut ArtEd) {
     let (ttx, trx) = channel();
     let c2 = ctx.clone();
     let wake: Arc<dyn Fn() + Send + Sync> = Arc::new(move || c2.request_repaint());
-    crate::artsearch::search(&e.artist, &e.album, tx, wake);
+    let names = art_on_names(&e.on);
+    crate::artsearch::search(&e.artist, &e.album, &names, tx, wake);
     e.srx = Some(rx);
     e.trx = Some(trx);
     e.ttx = Some(ttx);
-    e.pending = crate::artsearch::SOURCES.len();
+    e.pending = names.len();
 }
 
 /// Takes in what the background threads delivered. Returns the result of a finished save.
@@ -96,7 +117,7 @@ fn art_poll(ctx: &egui::Context, e: &mut ArtEd) -> Option<Result<(u32, u32), Str
     if let Some(rx) = &e.srx {
         loop {
             match rx.try_recv() {
-                Ok(Msg::Found(_, v)) => {
+                Ok(Msg::Found(v)) => {
                     e.pending = e.pending.saturating_sub(1);
                     found.extend(v);
                 }
@@ -247,6 +268,7 @@ impl App {
             srx: None,
             pending: 0,
             fails: Vec::new(),
+            on: art_on_parse(db::get_setting(&self.db, "art_src")),
             trx: None,
             ttx: None,
             save: None,
@@ -292,6 +314,7 @@ impl App {
         let bh = (screen.height() - 32.0).min(640.0).max(100.0);
         let bx = egui::Rect::from_center_size(screen.center(), egui::vec2(bw, bh));
         let (mut close, mut do_search, mut do_save, mut do_file) = (false, false, false, false);
+        let mut src_click: Option<usize> = None; // 0 = All, 1.. = one source
         let saving = e.save.is_some();
         let amber = egui::Color32::from_rgb(255, 176, 64);
         egui::Area::new(egui::Id::new("arted")).order(egui::Order::Foreground).fixed_pos(screen.min).constrain(false).show(ctx, |ui| {
@@ -331,8 +354,23 @@ impl App {
                 do_search = true;
             }
 
+            // sources: All + one chip each, white = searched
+            let chy = sy + 32.0 + 8.0;
+            let all_on = e.on.iter().all(|o| *o);
+            let mut chx = fl;
+            for k in 0..=crate::artsearch::SOURCES.len() {
+                let name = if k == 0 { "All" } else { crate::artsearch::SOURCES[k - 1] };
+                let lit = if k == 0 { all_on } else { e.on[k - 1] };
+                let cwid = lyp_tw(&b, name, 12.0) + 26.0;
+                let cr2 = egui::Rect::from_min_size(egui::pos2(chx, chy), egui::vec2(cwid, 26.0));
+                if lyp_pill(&mut b, &format!("arted_src{k}"), cr2, name, lit, 12.0, !saving).clicked() {
+                    src_click = Some(k);
+                }
+                chx += cwid + 6.0;
+            }
+
             // current cover
-            let cy = sy + 32.0 + 12.0;
+            let cy = chy + 26.0 + 12.0;
             let cbox = egui::Rect::from_min_size(egui::pos2(fl, cy), egui::vec2(64.0, 64.0));
             b.painter().rect_filled(cbox, 4.0, LYP_LINE);
             if let Some(t) = &e.cur {
@@ -352,7 +390,7 @@ impl App {
             // status line
             let web = e.items.iter().filter(|i| i.local.is_none()).count();
             let mut status = if e.pending > 0 {
-                format!("Searching... {} of {} sources still working, {web} covers so far.", e.pending, crate::artsearch::SOURCES.len())
+                format!("Searching... {} of {} sources still working, {web} covers so far.", e.pending, art_on_names(&e.on).len())
             } else if e.srx.is_none() && web == 0 && e.msg.is_none() {
                 "Nothing found. Change the artist or album and press Search, or choose an image file.".to_string()
             } else {
@@ -467,6 +505,21 @@ impl App {
         });
         if ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape)) {
             close = true;
+        }
+        if let Some(k) = src_click {
+            if k == 0 {
+                e.on = [true; 4];
+            } else if e.on.iter().all(|o| *o) {
+                e.on = [false; 4]; // all on, one clicked: only that one
+                e.on[k - 1] = true;
+            } else {
+                e.on[k - 1] = !e.on[k - 1];
+                if !e.on.iter().any(|o| *o) {
+                    e.on = [true; 4];
+                }
+            }
+            db::set_setting(&self.db, "art_src", &art_on_names(&e.on).join(","));
+            do_search = true;
         }
         if do_file {
             art_choose_file(ctx, &mut e);

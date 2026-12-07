@@ -8,7 +8,7 @@ use std::sync::mpsc::Sender;
 use std::sync::{Arc, Mutex, OnceLock};
 
 // MusicBrainz asks for a User-Agent in the form `AppName/version ( contact URL or e-mail )`. Plain documented form since v1.4g.
-const UA_MB: &str = "rsmus/1.4g ( https://github.com/ai-alb/rsp )";
+const UA_MB: &str = "rsmus/1.4h ( https://github.com/ai-alb/rsp )";
 const NE: &str = "https://music.163.com/";
 const PER_SOURCE: usize = 8;
 /// A download larger than this is refused.
@@ -28,33 +28,41 @@ pub struct ArtCand {
 
 /// What a source reports back (exactly one message per source).
 pub enum Msg {
-    Found(&'static str, Vec<ArtCand>),
+    Found(Vec<ArtCand>),
     Failed(&'static str, String),
 }
 
 /// Starts all sources. `wake` is called after every message (the UI repaints).
-pub fn search(artist: &str, album: &str, tx: Sender<Msg>, wake: Arc<dyn Fn() + Send + Sync>) {
+pub fn search(artist: &str, album: &str, on: &[&'static str], tx: Sender<Msg>, wake: Arc<dyn Fn() + Send + Sync>) {
     let artist = if artist.trim().eq_ignore_ascii_case("various artists") { String::new() } else { artist.trim().to_string() };
     let album = album.trim().to_string();
     type Src = fn(&str, &str) -> Result<Vec<ArtCand>, String>;
     let list: [(&'static str, Src); 4] = [("MusicBrainz", musicbrainz as Src), ("iTunes", itunes as Src), ("Deezer", deezer as Src), ("NetEase", netease as Src)];
-    for (name, f) in list {
+    for (name, f) in list.into_iter().filter(|(n, _)| on.contains(n)) {
         let (a, b, tx, wake) = (artist.clone(), album.clone(), tx.clone(), wake.clone());
         std::thread::spawn(move || {
             let mut r = f(&a, &b);
             // nothing found: try again without "(Deluxe Edition)" / "[Remastered]" / "- Single" and the like
-            if matches!(&r, Ok(v) if v.is_empty()) {
+            if nothing(&r) {
                 let c = clean_album(&b);
                 if c != b && !c.is_empty() {
                     r = f(&a, &c);
                 }
             }
             let _ = tx.send(match r {
-                Ok(v) => Msg::Found(name, v),
+                Ok(v) => Msg::Found(v),
                 Err(e) => Msg::Failed(name, e),
             });
             wake();
         });
+    }
+}
+
+/// True when a source found no cover: an empty list, or MusicBrainz's reason for it (text with "no cover" / "no release").
+fn nothing(r: &Result<Vec<ArtCand>, String>) -> bool {
+    match r {
+        Ok(v) => v.is_empty(),
+        Err(e) => e.starts_with("no cover") || e.starts_with("no release"),
     }
 }
 
@@ -149,6 +157,9 @@ fn musicbrainz(artist: &str, album: &str) -> Result<Vec<ArtCand>, String> {
     // checked against the Cover Art Archive: the small picture must download
     let mut cands: Vec<ArtCand> = Vec::new();
     let mut groups: Vec<String> = Vec::new();
+    if v["releases"].as_array().map_or(true, |a| a.is_empty()) {
+        return Err("no release matches this artist and album".into());
+    }
     for r in v["releases"].as_array().cloned().unwrap_or_default() {
         let id = text(&r["id"]);
         let g = text(&r["release-group"]["id"]);
@@ -183,36 +194,58 @@ fn musicbrainz(artist: &str, album: &str) -> Result<Vec<ArtCand>, String> {
             break;
         }
     }
-    // the small picture of the Cover Art Archive is made on demand and sometimes fails: then the next size is tried
-    let thumbs: Vec<Option<String>> = std::thread::scope(|sc| {
-        let hs: Vec<_> = cands
-            .iter()
-            .map(|c| {
-                sc.spawn(move || {
-                    let alt = c.thumb.replace("/front-250", "/front-500");
-                    if fetch(&c.thumb).is_ok() {
-                        Some(c.thumb.clone())
-                    } else if fetch(&alt).is_ok() {
-                        Some(alt)
-                    } else {
-                        None
-                    }
+    // the small picture of the Cover Art Archive is made on demand and sometimes fails: then the next size is tried.
+    // Four at a time (16 at once got refused), stops when enough covers are in.
+    let mut checks: Vec<Result<String, String>> = Vec::new();
+    for chunk in cands.chunks(4) {
+        let part: Vec<Result<String, String>> = std::thread::scope(|sc| {
+            let hs: Vec<_> = chunk
+                .iter()
+                .map(|c| {
+                    sc.spawn(move || {
+                        let alt = c.thumb.replace("/front-250", "/front-500");
+                        match fetch(&c.thumb) {
+                            Ok(_) => Ok(c.thumb.clone()),
+                            Err(_) => match fetch(&alt) {
+                                Ok(_) => Ok(alt),
+                                Err(e) => Err(e),
+                            },
+                        }
+                    })
                 })
-            })
-            .collect();
-        hs.into_iter().map(|h| h.join().unwrap_or(None)).collect()
-    });
+                .collect();
+            hs.into_iter().map(|h| h.join().unwrap_or_else(|_| Err("check stopped".to_string()))).collect()
+        });
+        checks.extend(part);
+        if checks.iter().filter(|r| r.is_ok()).count() >= PER_SOURCE {
+            break;
+        }
+    }
+    let mut why: Vec<(String, usize)> = Vec::new();
+    for r in &checks {
+        if let Err(e) = r {
+            match why.iter_mut().find(|x| &x.0 == e) {
+                Some(x) => x.1 += 1,
+                None => why.push((e.clone(), 1)),
+            }
+        }
+    }
+    let checked = checks.len();
     let out: Vec<ArtCand> = cands
         .into_iter()
-        .zip(thumbs)
+        .zip(checks)
         .filter_map(|(mut c, t)| {
-            t.map(|t| {
+            t.ok().map(|t| {
                 c.thumb = t;
                 c
             })
         })
         .take(PER_SOURCE)
         .collect();
+    if out.is_empty() {
+        let list: Vec<String> = why.iter().map(|(w, n)| format!("{n}x {w}")).collect();
+        return Err(format!("no cover: {checked} releases checked, {}", list.join(", ")));
+    }
     if !out.is_empty() {
         mb_cache().lock().unwrap_or_else(|e| e.into_inner()).insert(url, out.clone());
     }
