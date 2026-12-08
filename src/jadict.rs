@@ -1,6 +1,7 @@
 //! The Japanese dictionary (IPADIC, pre-built by the Lindera project) for kanji readings. Not part of the exe: the user
 //! downloads it once from the menu (about 10 MB, 47 MB unpacked) into `%APPDATA%\rsmus\lindera-ipadic`.
 //! The archive is checked against the SHA-256 that lindera-ipadic 7.3.0 pins for it before anything is unpacked.
+use eframe::egui;
 use sha2::{Digest, Sha256};
 use std::io::Read;
 use std::path::PathBuf;
