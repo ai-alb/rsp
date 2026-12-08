@@ -7,7 +7,7 @@ use lofty::config::{ParseOptions, ParsingMode, WriteOptions};
 use lofty::file::{AudioFile, FileType, TaggedFileExt};
 use lofty::picture::{MimeType, Picture, PictureType};
 use lofty::probe::Probe;
-use lofty::tag::{ItemValue, Tag, TagItem};
+use lofty::tag::{ItemKey, ItemValue, Tag, TagItem, TagType};
 use std::path::{Path, PathBuf};
 
 /// Longest side of a saved cover (like the image viewer).
@@ -112,6 +112,65 @@ pub(crate) fn locators_to_text(tag: &mut Tag) {
     }
 }
 
+/// An ID3v2 tag keeps one frame per text key (TSRC, TKEY, TBPM ...). lofty writes one item per key and drops the others, so a file with two
+/// items of the same key (two ISRC frames, say) lost one on every save and the check refused it (`lost: ["Isrc"]`). Equal duplicates are
+/// merged into one here. Different values cannot be kept, so the save stops with a clear error and the song stays as it is.
+pub(crate) fn merge_duplicates(tag: &mut Tag) -> Result<(), String> {
+    if tag.tag_type() != TagType::Id3v2 {
+        return Ok(());
+    }
+    // keys lofty already joins into one multi-value frame, and the ones that carry a description / language
+    let skip = |k: &ItemKey| {
+        matches!(
+            k,
+            ItemKey::TrackArtist | ItemKey::AlbumArtist | ItemKey::TrackTitle | ItemKey::AlbumTitle | ItemKey::SetSubtitle | ItemKey::TrackSubtitle
+                | ItemKey::OriginalAlbumTitle | ItemKey::OriginalArtist | ItemKey::OriginalLyricist | ItemKey::ContentGroup
+                | ItemKey::AppleId3v2ContentGroup | ItemKey::Genre | ItemKey::Mood | ItemKey::Composer | ItemKey::Conductor | ItemKey::Writer
+                | ItemKey::Lyricist | ItemKey::InternetRadioStationName | ItemKey::InternetRadioStationOwner | ItemKey::Remixer
+                | ItemKey::Movement | ItemKey::MovementNumber | ItemKey::MovementTotal | ItemKey::FileOwner | ItemKey::CopyrightMessage
+                | ItemKey::Language | ItemKey::Publisher | ItemKey::TrackArtists | ItemKey::AlbumArtists | ItemKey::Director
+                | ItemKey::AcoustId | ItemKey::AcoustIdFingerprint | ItemKey::CatalogNumber | ItemKey::MusicBrainzArtistId
+                | ItemKey::MusicBrainzReleaseArtistId | ItemKey::MusicBrainzWorkId | ItemKey::MusicBrainzReleaseType
+                | ItemKey::MusicBrainzTrackId | ItemKey::MusicBrainzReleaseId | ItemKey::MusicBrainzReleaseGroupId | ItemKey::ReleaseCountry
+                | ItemKey::Barcode | ItemKey::Color | ItemKey::Work | ItemKey::Comment | ItemKey::UnsyncLyrics | ItemKey::TrackNumber
+                | ItemKey::TrackTotal | ItemKey::DiscNumber | ItemKey::DiscTotal | ItemKey::Popularimeter
+        )
+    };
+    let is_text_frame = |k: &ItemKey| k.map_key(TagType::Id3v2).is_some_and(|m| m.len() == 4 && (m.starts_with('T') || m.starts_with('W')));
+    let items: Vec<TagItem> = tag.items().cloned().collect();
+    let mut keep: Vec<TagItem> = Vec::with_capacity(items.len());
+    let mut changed = false;
+    for it in items {
+        let k = it.key();
+        if skip(&k) || !is_text_frame(&k) || !matches!(it.value(), ItemValue::Text(_) | ItemValue::Locator(_)) {
+            keep.push(it);
+            continue;
+        }
+        match keep.iter().find(|x| x.key() == k && !skip(&x.key())) {
+            Some(first) if first.value() == it.value() => changed = true,
+            Some(first) => {
+                let text = |v: &ItemValue| match v {
+                    ItemValue::Text(t) | ItemValue::Locator(t) => t.clone(),
+                    ItemValue::Binary(_) => String::new(),
+                };
+                return Err(format!(
+                    "the file has two different values for {k:?} ({:?} and {:?}) and the tag can keep only one; fix it in the tag editor first. The song was not changed",
+                    text(first.value()),
+                    text(it.value())
+                ));
+            }
+            None => keep.push(it),
+        }
+    }
+    if changed {
+        tag.retain(|_| false);
+        for it in keep {
+            tag.push_unchecked(it);
+        }
+    }
+    Ok(())
+}
+
 pub(crate) fn open(path: &Path) -> Result<lofty::file::TaggedFile, String> {
     Probe::open(path)
         .map_err(|e| format!("cannot open the file ({e})"))?
@@ -191,6 +250,9 @@ fn front_bytes(tf: &lofty::file::TaggedFile) -> Option<Vec<u8>> {
 /// use for the cover). Other pictures (back cover, artist photo) stay. Returns Err with a readable reason; the file is then unchanged.
 pub fn embed(path: &Path, cover: &Prepared) -> Result<(), String> {
     let mut tf = open(path)?;
+    if let Some(tag) = tf.primary_tag_mut() {
+        merge_duplicates(tag)?;
+    }
     let before = fingerprint(&tf);
     let tag_type = tf.primary_tag_type();
     if tf.primary_tag().is_none() {

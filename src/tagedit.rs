@@ -191,6 +191,9 @@ pub fn write(path: &Path, edit: &Edit) -> Result<(), String> {
         return Ok(());
     }
     let mut tf = open(path)?;
+    if let Some(tag) = tf.primary_tag_mut() {
+        crate::artedit::merge_duplicates(tag)?;
+    }
     let before = fingerprint(&tf);
     let pics = pictures_of(&tf);
     let other = others(&tf, &set);
