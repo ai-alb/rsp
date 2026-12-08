@@ -4,7 +4,7 @@
 // Items lofty cannot map to a generic key (format specific frames) are not listed and stay untouched in the file.
 // Everything here blocks: call it from a thread.
 #![allow(dead_code)]
-use crate::artedit::{chain, open, temp_path};
+use crate::artedit::{chain, open, open_like, temp_path};
 use lofty::config::WriteOptions;
 use lofty::file::{AudioFile, TaggedFile, TaggedFileExt};
 use lofty::tag::{ItemKey, ItemValue, Tag, TagItem};
@@ -179,7 +179,7 @@ pub fn write(path: &Path, edit: &Edit) -> Result<(), String> {
 fn write_and_swap(tf: &TaggedFile, path: &Path, tmp: &Path, before: &Fp, pics: &[(usize, u64)], other: usize, set: &[(ItemKey, Vec<String>)]) -> Result<(), String> {
     std::fs::copy(path, tmp).map_err(|e| format!("cannot make the temporary copy ({e})"))?;
     tf.save_to_path(tmp, WriteOptions::default()).map_err(|e| format!("cannot write the tags ({})", chain(&e)))?;
-    let back = open(tmp).map_err(|e| format!("check failed: {e}"))?;
+    let back = open_like(tmp, path).map_err(|e| format!("check failed: {e}"))?;
     let tag = back.primary_tag().or_else(|| back.first_tag()).ok_or("check failed: the written file has no tag")?;
     for (key, vals) in set {
         let got: Vec<String> = tag

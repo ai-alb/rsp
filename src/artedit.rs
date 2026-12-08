@@ -4,7 +4,7 @@
 // checked (cover bytes, audio properties, other tag items), and only then does it replace the original. A failed write leaves the original
 // untouched and no temp file behind. No backup is kept (user decision).
 use lofty::config::{ParseOptions, ParsingMode, WriteOptions};
-use lofty::file::{AudioFile, TaggedFileExt};
+use lofty::file::{AudioFile, FileType, TaggedFileExt};
 use lofty::picture::{MimeType, Picture, PictureType};
 use lofty::probe::Probe;
 use lofty::tag::{Tag, TagItem};
@@ -102,6 +102,19 @@ pub(crate) fn open(path: &Path) -> Result<lofty::file::TaggedFile, String> {
         .map_err(|e| format!("cannot read the tags ({})", chain(&e)))
 }
 
+/// Reads the temporary copy (`<song>.rsmus-tmp`) as the same format as the song. lofty picks the format from the file extension, and
+/// `.rsmus-tmp` is unknown to it (`no format could be determined`), so the format of the original path is set by hand.
+pub(crate) fn open_like(tmp: &Path, original: &Path) -> Result<lofty::file::TaggedFile, String> {
+    let f = std::fs::File::open(tmp).map_err(|e| format!("cannot open the file ({e})"))?;
+    let mut probe = Probe::new(std::io::BufReader::new(f)).options(parse_opts());
+    if let Some(ft) = FileType::from_path(original) {
+        probe = probe.set_file_type(ft);
+    } else {
+        probe = probe.guess_file_type().map_err(|e| format!("cannot read the tags ({e})"))?;
+    }
+    probe.read().map_err(|e| format!("cannot read the tags ({})", chain(&e)))
+}
+
 pub(crate) fn temp_path(path: &Path) -> PathBuf {
     let mut name = path.file_name().map(|n| n.to_os_string()).unwrap_or_default();
     name.push(".rsmus-tmp");
@@ -165,7 +178,7 @@ fn write_and_swap(tf: &lofty::file::TaggedFile, path: &Path, tmp: &Path, before:
     std::fs::copy(path, tmp).map_err(|e| format!("cannot make the temporary copy ({e})"))?;
     tf.save_to_path(tmp, WriteOptions::default()).map_err(|e| format!("cannot write the tags ({})", chain(&e)))?;
     // read the copy back and compare
-    let back = open(tmp).map_err(|e| format!("check failed: {e}"))?;
+    let back = open_like(tmp, path).map_err(|e| format!("check failed: {e}"))?;
     match front_bytes(&back) {
         Some(b) if b == cover => {}
         _ => return Err("check failed: the cover in the written file is not the chosen one; the song was not changed".into()),
