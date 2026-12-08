@@ -1,5 +1,4 @@
-//! Human-made English names of titles and artists (no UI): which strings need a lookup and the in-memory table the drawing
-//! code reads. No own romanization: the names come from iTunes, NetEase, MusicBrainz, Deezer (`names.rs`). Cached in the
+//! English names of titles and artists (no UI): the in-memory table the drawing code reads. No online lookup. Cached in the
 //! library database (`roman`).
 use crate::db::Song;
 use std::borrow::Cow;
@@ -59,31 +58,6 @@ pub fn artist(s: &str) -> Cow<'_, str> {
     Cow::Owned(parts(s).map(|p| show(p).into_owned()).collect::<Vec<_>>().join(", "))
 }
 
-/// The cached English text of `s`, whether names are shown or not.
-pub fn lookup(s: &str) -> Option<String> {
-    get(s)
-}
-
-/// The names of one artist tag.
-pub fn artist_parts(s: &str) -> Vec<&str> {
-    parts(s).collect()
-}
-
-/// Titles that are not in Latin letters, not in the table, not in `skip`: (title, artist tag of the first song with it).
-pub fn titles(songs: &[Arc<Song>], skip: &HashSet<String>) -> Vec<(String, String)> {
-    let mut seen: HashSet<&str> = HashSet::new();
-    let mut out = Vec::new();
-    let Ok(m) = map().read() else { return out };
-    for s in songs {
-        let t = s.title.as_str();
-        if m.contains_key(t) || skip.contains(t) || t.chars().count() > 200 || !non_latin(t) || !seen.insert(t) {
-            continue;
-        }
-        out.push((t.to_string(), s.artist.clone()));
-    }
-    out
-}
-
 /// True when the text has letters outside the Latin alphabet: only those are looked up.
 pub fn non_latin(s: &str) -> bool {
     s.chars().any(|c| c.is_alphabetic() && !(c.is_ascii() || matches!(c, '\u{00C0}'..='\u{024F}')))
@@ -95,24 +69,6 @@ pub fn used(songs: &[Arc<Song>]) -> HashSet<&str> {
     for s in songs {
         out.insert(s.title.as_str());
         out.extend(parts(&s.artist));
-    }
-    out
-}
-
-/// Artist names of the library that are not in Latin letters and are not in the table, not in `skip`.
-pub fn artist_names(songs: &[Arc<Song>], skip: &HashSet<String>) -> Vec<String> {
-    let mut seen: HashSet<&str> = HashSet::new();
-    let mut out = Vec::new();
-    let Ok(m) = map().read() else { return out };
-    for s in songs {
-        for p in parts(&s.artist) {
-            if m.contains_key(p) || skip.contains(p) || p.chars().count() > 200 || !seen.insert(p) {
-                continue;
-            }
-            if non_latin(p) {
-                out.push(p.to_string());
-            }
-        }
     }
     out
 }

@@ -277,9 +277,6 @@ pub struct App {
     details: Option<Details>,        // Song details dialog (Now Playing menu)
     arted: Option<ArtEd>,            // album art editor dialog
     taged: Option<TagEd>,            // tag editor dialog
-    rom_left: usize,                 // names the job still has to do
-    nm_rx: Option<Receiver<crate::names::Msg>>, // artist name lookup (MusicBrainz, NetEase)
-    nm_tried: std::collections::HashSet<String>, // names asked in this run of the app
     ly_ask: Option<LyAsk>,           // its consent / confirm box
     ly_sc: crate::scroll::Scroller,
     ed_sc: crate::scroll::Scroller, // wheel engine of the lyrics editor box (HTML wheelHandler(edt))
@@ -1692,9 +1689,6 @@ impl App {
             details: None,
             arted: None,
             taged: None,
-            rom_left: 0,
-            nm_rx: None,
-            nm_tried: Default::default(),
             ly_ask: None,
             ly_sc: crate::scroll::Scroller::new(),
             ed_sc: crate::scroll::Scroller::new(),
@@ -1764,8 +1758,6 @@ impl App {
         app.restore_queue();
         if !app.folders.is_empty() {
             app.start_scan(&cc.egui_ctx, false);
-        } else {
-            app.rom_run(&cc.egui_ctx);
         }
         app
     }
@@ -3639,9 +3631,7 @@ impl eframe::App for App {
             self.queue_add_new(&known);
             self.ly_reload(); // a .lrc file may have appeared or changed
             self.rom_prune();
-            self.rom_run(ctx);
         }
-        self.rom_poll(ctx);
         // playback events
         if let Some(e) = &self.engine {
             if let Some(err) = e.take_error() {
@@ -3705,9 +3695,6 @@ impl eframe::App for App {
             }
             if Keymap::is(pk, Act::Roman) {
                 self.rom_toggle(ctx);
-            }
-            if Keymap::is(pk, Act::RomProv) {
-                self.rom_prov_cycle(ctx);
             }
         }
     }

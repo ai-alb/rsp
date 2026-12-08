@@ -226,24 +226,6 @@ pub fn roman_clear(c: &Connection) {
     let _ = c.execute("DELETE FROM names_miss", []);
 }
 
-/// Artist names that MusicBrainz and NetEase both answered for without a match.
-pub fn miss_load(c: &Connection) -> std::collections::HashSet<String> {
-    let Ok(mut st) = c.prepare("SELECT src FROM names_miss") else { return Default::default() };
-    st.query_map([], |r| r.get::<_, String>(0)).map(|it| it.flatten().collect()).unwrap_or_default()
-}
-
-pub fn miss_clear(c: &Connection) {
-    let _ = c.execute("DELETE FROM names_miss", []);
-}
-
-pub fn miss_put_many(c: &Connection, items: &[String]) {
-    let Ok(tx) = c.unchecked_transaction() else { return };
-    for k in items {
-        let _ = tx.execute("INSERT OR REPLACE INTO names_miss(src) VALUES(?1)", params![k]);
-    }
-    let _ = tx.commit();
-}
-
 /// Pins ("t:<song path>", "d:<folder path>") and favourites (song paths).
 pub fn load_pins(c: &Connection) -> std::collections::HashSet<String> {
     let Ok(mut st) = c.prepare("SELECT k FROM pins") else { return Default::default() };

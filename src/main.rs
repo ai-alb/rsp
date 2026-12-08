@@ -23,7 +23,6 @@ mod fx;
 mod icons;
 mod piclen;
 mod resamp;
-mod names;
 mod roman;
 mod keymap;
 mod scan;
