@@ -1754,6 +1754,7 @@ impl App {
         app.ly = crate::lyrics::State::new(db::get_setting(&app.db, "pane").as_deref() == Some("lyrics"), style);
         db::roman_clear(&app.db); // names looked up online by v1.5x builds: no longer used
         crate::roman::set_on(db::get_setting(&app.db, "rom").as_deref() == Some("1"));
+        crate::jadict::load_bg(&cc.egui_ctx);
         app.reload_songs();
         app.restore_queue();
         if !app.folders.is_empty() {
@@ -1815,6 +1816,7 @@ impl App {
             self.queue = fresh;
         }
         self.hay = self.songs.iter().map(|s| format!("{} {} {} {}", s.title, s.artist, s.album, s.path).to_lowercase()).collect();
+        crate::roman::set_japanese(&self.songs);
         self.sdir = self.songs.iter().map(|s| Path::new(&s.path).parent().map(|p| p.to_string_lossy().into_owned()).unwrap_or_default()).collect();
         {
             // HTML "Date added": songs seen for the first time get the current time; on the very first run (empty table) the
@@ -3632,6 +3634,12 @@ impl eframe::App for App {
             self.ly_reload(); // a .lrc file may have appeared or changed
             self.rom_prune();
         }
+        if let Some(m) = crate::jadict::take_msg() {
+            if crate::japanese::has_dictionary() {
+                crate::roman::clear(); // kanji names are worked out again with the dictionary
+            }
+            self.say(&m);
+        }
         // playback events
         if let Some(e) = &self.engine {
             if let Some(err) = e.take_error() {
@@ -3929,6 +3937,14 @@ impl eframe::App for App {
                             self.rom_clear_cache(&ctx);
                             ui.close();
                         }
+                        if !crate::jadict::installed() {
+                            let busy = crate::jadict::busy();
+                            let label = if busy { "Japanese dictionary: downloading\u{2026}".to_string() } else { format!("Download Japanese dictionary ({} MB)", crate::jadict::SIZE_MB) };
+                            if mitem(ui, Some(ph::ARROW_DOWN), &label, false).tip("Needed to romanize kanji (Japanese names, O). Downloaded once from the Lindera project on GitHub").clicked() && !busy {
+                                crate::jadict::download_bg(&ctx);
+                                ui.close();
+                            }
+                        }
                         if mitem(ui, Some(ph::TRASH), "Rebuild database", false).tip("Forget all stored tags and covers and read every file again").clicked() && idle {
                             self.start_scan(&ctx, true);
                         }
@@ -3954,7 +3970,7 @@ impl eframe::App for App {
                         self.toggle_name_mode();
                     }
                     let on = crate::roman::is_on();
-                    let tip = if on { "Romanized names are on \u{2013} click to show the original text (O)" } else { "Original text \u{2013} click to show Korean and Chinese titles and artists romanized (O)" };
+                    let tip = if on { "Romanized names are on \u{2013} click to show the original text (O)" } else { "Original text \u{2013} click to show Korean, Chinese and Japanese titles and artists romanized (O)" };
                     if circ_toggle(ui, "svg:roman", on, ac, tip) {
                         self.rom_toggle(&ctx);
                     }

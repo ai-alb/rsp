@@ -25,6 +25,8 @@ mod piclen;
 mod resamp;
 mod chinese;
 mod hangul;
+mod jadict;
+mod japanese;
 mod roman;
 mod keymap;
 mod scan;

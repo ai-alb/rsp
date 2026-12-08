@@ -1,6 +1,7 @@
 //! Romanized names of titles, artists and albums (no UI): the in-memory table the drawing code reads. Offline only:
-//! Korean (Hangul, `hangul.rs`) and Chinese (Han characters, `chinese.rs`) are romanized the first time a text is drawn,
-//! then kept in the table.
+//! Korean (Hangul, `hangul.rs`), Chinese (Han characters, `chinese.rs`) and Japanese (`japanese.rs`) are romanized the
+//! first time a text is drawn, then kept in the table. Han-only text counts as Japanese when its song (or another song of
+//! the same artist) has kana somewhere, else as Chinese.
 use crate::db::Song;
 use std::borrow::Cow;
 use std::collections::{HashMap, HashSet};
@@ -32,14 +33,50 @@ fn get(s: &str) -> Option<String> {
     if let Some(r) = map().read().ok().and_then(|m| m.get(s).cloned()) {
         return Some(r);
     }
-    if !crate::hangul::has(s) && !crate::chinese::has(s) {
+    let r = if crate::japanese::has(s) || japanese_ctx(s) {
+        crate::japanese::romanize(s, true)
+    } else if crate::hangul::has(s) || crate::chinese::has(s) {
+        crate::chinese::romanize(&crate::hangul::romanize(s))
+    } else {
         return None;
-    }
-    let r = crate::chinese::romanize(&crate::hangul::romanize(s));
+    };
     if let Ok(mut m) = map().write() {
         m.insert(s.to_string(), r.clone());
     }
     Some(r)
+}
+
+fn ja_set() -> &'static RwLock<HashSet<String>> {
+    static J: OnceLock<RwLock<HashSet<String>>> = OnceLock::new();
+    J.get_or_init(Default::default)
+}
+
+fn japanese_ctx(s: &str) -> bool {
+    ja_set().read().is_ok_and(|j| j.contains(s))
+}
+
+/// Marks the titles, albums and artist names of Japanese songs: a song with kana in its title, album or artist, and
+/// every song of an artist who has such a song. Clears the table so names are worked out again.
+pub fn set_japanese(songs: &[Arc<Song>]) {
+    let ja = crate::japanese::has;
+    let kana_song = |s: &Song| ja(&s.title) || ja(&s.album) || ja(&s.artist);
+    // names inside a credit like "DAOKO \u{d7} Kenshi Yonezu" or "A & B, C" count on their own here
+    let names = |a: &str| {
+        a.split(|c| matches!(c, ';' | '/' | ',' | '&' | '\u{d7}' | '\u{3001}' | '\u{ff06}')).map(str::trim).filter(|x| !x.is_empty()).map(str::to_string).collect::<Vec<_>>()
+    };
+    let artists: HashSet<String> = songs.iter().filter(|s| kana_song(s)).flat_map(|s| names(&s.artist)).collect();
+    let mut set = HashSet::new();
+    for s in songs {
+        if kana_song(s) || names(&s.artist).iter().any(|a| artists.contains(a)) {
+            set.insert(s.title.clone());
+            set.insert(s.album.clone());
+            set.extend(parts(&s.artist).map(str::to_string));
+        }
+    }
+    if let Ok(mut j) = ja_set().write() {
+        *j = set;
+    }
+    clear();
 }
 
 /// The text to display for a title or a single artist name.
@@ -61,11 +98,6 @@ pub fn artist(s: &str) -> Cow<'_, str> {
         return Cow::Borrowed(s);
     }
     Cow::Owned(parts(s).map(|p| show(p).into_owned()).collect::<Vec<_>>().join(", "))
-}
-
-/// True when the text has letters outside the Latin alphabet: only those are looked up.
-pub fn non_latin(s: &str) -> bool {
-    s.chars().any(|c| c.is_alphabetic() && !(c.is_ascii() || matches!(c, '\u{00C0}'..='\u{024F}')))
 }
 
 /// Every title and artist name of the library: the cache keeps only these.
