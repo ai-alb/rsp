@@ -1752,7 +1752,7 @@ impl App {
         app.name_file = db::get_setting(&app.db, "nm").map(|v| v == "file");
         let style = db::get_setting(&app.db, "lyset").map(|v| crate::lyrics::Style::parse(&v)).unwrap_or_default();
         app.ly = crate::lyrics::State::new(db::get_setting(&app.db, "pane").as_deref() == Some("lyrics"), style);
-        crate::roman::insert(db::roman_load(&app.db));
+        db::roman_clear(&app.db); // names looked up online by v1.5x builds: no longer used
         crate::roman::set_on(db::get_setting(&app.db, "rom").as_deref() == Some("1"));
         app.reload_songs();
         app.restore_queue();
@@ -3925,7 +3925,7 @@ impl eframe::App for App {
                             self.help_open = true;
                             ui.close();
                         }
-                        if mitem(ui, Some(ph::TRASH), "Clear name cache", false).tip("Forget all looked-up English names and turn them off").clicked() {
+                        if mitem(ui, Some(ph::TRASH), "Clear name cache", false).tip("Forget all romanized names and turn them off").clicked() {
                             self.rom_clear_cache(&ctx);
                             ui.close();
                         }
@@ -3954,7 +3954,7 @@ impl eframe::App for App {
                         self.toggle_name_mode();
                     }
                     let on = crate::roman::is_on();
-                    let tip = if on { "English names are on \u{2013} click to show the original text (O)" } else { "Original text \u{2013} click to show English titles and artists (O)" };
+                    let tip = if on { "Romanized names are on \u{2013} click to show the original text (O)" } else { "Original text \u{2013} click to show Korean titles and artists romanized (O)" };
                     if circ_toggle(ui, "svg:roman", on, ac, tip) {
                         self.rom_toggle(&ctx);
                     }

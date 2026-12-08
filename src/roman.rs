@@ -1,5 +1,5 @@
-//! English names of titles and artists (no UI): the in-memory table the drawing code reads. No online lookup. Cached in the
-//! library database (`roman`).
+//! Romanized names of titles, artists and albums (no UI): the in-memory table the drawing code reads. Offline only:
+//! Korean (Hangul) is romanized by `hangul.rs` the first time a text is drawn, then kept in the table.
 use crate::db::Song;
 use std::borrow::Cow;
 use std::collections::{HashMap, HashSet};
@@ -21,12 +21,6 @@ pub fn set_on(on: bool) {
     ON.store(on, Ordering::Relaxed);
 }
 
-pub fn insert(items: impl IntoIterator<Item = (String, String)>) {
-    if let Ok(mut m) = map().write() {
-        m.extend(items);
-    }
-}
-
 pub fn clear() {
     if let Ok(mut m) = map().write() {
         m.clear();
@@ -34,7 +28,17 @@ pub fn clear() {
 }
 
 fn get(s: &str) -> Option<String> {
-    map().read().ok().and_then(|m| m.get(s).cloned())
+    if let Some(r) = map().read().ok().and_then(|m| m.get(s).cloned()) {
+        return Some(r);
+    }
+    if !crate::hangul::has(s) {
+        return None;
+    }
+    let r = crate::hangul::romanize(s);
+    if let Ok(mut m) = map().write() {
+        m.insert(s.to_string(), r.clone());
+    }
+    Some(r)
 }
 
 /// The text to display for a title or a single artist name.

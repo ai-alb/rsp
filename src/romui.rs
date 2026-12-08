@@ -1,10 +1,10 @@
-// English names: on / off and the cache (roman.rs holds the table). No online lookup. Included in app.rs.
+// Romanized names: on / off and the cache (roman.rs holds the table). Offline only. Included in app.rs.
 
 impl App {
     fn rom_toggle(&mut self, ctx: &egui::Context) {
         let on = !crate::roman::is_on();
         self.rom_set(ctx, on);
-        self.say(if on { "English names on" } else { "English names off" });
+        self.say(if on { "Romanized names on" } else { "Romanized names off" });
     }
 
     fn rom_set(&mut self, ctx: &egui::Context, on: bool) {
@@ -30,6 +30,6 @@ impl App {
         self.rom_set(ctx, false);
         db::roman_clear(&self.db);
         crate::roman::clear();
-        self.say("Name cache cleared, English names off");
+        self.say("Name cache cleared, romanized names off");
     }
 }
