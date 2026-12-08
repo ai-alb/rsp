@@ -2787,14 +2787,13 @@ impl App {
         self.save_queue();
     }
 
-    /// `was` = queued songs the library had before a scan. Drops those the scan removed because the file is deleted. The current
-    /// song stays, and so does everything under a music folder that cannot be reached (unplugged drive).
+    /// `was` = queued songs the library had before a scan. Drops those the scan removed because the file is deleted, the playing
+    /// one too (playback moves on to the next song). Everything under a music folder that cannot be reached (unplugged drive) stays.
     fn queue_drop_deleted(&mut self, was: Vec<String>) {
-        let cur = self.cur.and_then(|c| self.queue.get(c)).map(|s| s.path.clone());
         let gone: std::collections::HashSet<String> = {
             let now: std::collections::HashSet<&str> = self.songs.iter().map(|s| s.path.as_str()).collect();
             was.into_iter()
-                .filter(|p| !now.contains(p.as_str()) && cur.as_ref() != Some(p) && !Path::new(p).exists())
+                .filter(|p| !now.contains(p.as_str()) && !Path::new(p).exists())
                 .filter(|p| self.folders.iter().any(|f| Path::new(p).starts_with(f) && Path::new(f).is_dir()))
                 .collect()
         };
