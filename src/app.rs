@@ -1428,7 +1428,7 @@ fn bar(ui: &egui::Ui, salt: &str, rect: egui::Rect, v: f64, max: f64, enabled: b
 }
 
 /// Menu of the playing song (HTML cmMode 'cur': right-click on the Now Playing pane / the song in the player bar).
-/// Returns the chosen action: 0 pin / unpin, 1 favourite, 3 open album art, 4 open file location, 5 open album art with a program chosen now, 6 song details, 7 show lyrics / queue, 8 change album art.
+/// Returns the chosen action: 0 pin / unpin, 1 favourite, 3 open album art, 4 open file location, 5 open album art with a program chosen now, 6 song details, 7 show lyrics / queue, 8 change album art, 9 edit tags.
 fn cur_menu(ui: &mut egui::Ui, pinned: bool, fav: bool, has_art: bool) -> Option<u8> {
     menu_style(ui, 210.0);
     let mut act = None;
@@ -1460,6 +1460,10 @@ fn cur_menu(ui: &mut egui::Ui, pinned: bool, fav: bool, has_art: bool) -> Option
     }
     if mitem(ui, Some("svg:img"), "Change album art...", false).clicked() {
         act = Some(8);
+        ui.close();
+    }
+    if mitem(ui, Some("svg:edit"), "Edit tags...", false).clicked() {
+        act = Some(9);
         ui.close();
     }
     msep(ui);
@@ -2761,6 +2765,7 @@ impl App {
             Some(4) => self.loc_action(ctx, 3, path),
             Some(6) => self.details_open(path),
             Some(8) => self.art_open(ctx, path),
+            Some(9) => self.taged_open(ctx, vec![path.to_string()]),
             Some(7) => {
                 // same as the W key: lyrics pane on / off (phone: open the right pane view)
                 let lyrics = if self.is_phone { !(self.pview == 2 && self.ly.shown) } else { !self.ly.shown };
@@ -4575,7 +4580,7 @@ impl eframe::App for App {
             } else if n == 0 { "QUEUE".to_string() } else { format!("QUEUE \u{b7} {} SONG{}{}", thousands(n), if n == 1 { "" } else { "S" }, if self.shuffle { " \u{b7} SHUFFLE ON" } else { "" }) };
             let (row, _) = ui.allocate_exact_size(egui::vec2(ui.available_width(), 32.0), egui::Sense::hover());
             let (left_x, right_x) = (row.left() + 8.0 + if phone { 38.0 } else { 0.0 }, if phone { (row.right() - 2.0).min(ui.ctx().content_rect().right() - WIN_BTNS_W - 10.0) } else { row.right() - 2.0 }); // phone: 46 px left padding clears the round Player button; the header buttons stop left of the window buttons
-            let nb = if self.q_sel_mode { 4.0 } else if n > 0 { 2.0 } else { 0.0 }; // header buttons
+            let nb = if self.q_sel_mode { 5.0 } else if n > 0 { 2.0 } else { 0.0 }; // header buttons
             let hp = ui.painter().with_clip_rect(egui::Rect::from_min_max(egui::pos2(left_x, row.top()), egui::pos2(right_x - nb * 40.0, row.bottom())));
             let mut pl_q: Vec<(Vec<Arc<Song>>, egui::Pos2, bool)> = vec![]; // queue "Add to playlist..." picks (songs, place, leave select mode)
             let mut rm_set: Option<std::collections::HashSet<String>> = None;
@@ -4599,6 +4604,12 @@ impl eframe::App for App {
                 if q_ub(ui, "q_pl", egui::pos2(right_x - 96.0, cy), "addpl", "Add the selected songs to a playlist", k > 0).clicked() {
                     let l: Vec<Arc<Song>> = self.queue.iter().filter(|s| self.q_sel.contains(&s.path)).cloned().collect();
                     pl_q.push((l, egui::pos2(right_x - 150.0, row.bottom() + 6.0), true));
+                }
+                if q_ub(ui, "q_tags", egui::pos2(right_x - 176.0, cy), "edit", "Edit the tags of the selected songs", k > 0).clicked() {
+                    let mut seen = std::collections::HashSet::new();
+                    let paths: Vec<String> = self.queue.iter().filter(|s| self.q_sel.contains(&s.path) && seen.insert(s.path.clone())).map(|s| s.path.clone()).collect();
+                    let c2 = ui.ctx().clone();
+                    self.taged_open(&c2, paths);
                 }
                 if q_ub(ui, "q_all", egui::pos2(right_x - 136.0, cy), if all { "selnone" } else { "selall" }, if all { "Select none" } else { "Select all" }, true).clicked() {
                     if all {

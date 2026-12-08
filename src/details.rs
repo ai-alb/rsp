@@ -316,6 +316,7 @@ impl App {
         let mut close = false;
         let mut copy = false;
         let mut an_click = false;
+        let mut tag_click = false;
         egui::Area::new(egui::Id::new("details_modal")).order(egui::Order::Tooltip).fixed_pos(screen.min).constrain(false).show(ctx, |ui| {
             if ui.allocate_rect(screen, egui::Sense::click_and_drag()).clicked() {
                 close = true;
@@ -478,16 +479,28 @@ impl App {
             if lyp_pill(ui, "det_copy", ko, "Copy details", false, 13.6, true).clicked() {
                 copy = true;
             }
+            let el = "Edit tags";
+            let ew = lyp_tw(ui, el, 13.6) + 42.0;
+            let eo = egui::Rect::from_min_size(egui::pos2(ko.left() - 8.0 - ew, by), egui::vec2(ew, 34.0));
+            if lyp_pill(ui, "det_tags", eo, el, false, 13.6, true).clicked() {
+                tag_click = true;
+            }
             // Stop while running; Analyse (again) when there is no fresh spectrogram
             let an_label = if d.q.run.is_some() { Some("Stop") } else if d.q.tex.is_some() { None } else if d.q.verdict.is_some() { Some("Analyse again") } else { Some("Analyse") };
             if let Some(lb) = an_label {
                 let aw = lyp_tw(ui, lb, 13.6) + 42.0;
-                let ao = egui::Rect::from_min_size(egui::pos2(ko.left() - 8.0 - aw, by), egui::vec2(aw, 34.0));
+                let ao = egui::Rect::from_min_size(egui::pos2(eo.left() - 8.0 - aw, by), egui::vec2(aw, 34.0));
                 if lyp_pill(ui, "det_an", ao, lb, false, 13.6, true).clicked() {
                     an_click = true;
                 }
             }
         });
+        if tag_click {
+            q_cancel(&d.q);
+            let p = d.path.clone();
+            self.taged_open(ctx, vec![p]);
+            return; // the details dialog closes, the tag editor opens
+        }
         if an_click {
             if d.q.run.is_some() {
                 q_cancel(&d.q);

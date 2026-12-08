@@ -1,7 +1,7 @@
 // Tag editor, slice 2: the dialog (tagedit.rs does the reading and the safe writing). Included in app.rs.
 // One song: the basic fields plus a list of all other tag items (change a value, add a value, remove an item, add an item).
 // Many songs (opened with several paths): only the basic fields; a blank field keeps what each song has, "Clear" removes the field.
-// Opened by `taged_open(ctx, paths)`; the entry points (menus, queue select mode) come with slice 3. After a save `taged_saved`
+// Opened by `taged_open(ctx, paths)`; entry points: Now Playing menu, Song details button, queue select mode. After a save `taged_saved`
 // rescans the folders of the changed songs.
 
 use lofty::tag::ItemKey;
@@ -190,7 +190,6 @@ fn taged_save(ctx: &egui::Context, e: &mut TagEd) {
 
 impl App {
     /// Opens the tag editor for one song (`paths.len() == 1`) or for many songs.
-    #[allow(dead_code)]
     fn taged_open(&mut self, ctx: &egui::Context, paths: Vec<String>) {
         let Some(first) = paths.first().cloned() else { return };
         let single = paths.len() == 1;
