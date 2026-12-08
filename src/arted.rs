@@ -401,8 +401,16 @@ impl App {
             }
             let sy2 = cy + 64.0 + 12.0;
             let sg = b.painter().layout(status, egui::FontId::proportional(12.5), MUTED, bx.width() - 36.0);
-            let sh = sg.size().y;
+            let mut sh = sg.size().y;
             b.painter().galley(egui::pos2(fl, sy2), sg, egui::Color32::WHITE);
+            // a long problem text does not fit the one-line footer: show it in full here (wrapped), the footer points to it
+            let long_msg = e.msg.as_ref().filter(|m| m.chars().count() > 48).cloned();
+            if let Some(m) = &long_msg {
+                let mg = b.painter().layout(m.clone(), egui::FontId::proportional(12.5), amber, bx.width() - 36.0);
+                let mh = mg.size().y;
+                b.painter().galley(egui::pos2(fl, sy2 + sh + 4.0), mg, egui::Color32::WHITE);
+                sh += 4.0 + mh;
+            }
 
             // footer buttons (right to left: Close, Save, Choose)
             let by = bx.bottom() - 18.0 - 34.0;
@@ -428,6 +436,8 @@ impl App {
             if lw > 80.0 {
                 let (txt, col) = if saving {
                     ("Saving into the song...".to_string(), egui::Color32::WHITE)
+                } else if long_msg.is_some() {
+                    ("Problem: full text above the covers.".to_string(), amber)
                 } else if let Some(m) = &e.msg {
                     (m.clone(), amber)
                 } else if let Some(it) = e.sel.and_then(|i| e.items.get(i)) {
