@@ -3577,8 +3577,12 @@ impl eframe::App for App {
             while let Ok(m) = rx.try_recv() {
                 match m {
                     scan::Msg::Status(s) => self.status = s,
-                    scan::Msg::Done { added, removed } => {
-                        let msg = format!("Scan finished: {added} added or updated, {removed} removed");
+                    scan::Msg::Done { added, removed, note } => {
+                        let msg = if note.is_empty() {
+                            format!("Scan finished: {added} added or updated, {removed} removed")
+                        } else {
+                            format!("Scan finished: {added} added or updated, {removed} removed ({note})")
+                        };
                         self.status = msg.clone();
                         self.flash = Some((Instant::now(), msg)); // user: gone after 2 s
                         self.flash_ms = 2000;

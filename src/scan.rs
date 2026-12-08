@@ -10,7 +10,8 @@ pub const AUDIO: [&str; 9] = ["mp3", "m4a", "aac", "wav", "ogg", "oga", "opus", 
 
 pub enum Msg {
     Status(String),
-    Done { added: usize, removed: usize },
+    /// `note`: short numbers of this scan for the status line (files listed, files read, errors).
+    Done { added: usize, removed: usize, note: String },
 }
 
 struct Found {
@@ -19,14 +20,20 @@ struct Found {
     mtime: i64,
 }
 
-fn walk(dir: &Path, out: &mut Vec<Found>) {
-    let Ok(rd) = std::fs::read_dir(dir) else { return };
+fn walk(dir: &Path, out: &mut Vec<Found>, bad: &mut Vec<String>) {
+    let rd = match std::fs::read_dir(dir) {
+        Ok(rd) => rd,
+        Err(e) => {
+            bad.push(format!("cannot read folder {}: {e}", dir.display()));
+            return;
+        }
+    };
     for e in rd.flatten() {
         let Ok(ft) = e.file_type() else { continue };
         let name = e.file_name().to_string_lossy().into_owned();
         if ft.is_dir() {
             if !name.starts_with('.') {
-                walk(&e.path(), out);
+                walk(&e.path(), out, bad);
             }
         } else if ft.is_file() {
             let ext = name.rsplit_once('.').map(|x| x.1.to_lowercase()).unwrap_or_default();
@@ -116,6 +123,18 @@ fn read_song(f: &Found, claimed: &std::sync::Mutex<HashSet<String>>) -> (Song, O
     (s, thumb)
 }
 
+/// Appends one block to `scan.log` next to the library (cut when it grows past 200 KB).
+fn write_log(text: &str) {
+    use std::io::Write;
+    let p = db::data_dir().join("scan.log");
+    if std::fs::metadata(&p).map_or(false, |m| m.len() > 200_000) {
+        let _ = std::fs::remove_file(&p);
+    }
+    if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(&p) {
+        let _ = f.write_all(text.as_bytes());
+    }
+}
+
 /// Scans `folders`; sends progress on `tx`. Runs on its own thread with its own DB connection.
 /// `force` re-reads every file (and replaces its row) even when size and date are unchanged.
 pub fn run(folders: Vec<String>, force: bool, tx: Sender<Msg>) {
@@ -123,7 +142,7 @@ pub fn run(folders: Vec<String>, force: bool, tx: Sender<Msg>) {
         Ok(c) => c,
         Err(e) => {
             let _ = tx.send(Msg::Status(format!("database error: {e}")));
-            let _ = tx.send(Msg::Done { added: 0, removed: 0 });
+            let _ = tx.send(Msg::Done { added: 0, removed: 0, note: String::new() });
             return;
         }
     };
@@ -134,8 +153,9 @@ pub fn run(folders: Vec<String>, force: bool, tx: Sender<Msg>) {
     let claimed = std::sync::Mutex::new(db::art_keys(&c));
     let _ = tx.send(Msg::Status("Listing files...".into()));
     let mut found = Vec::new();
+    let mut bad: Vec<String> = Vec::new();
     for f in &folders {
-        walk(Path::new(f), &mut found);
+        walk(Path::new(f), &mut found, &mut bad);
     }
     let known = db::known(&c);
     let present: HashSet<&str> = found.iter().map(|f| f.path.as_str()).collect();
@@ -154,9 +174,11 @@ pub fn run(folders: Vec<String>, force: bool, tx: Sender<Msg>) {
     let mut seen = 0;
     let mut buf: Vec<Song> = Vec::with_capacity(1000);
     let mut abuf: Vec<(String, Vec<u8>)> = Vec::new(); // thumbnails made in this pass, written in batches
-    let flush = |c: &mut rusqlite::Connection, buf: &mut Vec<Song>, added: &mut usize| {
-        if db::upsert(c, buf).is_ok() {
-            *added += buf.len();
+    let mut errs: Vec<String> = Vec::new(); // database errors of this scan (written to scan.log)
+    let flush = |c: &mut rusqlite::Connection, buf: &mut Vec<Song>, added: &mut usize, errs: &mut Vec<String>| {
+        match db::upsert(c, buf) {
+            Ok(()) => *added += buf.len(),
+            Err(e) => errs.push(format!("could not store {} songs: {e}", buf.len())),
         }
         buf.clear();
     };
@@ -198,14 +220,14 @@ pub fn run(folders: Vec<String>, force: bool, tx: Sender<Msg>) {
             buf.push(song);
             seen += 1;
             if buf.len() >= 1000 {
-                flush(&mut c, &mut buf, &mut added);
+                flush(&mut c, &mut buf, &mut added, &mut errs);
             }
             if seen % 200 == 0 {
                 let _ = tx.send(Msg::Status(format!("Read {seen} of {total}")));
             }
         }
         if !buf.is_empty() {
-            flush(&mut c, &mut buf, &mut added);
+            flush(&mut c, &mut buf, &mut added, &mut errs);
         }
         if !abuf.is_empty() {
             db::art_put_many(&mut c, &abuf);
@@ -214,8 +236,35 @@ pub fn run(folders: Vec<String>, force: bool, tx: Sender<Msg>) {
     });
     let _ = tx.send(Msg::Status(format!("Read {total} of {total}")));
     let removed = gone.len();
-    let _ = db::delete_paths(&mut c, &gone);
-    let _ = tx.send(Msg::Done { added, removed });
+    if let Err(e) = db::delete_paths(&mut c, &gone) {
+        errs.push(format!("could not remove {} songs: {e}", gone.len()));
+    }
+    let nerr = bad.len() + errs.len();
+    let secs = std::time::SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_secs());
+    let mut log = format!(
+        "[utc {:02}:{:02}:{:02}] scan force={force} folders={} listed={} known={} to_read={total} gone={removed} added={added} errors={nerr}\n",
+        secs / 3600 % 24,
+        secs / 60 % 60,
+        secs % 60,
+        folders.len(),
+        found.len(),
+        known.len()
+    );
+    for f in &folders {
+        log.push_str(&format!("  folder: {f}\n"));
+    }
+    for e in bad.iter().chain(errs.iter()).take(20) {
+        log.push_str(&format!("  error: {e}\n"));
+    }
+    for p in gone.iter().take(20) {
+        log.push_str(&format!("  gone: {p}\n"));
+    }
+    for f in todo.iter().take(20) {
+        log.push_str(&format!("  read: {}\n", f.path));
+    }
+    write_log(&log);
+    let note = format!("listed {}, read {total}{}", found.len(), if nerr > 0 { format!(", {nerr} errors, see scan.log") } else { String::new() });
+    let _ = tx.send(Msg::Done { added, removed, note });
 }
 
 #[cfg(test)]
@@ -237,7 +286,7 @@ mod tests {
         let (tx, rx) = std::sync::mpsc::channel();
         run(vec![folder.clone()], false, tx);
         let last = rx.iter().last().unwrap();
-        assert!(matches!(last, Msg::Done { added: 4, removed: 0 }));
+        assert!(matches!(last, Msg::Done { added: 4, removed: 0, .. }));
         let c = db::open().unwrap();
         let songs = db::all_songs(&c);
         assert_eq!(songs.len(), 4);
@@ -246,11 +295,11 @@ mod tests {
         }
         let (tx, rx) = std::sync::mpsc::channel();
         run(vec![folder.clone()], false, tx);
-        assert!(matches!(rx.iter().last().unwrap(), Msg::Done { added: 0, removed: 0 }));
+        assert!(matches!(rx.iter().last().unwrap(), Msg::Done { added: 0, removed: 0, .. }));
         std::fs::remove_file(music.join("sub/t.mp3")).unwrap();
         let (tx, rx) = std::sync::mpsc::channel();
         run(vec![folder], false, tx);
-        assert!(matches!(rx.iter().last().unwrap(), Msg::Done { added: 0, removed: 1 }));
+        assert!(matches!(rx.iter().last().unwrap(), Msg::Done { added: 0, removed: 1, .. }));
         let _ = std::fs::remove_dir_all(&tmp);
     }
 }
