@@ -28,8 +28,21 @@ fn walk(dir: &Path, out: &mut Vec<Found>, bad: &mut Vec<String>) {
             return;
         }
     };
-    for e in rd.flatten() {
-        let Ok(ft) = e.file_type() else { continue };
+    for e in rd {
+        let e = match e {
+            Ok(e) => e,
+            Err(err) => {
+                bad.push(format!("skipped entry in {}: {err}", dir.display()));
+                continue;
+            }
+        };
+        let ft = match e.file_type() {
+            Ok(ft) => ft,
+            Err(err) => {
+                bad.push(format!("skipped {} (file type): {err}", e.path().display()));
+                continue;
+            }
+        };
         let name = e.file_name().to_string_lossy().into_owned();
         if ft.is_dir() {
             if !name.starts_with('.') {
@@ -38,7 +51,13 @@ fn walk(dir: &Path, out: &mut Vec<Found>, bad: &mut Vec<String>) {
         } else if ft.is_file() {
             let ext = name.rsplit_once('.').map(|x| x.1.to_lowercase()).unwrap_or_default();
             if AUDIO.contains(&ext.as_str()) {
-                let Ok(md) = e.metadata() else { continue };
+                let md = match e.metadata() {
+                    Ok(md) => md,
+                    Err(err) => {
+                        bad.push(format!("skipped {} (metadata): {err}", e.path().display()));
+                        continue;
+                    }
+                };
                 let mtime = md.modified().ok().and_then(|t| t.duration_since(UNIX_EPOCH).ok()).map_or(0, |d| d.as_millis() as i64);
                 out.push(Found { path: e.path().to_string_lossy().into_owned(), size: md.len(), mtime });
             }
