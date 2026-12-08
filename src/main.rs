@@ -17,6 +17,7 @@ mod tagedit;
 mod audio;
 mod db;
 mod direct;
+mod direct_opus;
 mod eq;
 mod fx;
 mod icons;
