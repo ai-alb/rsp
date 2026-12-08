@@ -298,7 +298,7 @@ impl App {
         if ctx.input(|i| i.pointer.any_pressed()) {
             self.kb = None;
         }
-        if ctx.egui_wants_keyboard_input() || egui::Popup::is_any_open(ctx) || self.lyp.is_some() || self.lyed.is_some() || self.ly_ask.is_some() || self.rom_dlg.is_some() {
+        if ctx.egui_wants_keyboard_input() || egui::Popup::is_any_open(ctx) || self.lyp.is_some() || self.lyed.is_some() || self.ly_ask.is_some() {
             return;
         }
         let question = ctx.input(|i| i.events.iter().any(|e| matches!(e, egui::Event::Text(t) if t == "?")));

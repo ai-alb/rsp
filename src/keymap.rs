@@ -202,7 +202,7 @@ impl Act {
             Act::Compact => "Compact mode (symbols)",
             Act::Rescan => "Quick rescan of the library",
             Act::Close => "Close / drop the selection",
-            Act::Roman => "Romanized names on / off",
+            Act::Roman => "English names on / off",
         }
     }
 
