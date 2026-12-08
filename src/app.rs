@@ -2603,6 +2603,32 @@ impl App {
         self.save_queue();
     }
 
+    /// Songs whose path was not in the library before the scan (`known`) go into the queue ABOVE the playing song.
+    /// Not on the first scan (empty library), not with an empty queue, songs already queued are skipped.
+    /// Nothing playing: appended at the end.
+    fn queue_add_new(&mut self, known: &std::collections::HashSet<String>) {
+        if known.is_empty() || self.queue.is_empty() {
+            return;
+        }
+        let mut have: std::collections::HashSet<String> = self.queue.iter().map(|s| s.path.clone()).collect();
+        let add: Vec<Arc<Song>> = self.songs.iter().filter(|s| !known.contains(&s.path) && have.insert(s.path.clone())).cloned().collect();
+        if add.is_empty() {
+            return;
+        }
+        let n = add.len();
+        match self.cur.filter(|&c| c < self.queue.len()) {
+            Some(c) => {
+                // insert at the playing song's index: the new songs sit right above it, the playing song moves down by n
+                let tail = self.queue.split_off(c);
+                self.queue.extend(add);
+                self.queue.extend(tail);
+                self.cur = Some(c + n);
+            }
+            None => self.queue.extend(add),
+        }
+        self.save_queue();
+    }
+
     /// Open file location / open folder(s) / Show in Directory tab (HTML 3987: clear the search, Linear mode, open the song's folder,
     /// scroll the song to the middle and flash its row).
     fn loc_action(&mut self, ctx: &egui::Context, kind: u8, path: &str) {
@@ -3604,8 +3630,10 @@ impl eframe::App for App {
                 let queued: std::collections::HashSet<&str> = self.queue.iter().map(|q| q.path.as_str()).collect();
                 self.songs.iter().filter(|s| queued.contains(s.path.as_str())).map(|s| s.path.clone()).collect()
             };
+            let known: std::collections::HashSet<String> = self.songs.iter().map(|s| s.path.clone()).collect();
             self.reload_songs();
             self.queue_drop_deleted(was);
+            self.queue_add_new(&known);
             self.ly_reload(); // a .lrc file may have appeared or changed
             self.rom_prune();
             self.rom_run(ctx);
