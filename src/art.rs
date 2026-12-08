@@ -307,7 +307,7 @@ fn worker(shared: Arc<Shared>, tx: std::sync::mpsc::Sender<Done>, wtx: Sender<(S
     }
 }
 
-fn find_cover(dir: &Path) -> Option<PathBuf> {
+pub(crate) fn find_cover(dir: &Path) -> Option<PathBuf> {
     let mut best: Option<(usize, PathBuf)> = None;
     for e in std::fs::read_dir(dir).ok()?.flatten() {
         let p = e.path();
