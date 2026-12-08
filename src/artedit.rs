@@ -61,6 +61,18 @@ pub fn prepare(src: &[u8]) -> Result<Prepared, String> {
     Ok(Prepared { bytes: out, mime: MimeType::Jpeg, w, h })
 }
 
+/// Error text with every nested cause (lofty keeps the real reason in `source()`, its own text only names the format).
+fn chain<E: std::error::Error + 'static>(e: &E) -> String {
+    let mut s = e.to_string();
+    let mut cur = std::error::Error::source(e);
+    while let Some(c) = cur {
+        s.push_str(": ");
+        s.push_str(&c.to_string());
+        cur = c.source();
+    }
+    s
+}
+
 fn parse_opts() -> ParseOptions {
     ParseOptions::new().read_cover_art(true).parsing_mode(ParsingMode::Relaxed)
 }
@@ -70,7 +82,7 @@ fn open(path: &Path) -> Result<lofty::file::TaggedFile, String> {
         .map_err(|e| format!("cannot open the file ({e})"))?
         .options(parse_opts())
         .read()
-        .map_err(|e| format!("cannot read the tags ({e})"))
+        .map_err(|e| format!("cannot read the tags ({})", chain(&e)))
 }
 
 fn temp_path(path: &Path) -> PathBuf {
@@ -133,7 +145,7 @@ pub fn embed(path: &Path, cover: &Prepared) -> Result<(), String> {
 
 fn write_and_swap(tf: &lofty::file::TaggedFile, path: &Path, tmp: &Path, before: &Fingerprint, cover: &[u8]) -> Result<(), String> {
     std::fs::copy(path, tmp).map_err(|e| format!("cannot make the temporary copy ({e})"))?;
-    tf.save_to_path(tmp, WriteOptions::default()).map_err(|e| format!("cannot write the tags ({e})"))?;
+    tf.save_to_path(tmp, WriteOptions::default()).map_err(|e| format!("cannot write the tags ({})", chain(&e)))?;
     // read the copy back and compare
     let back = open(tmp).map_err(|e| format!("check failed: {e}"))?;
     match front_bytes(&back) {
