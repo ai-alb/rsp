@@ -107,6 +107,64 @@ fn det_size(b: u64) -> String {
     }
 }
 
+/// (resolution, real image type) read from the picture bytes; "?" when the header cannot be parsed.
+fn det_img_info(data: &[u8]) -> (String, String) {
+    let rd = image::ImageReader::new(std::io::Cursor::new(data)).with_guessed_format().ok();
+    let kind = rd.as_ref().and_then(|r| r.format()).map(|f| format!("{f:?}").to_uppercase());
+    let dim = rd.and_then(|r| r.into_dimensions().ok());
+    (dim.map_or("?".to_string(), |(w, h)| format!("{w} x {h} px")), kind.unwrap_or_else(|| "?".into()))
+}
+
+/// One Album art row value: "1200 x 1200 px, JPEG, 245.3 KB". `tagged` = mime type written in the tag; shown when it disagrees with the real type.
+fn det_art_line(data: &[u8], tagged: Option<&str>, extra: &str) -> String {
+    let (res, kind) = det_img_info(data);
+    let mut k = kind.clone();
+    if let Some(m) = tagged {
+        let m_up = m.to_uppercase();
+        if kind != "?" && !m_up.contains(&kind) && !(kind == "JPEG" && m_up.contains("JPG")) {
+            k = format!("{kind} (tag says {m})");
+        }
+    }
+    let mut out = format!("{res}, {k}, {}", det_size(data.len() as u64));
+    if !extra.is_empty() {
+        out.push_str(", ");
+        out.push_str(extra);
+    }
+    out
+}
+
+/// Tag formats found in the file, with the ID3 version: "ID3v2.3 + ID3v1.1", "Vorbis comments", "MP4 ilst".
+fn det_tag_format(path: &str, kinds: &[lofty::tag::TagType]) -> String {
+    use lofty::tag::TagType as T;
+    use std::io::{Read, Seek, SeekFrom};
+    let mut f = std::fs::File::open(path).ok();
+    let mut names: Vec<String> = Vec::new();
+    for k in kinds {
+        let n = match k {
+            T::Id3v2 => {
+                let mut h = [0u8; 10];
+                let ok = f.as_mut().is_some_and(|f| f.seek(SeekFrom::Start(0)).is_ok() && f.read_exact(&mut h).is_ok());
+                if ok && &h[..3] == b"ID3" {
+                    if h[4] != 0 { format!("ID3v2.{}.{}", h[3], h[4]) } else { format!("ID3v2.{}", h[3]) }
+                } else {
+                    "ID3v2".to_string()
+                }
+            }
+            T::Id3v1 => {
+                let mut t = [0u8; 128];
+                let ok = f.as_mut().is_some_and(|f| f.seek(SeekFrom::End(-128)).is_ok() && f.read_exact(&mut t).is_ok());
+                if ok && &t[..3] == b"TAG" && t[125] == 0 && t[126] != 0 { "ID3v1.1".to_string() } else { "ID3v1".to_string() }
+            }
+            T::Mp4Ilst => "MP4 ilst".to_string(),
+            T::VorbisComments => "Vorbis comments".to_string(),
+            T::RiffInfo => "RIFF INFO".to_string(),
+            other => format!("{other:?}").to_uppercase(),
+        };
+        names.push(n);
+    }
+    if names.is_empty() { "none".to_string() } else { names.join(" + ") }
+}
+
 impl App {
     fn details_open(&mut self, path: &str) {
         use lofty::config::{ParseOptions, ParsingMode};
@@ -122,11 +180,24 @@ impl App {
         let nz = |v: Option<String>| v.map(|x| x.trim().to_string()).filter(|x| !x.is_empty()).unwrap_or_else(|| "-".into());
         let mut tags: Vec<(String, String)> = Vec::new();
         let mut audio: Vec<(String, String)> = Vec::new();
+        let mut art: Vec<(String, String)> = Vec::new();
+        let mut has_embedded = false;
         let mut codec = p.extension().map(|e| e.to_string_lossy().to_uppercase()).unwrap_or_default();
-        let opts = ParseOptions::new().read_cover_art(false).parsing_mode(ParsingMode::Relaxed);
+        let opts = ParseOptions::new().read_cover_art(true).parsing_mode(ParsingMode::Relaxed);
         match lofty::probe::Probe::open(path).ok().and_then(|pr| pr.options(opts).read().ok()) {
             Some(tf) => {
                 codec = format!("{:?}", tf.file_type());
+                let kinds: Vec<lofty::tag::TagType> = tf.tags().iter().map(|t| t.tag_type()).collect();
+                tags.push(("Tag format".into(), det_tag_format(path, &kinds)));
+                let pics: Vec<&lofty::picture::Picture> = tf.tags().iter().flat_map(|t| t.pictures().iter()).collect();
+                has_embedded = !pics.is_empty();
+                for (i, pic) in pics.iter().take(4).enumerate() {
+                    let lab = if i == 0 { "Embedded".to_string() } else { format!("Embedded {}", i + 1) };
+                    art.push((lab, det_art_line(pic.data(), pic.mime_type().map(|m| m.as_str()), &format!("{:?}", pic.pic_type()))));
+                }
+                if pics.len() > 4 {
+                    art.push(("More".into(), format!("{} more embedded pictures", pics.len() - 4)));
+                }
                 if let Some(t) = tf.primary_tag().or_else(|| tf.first_tag()) {
                     let n = |v: Option<u32>| v.filter(|x| *x > 0).map(|x| x.to_string());
                     tags.push(("Title".into(), nz(t.title().map(|x| x.to_string()))));
@@ -160,7 +231,18 @@ impl App {
                 audio.push(("Duration".into(), if s.dur > 0.0 { fmt_time(s.dur as f64) } else { "-".into() }));
             }
         }
-        let (plays, last) = self.stats.get(path).copied().unwrap_or((0, 0));
+        let folder_cover = p.parent().and_then(crate::art::find_cover);
+        if let Some(cf) = &folder_cover {
+            let name = cf.file_name().map(|x| x.to_string_lossy().into_owned()).unwrap_or_default();
+            let line = match std::fs::read(cf) {
+                Ok(b) => format!("{name}: {}", det_art_line(&b, None, "")),
+                Err(_) => format!("{name}: could not be read"),
+            };
+            art.push(("Folder file".into(), line));
+        }
+        // same order as art.rs: the song's own embedded picture first, the folder cover only when there is none
+        let used = if has_embedded { "embedded picture" } else if folder_cover.is_some() { "folder file" } else { "none" };
+        art.insert(0, ("Shown in player".into(), used.into()));
         let added = self.added.get(path).copied().unwrap_or(0);
         let file = vec![
             ("Name".to_string(), p.file_name().map(|x| x.to_string_lossy().into_owned()).unwrap_or_default()),
@@ -185,7 +267,7 @@ impl App {
         }
         self.details = Some(Details {
             scroll: 0.0,
-            secs: vec![("Tags".into(), tags), ("File".into(), file), ("Audio".into(), audio), ("Extras".into(), extras)],
+            secs: vec![("Tags".into(), tags), ("Album art".into(), art), ("File".into(), file), ("Audio".into(), audio), ("Extras".into(), extras)],
             path: path.to_string(),
             size: s.size,
             mtime: s.mtime,
