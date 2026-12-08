@@ -18,6 +18,9 @@ impl Bind {
     const fn ctrl(key: Key) -> Bind {
         Bind { key, ctrl: true, alt: false, shift: false }
     }
+    const fn shift(key: Key) -> Bind {
+        Bind { key, ctrl: false, alt: false, shift: true }
+    }
     const fn alt(key: Key) -> Bind {
         Bind { key, ctrl: false, alt: true, shift: false }
     }
@@ -90,7 +93,7 @@ pub fn reserved(k: Key) -> bool {
     matches!(k, Key::Escape | Key::Enter | Key::Slash | Key::Tab)
 }
 
-pub const N: usize = 24;
+pub const N: usize = 25;
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Act {
@@ -118,6 +121,7 @@ pub enum Act {
     Rescan,
     Close,
     Roman,
+    RomProv,
 }
 
 pub const ALL: [Act; N] = [
@@ -145,6 +149,7 @@ pub const ALL: [Act; N] = [
     Act::Rescan,
     Act::Close,
     Act::Roman,
+    Act::RomProv,
 ];
 
 impl Act {
@@ -174,6 +179,7 @@ impl Act {
             Act::Rescan => "rescan",
             Act::Close => "close",
             Act::Roman => "roman",
+            Act::RomProv => "romprov",
         }
     }
 
@@ -203,6 +209,7 @@ impl Act {
             Act::Rescan => "Quick rescan of the library",
             Act::Close => "Close / drop the selection",
             Act::Roman => "English names on / off",
+            Act::RomProv => "Next English name source",
         }
     }
 
@@ -233,6 +240,7 @@ impl Act {
             Act::Rescan => one(Bind::k(Key::F5)),
             Act::Close => one(Bind::k(Key::Q)),
             Act::Roman => one(Bind::k(Key::O)),
+            Act::RomProv => one(Bind::shift(Key::O)),
         }
     }
 }

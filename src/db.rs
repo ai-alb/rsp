@@ -232,6 +232,10 @@ pub fn miss_load(c: &Connection) -> std::collections::HashSet<String> {
     st.query_map([], |r| r.get::<_, String>(0)).map(|it| it.flatten().collect()).unwrap_or_default()
 }
 
+pub fn miss_clear(c: &Connection) {
+    let _ = c.execute("DELETE FROM names_miss", []);
+}
+
 pub fn miss_put_many(c: &Connection, items: &[String]) {
     let Ok(tx) = c.unchecked_transaction() else { return };
     for k in items {

@@ -59,6 +59,31 @@ pub fn artist(s: &str) -> Cow<'_, str> {
     Cow::Owned(parts(s).map(|p| show(p).into_owned()).collect::<Vec<_>>().join(", "))
 }
 
+/// The cached English text of `s`, whether names are shown or not.
+pub fn lookup(s: &str) -> Option<String> {
+    get(s)
+}
+
+/// The names of one artist tag.
+pub fn artist_parts(s: &str) -> Vec<&str> {
+    parts(s).collect()
+}
+
+/// Titles that are not in Latin letters, not in the table, not in `skip`: (title, artist tag of the first song with it).
+pub fn titles(songs: &[Arc<Song>], skip: &HashSet<String>) -> Vec<(String, String)> {
+    let mut seen: HashSet<&str> = HashSet::new();
+    let mut out = Vec::new();
+    let Ok(m) = map().read() else { return out };
+    for s in songs {
+        let t = s.title.as_str();
+        if m.contains_key(t) || skip.contains(t) || t.chars().count() > 200 || !non_latin(t) || !seen.insert(t) {
+            continue;
+        }
+        out.push((t.to_string(), s.artist.clone()));
+    }
+    out
+}
+
 /// True when the text has letters outside the Latin alphabet: only those are looked up.
 pub fn non_latin(s: &str) -> bool {
     s.chars().any(|c| c.is_alphabetic() && !(c.is_ascii() || matches!(c, '\u{00C0}'..='\u{024F}')))

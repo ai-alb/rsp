@@ -3706,6 +3706,9 @@ impl eframe::App for App {
             if Keymap::is(pk, Act::Roman) {
                 self.rom_toggle(ctx);
             }
+            if Keymap::is(pk, Act::RomProv) {
+                self.rom_prov_cycle(ctx);
+            }
         }
     }
 

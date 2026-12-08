@@ -25,13 +25,42 @@ impl App {
         let mut skip = db::miss_load(&self.db);
         skip.extend(self.nm_tried.iter().cloned());
         let names = crate::roman::artist_names(&self.songs, &skip);
-        if names.is_empty() {
+        if !names.is_empty() {
+            self.rom_left = names.len();
+            self.nm_tried.extend(names.iter().cloned());
+            let ctx = ctx.clone();
+            self.nm_rx = Some(crate::names::start(names, move || ctx.request_repaint()));
             return;
         }
-        self.rom_left = names.len();
-        self.nm_tried.extend(names.iter().cloned());
+        // then the titles, from the chosen source
+        let titles = crate::roman::titles(&self.songs, &skip);
+        if titles.is_empty() {
+            return;
+        }
+        self.rom_left = titles.len();
+        self.nm_tried.extend(titles.iter().map(|t| t.0.clone()));
+        let prov = self.rom_prov();
         let ctx = ctx.clone();
-        self.nm_rx = Some(crate::names::start(names, move || ctx.request_repaint()));
+        self.nm_rx = Some(crate::names::start_titles(titles, prov, move || ctx.request_repaint()));
+    }
+
+    fn rom_prov(&self) -> crate::names::Prov {
+        crate::names::Prov::load(&db::get_setting(&self.db, "rom_prov").unwrap_or_default())
+    }
+
+    /// Shift+O: next source for English titles. Misses are forgotten so the new source gets a try.
+    fn rom_prov_cycle(&mut self, ctx: &egui::Context) {
+        let p = self.rom_prov().next();
+        self.put("rom_prov", p.id());
+        self.nm_rx = None;
+        self.nm_tried.clear();
+        db::miss_clear(&self.db);
+        self.say(&format!("English names from: {}", p.label()));
+        self.flash_ms = 3000;
+        if crate::roman::is_on() {
+            self.rom_run(ctx);
+        }
+        ctx.request_repaint();
     }
 
     fn rom_poll(&mut self, ctx: &egui::Context) {
@@ -66,8 +95,8 @@ impl App {
         if nm_end {
             self.nm_rx = None;
             self.status = "Name lookup finished, see names.log".to_string();
+            self.rom_run(ctx); // artists done: the titles follow
         }
-        let _ = ctx;
     }
 
     /// Drops cached names that no song in the library uses any more.
