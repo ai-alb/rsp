@@ -1,4 +1,4 @@
-//! Romanized names of titles, artists and albums (no UI): the in-memory table the drawing code reads. Offline only:
+//! Romanized artist names (no UI): the in-memory table the drawing code reads. Titles and albums stay as tagged. Offline only:
 //! Korean (Hangul, `hangul.rs`), Chinese (Han characters, `chinese.rs`) and Japanese (`japanese.rs`) are romanized the
 //! first time a text is drawn, then kept in the table. Han-only text counts as Japanese when its song (or another song of
 //! the same artist) has kana somewhere, else as Chinese.
@@ -55,7 +55,7 @@ fn japanese_ctx(s: &str) -> bool {
     ja_set().read().is_ok_and(|j| j.contains(s))
 }
 
-/// Marks the titles, albums and artist names of Japanese songs: a song with kana in its title, album or artist, and
+/// Marks the artist names of Japanese songs: a song with kana in its title, album or artist, and
 /// every song of an artist who has such a song. Clears the table so names are worked out again.
 pub fn set_japanese(songs: &[Arc<Song>]) {
     let ja = crate::japanese::has;
@@ -68,8 +68,6 @@ pub fn set_japanese(songs: &[Arc<Song>]) {
     let mut set = HashSet::new();
     for s in songs {
         if kana_song(s) || names(&s.artist).iter().any(|a| artists.contains(a)) {
-            set.insert(s.title.clone());
-            set.insert(s.album.clone());
             set.extend(parts(&s.artist).map(str::to_string));
         }
     }
@@ -79,7 +77,7 @@ pub fn set_japanese(songs: &[Arc<Song>]) {
     clear();
 }
 
-/// The text to display for a title or a single artist name.
+/// The text to display for a single artist name.
 pub fn show(s: &str) -> Cow<'_, str> {
     match is_on().then(|| get(s)).flatten() {
         Some(r) => Cow::Owned(r),
@@ -100,11 +98,10 @@ pub fn artist(s: &str) -> Cow<'_, str> {
     Cow::Owned(parts(s).map(|p| show(p).into_owned()).collect::<Vec<_>>().join(", "))
 }
 
-/// Every title and artist name of the library: the cache keeps only these.
+/// Every artist name of the library: the cache keeps only these.
 pub fn used(songs: &[Arc<Song>]) -> HashSet<&str> {
     let mut out = HashSet::new();
     for s in songs {
-        out.insert(s.title.as_str());
         out.extend(parts(&s.artist));
     }
     out

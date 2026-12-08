@@ -725,7 +725,7 @@ fn shown_title(s: &Song, file: bool) -> String {
     if file {
         file_stem(&s.path)
     } else {
-        crate::roman::show(&s.title).into_owned()
+        s.title.clone()
     }
 }
 
@@ -3380,7 +3380,7 @@ impl App {
             let p = ui.painter().with_clip_rect(clip);
             match &cur_song {
                 Some(s) => {
-                    let g = lay_ell(&p, &crate::roman::show(&s.title), &semibold(16.0), egui::Color32::WHITE, clip.width());
+                    let g = lay_ell(&p, &s.title, &semibold(16.0), egui::Color32::WHITE, clip.width());
                     p.galley(egui::pos2(tx, lr.center().y - 7.5 - g.size().y / 2.0), g, egui::Color32::WHITE);
                 }
                 None => {
@@ -3970,7 +3970,7 @@ impl eframe::App for App {
                         self.toggle_name_mode();
                     }
                     let on = crate::roman::is_on();
-                    let tip = if on { "Romanized names are on \u{2013} click to show the original text (O)" } else { "Original text \u{2013} click to show Korean, Chinese and Japanese titles and artists romanized (O)" };
+                    let tip = if on { "Romanized artist names are on \u{2013} click to show the original text (O)" } else { "Original text \u{2013} click to show Korean, Chinese and Japanese artist names romanized (O)" };
                     if circ_toggle(ui, "svg:roman", on, ac, tip) {
                         self.rom_toggle(&ctx);
                     }
@@ -5454,7 +5454,7 @@ impl eframe::App for App {
             // portrait: full-width cover, but never taller than what leaves room for the (wrapped) title and the whole visualiser above the bar
             let side_for = |extra: f32| if portrait { total_w.min(avail_h - (14.0 + 51.0 + extra + 14.0 + cvh)).max(120.0) } else { aw.min(avail_w).min(avail_h - (14.0 + 51.0 + extra + 14.0 + cvh)).max(120.0) };
             let sub_font = egui::FontId::proportional(16.0);
-            let tl_extra = |w: f32| cur_song.as_ref().map_or(0.0, |s| np_title(ui.painter(), &crate::roman::show(&s.title), w - 38.0).2 + tag_flow(ui.painter(), s, &sub_font, w).2);
+            let tl_extra = |w: f32| cur_song.as_ref().map_or(0.0, |s| np_title(ui.painter(), &s.title, w - 38.0).2 + tag_flow(ui.painter(), s, &sub_font, w).2);
             let side0 = side_for(tl_extra(if portrait { avail_w } else { side_for(0.0) }));
             let mw = if portrait { avail_w } else { side0 }; // title block and visualiser width
             let rest_h = 14.0 + 51.0 + tl_extra(mw) + 14.0 + cvh;
@@ -5539,7 +5539,7 @@ impl eframe::App for App {
                 }
                 ui.add_space(14.0);
                 // title and artist line start at the left edge of the cover
-                let tpack = cur_song.as_ref().map(|s| np_title(ui.painter(), &crate::roman::show(&s.title), mw - 38.0));
+                let tpack = cur_song.as_ref().map(|s| np_title(ui.painter(), &s.title, mw - 38.0));
                 let textra = tpack.as_ref().map_or(0.0, |t| t.2);
                 let sub = cur_song.as_ref().map(|s| tag_flow(ui.painter(), s, &sub_font, mw)); // artist / album line wraps like the title
                 let sextra = sub.as_ref().map_or(0.0, |t| t.2);
