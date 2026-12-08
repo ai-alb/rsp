@@ -2603,12 +2603,17 @@ impl App {
     /// Not on the first scan (empty library), not with an empty queue, songs already queued are skipped.
     /// Nothing playing: appended at the end.
     fn queue_add_new(&mut self, known: &std::collections::HashSet<String>) {
+        // v1.5q: every run is written to scan.log, to find out why new songs may not reach the queue
+        let (nk, nq, nsongs, cur) = (known.len(), self.queue.len(), self.songs.len(), self.cur);
         if known.is_empty() || self.queue.is_empty() {
+            crate::scan::write_log(&format!("queue_add_new: skipped, known {nk}, queue {nq}\n"));
             return;
         }
         let mut have: std::collections::HashSet<String> = self.queue.iter().map(|s| s.path.clone()).collect();
+        let new_in_lib = self.songs.iter().filter(|s| !known.contains(&s.path)).count();
         let add: Vec<Arc<Song>> = self.songs.iter().filter(|s| !known.contains(&s.path) && have.insert(s.path.clone())).cloned().collect();
         if add.is_empty() {
+            crate::scan::write_log(&format!("queue_add_new: nothing to add, known {nk}, library {nsongs}, new in library {new_in_lib}, queue {nq}, playing {cur:?}\n"));
             return;
         }
         let n = add.len();
@@ -2622,6 +2627,8 @@ impl App {
             }
             None => self.queue.extend(add),
         }
+        self.status = if n == 1 { "Added 1 new song to the queue".into() } else { format!("Added {n} new songs to the queue") };
+        crate::scan::write_log(&format!("queue_add_new: added {n}, known {nk}, library {nsongs}, queue {nq} -> {}, playing {cur:?} -> {:?}\n", self.queue.len(), self.cur));
         self.save_queue();
     }
 

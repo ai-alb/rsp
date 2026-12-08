@@ -143,7 +143,7 @@ fn read_song(f: &Found, claimed: &std::sync::Mutex<HashSet<String>>) -> (Song, O
 }
 
 /// Appends one block to `scan.log` next to the library (cut when it grows past 200 KB).
-fn write_log(text: &str) {
+pub(crate) fn write_log(text: &str) {
     use std::io::Write;
     let p = db::data_dir().join("scan.log");
     if std::fs::metadata(&p).map_or(false, |m| m.len() > 200_000) {
