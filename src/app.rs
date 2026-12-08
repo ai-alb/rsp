@@ -128,6 +128,12 @@ enum DirMode {
     Tree,
 }
 
+/// What the pointer or the keyboard focus rests on (hover preload of the cover, see `hover_preload`).
+enum HovTarget {
+    Row(usize),        // a library row (a song, or a folder / group: the song that would play first)
+    Song(Arc<Song>),   // a queue row
+}
+
 /// One row of the library list: a song (index into `songs`) or a folder of the Directory tab.
 enum Row {
     Song(usize),
@@ -207,6 +213,11 @@ pub struct App {
     queue: Vec<Arc<Song>>,
     cur: Option<usize>,
     pre_sent: Option<Option<String>>, // next song named to the engine for the playing one (None = nothing sent yet)
+    pre_prev: Option<String>,         // previous song whose cover was preloaded (after the next song's cover was done)
+    hov_cand: Option<HovTarget>,      // row under the pointer / keyboard focus, set while drawing, used by `hover_preload` next frame
+    hov_id: Option<String>,           // identity of that row, and since when the pointer has rested on it (`hov_since`)
+    hov_since: f64,
+    hov_sent: Option<String>,         // the row whose cover was already asked for
     shuf_next: Option<String>,        // shuffle: the song already picked to come next
     shuffle: bool,
     repeat: Repeat,
@@ -1636,6 +1647,11 @@ impl App {
             favs,
             stats,
             pre_sent: None,
+            pre_prev: None,
+            hov_cand: None,
+            hov_id: None,
+            hov_since: 0.0,
+            hov_sent: None,
             shuf_next: None,
             cnt_done: false,
             last_set: false,
@@ -2942,6 +2958,67 @@ impl App {
             }
             self.pre_sent = Some(want);
         }
+        // the previous song's cover too, once the next song's is done (Prev after a short play)
+        if let (Some(i), Some(c)) = (next, self.cur) {
+            if c > 0 && self.pre_prev.as_deref() != Some(self.queue[c - 1].path.as_str()) {
+                let (n, p) = (&self.queue[i], &self.queue[c - 1]);
+                let dir_of = |s: &Arc<Song>| Path::new(&s.path).parent().map(|d| d.to_string_lossy().into_owned()).unwrap_or_default();
+                if self.art.settled(&n.path, &dir_of(n), &n.album, n.piclen) {
+                    self.art.hover(&p.path, &dir_of(p), &p.album, p.piclen);
+                    self.pre_prev = Some(p.path.clone());
+                }
+            }
+        }
+    }
+
+    /// Hover preload: a double click is nearly always preceded by the pointer resting on the row, long enough to read the cover.
+    /// The cover (640 px) is asked for after the pointer has rested on one row for `HOVER_DWELL` s, so scrolling under a parked pointer
+    /// asks for nothing. A folder / group row asks for the song that would play first. The keyboard-focused row counts like a hovered one.
+    fn hover_preload(&mut self, ctx: &egui::Context, now: f64, t: Option<HovTarget>) {
+        const HOVER_DWELL: f64 = 0.15;
+        let id = match &t {
+            None => None,
+            Some(HovTarget::Song(s)) => Some(s.path.clone()),
+            Some(HovTarget::Row(ri)) => match self.rows.get(*ri) {
+                Some(Row::Song(si)) => self.songs.get(*si).map(|s| s.path.clone()),
+                Some(Row::Folder(f)) => Some(format!("\0{}", f.path)),
+                _ => None,
+            },
+        };
+        if id != self.hov_id {
+            self.hov_id = id.clone();
+            self.hov_since = now;
+        }
+        let Some(id) = id else { return };
+        if self.hov_sent.as_deref() == Some(id.as_str()) {
+            return;
+        }
+        let wait = HOVER_DWELL - (now - self.hov_since);
+        if wait > 0.0 {
+            ctx.request_repaint_after(Duration::from_millis((wait * 1000.0) as u64 + 10));
+            return;
+        }
+        let song: Option<Arc<Song>> = match t {
+            Some(HovTarget::Song(s)) => Some(s),
+            Some(HovTarget::Row(ri)) => match &self.rows[ri] {
+                Row::Song(si) => Some(self.songs[*si].clone()),
+                Row::Folder(f) => {
+                    let rk = if self.full_on() || self.tab == Tab::Pinned { self.full_kind.get(&ri).copied() } else { self.tab.grouped().then_some(self.tab) };
+                    let list = match rk {
+                        Some(k) => self.group_songs(k, &f.path),
+                        None => self.folder_songs(&f.path, f.recursive),
+                    };
+                    list.first().cloned()
+                }
+                _ => None,
+            },
+            None => None,
+        };
+        self.hov_sent = Some(id);
+        if let Some(s) = song {
+            let dir = Path::new(&s.path).parent().map(|p| p.to_string_lossy().into_owned()).unwrap_or_default();
+            self.art.hover(&s.path, &dir, &s.album, s.piclen);
+        }
     }
 
     /// HTML `next(auto)`: a song that ends by itself on the last row stops (the song stays selected, paused at its start);
@@ -3506,6 +3583,8 @@ impl eframe::App for App {
             self.next(true);
         }
         self.preload_tick();
+        let hc = self.hov_cand.take();
+        self.hover_preload(&ctx, ctx.input(|i| i.time), hc);
         if self.engine.as_ref().is_some_and(|e| e.is_playing()) {
             ctx.request_repaint_after(Duration::from_millis(16));
             if self.pos_saved.elapsed() > Duration::from_secs(5) {
@@ -4126,6 +4205,7 @@ impl eframe::App for App {
             let audio_on = self.engine.as_ref().is_some_and(|e| e.is_playing());
             let cur_dir = cur_path.as_deref().and_then(|p| Path::new(p).parent()).map(|p| p.to_string_lossy().into_owned());
             let mut play: Option<usize> = None;
+            let mut hov_ri: Option<usize> = None; // row under the pointer (cover preload)
             let mut see: Option<Tab> = None;
             let full = self.full_on();
             let mut nav: Option<String> = None;
@@ -4174,6 +4254,9 @@ impl eframe::App for App {
                                 }
                             }
                             let hov = row_hovered(ui, rect, &resp);
+                            if hov {
+                                hov_ri = Some(ri);
+                            }
                             let art = art_of(&self.art, &s, false);
                             let (sub_txt, sub_hl) = song_sub(&s, &hterms);
                             row_draw_p(ui, rect, 8.0, 68.0, &shown_title(&s, lib_file), &sub_txt, playing, false, art.as_ref(), 44.0, &hterms, 0, sub_hl);
@@ -4285,6 +4368,9 @@ impl eframe::App for App {
                                 kb_ring(ui, rect);
                             }
                             let hov = row_hovered(ui, rect, &resp);
+                            if hov {
+                                hov_ri = Some(ri);
+                            }
                             // HTML markPlaying: folder rows (linear: its own folder, tree: also sub-folders) are `on`; album / artist / genre group rows never are
                             let on = if grouped_tab { false } else { cur_dir.as_deref().is_some_and(|d| if f.recursive { Path::new(d).starts_with(Path::new(&f.path)) } else { d == f.path }) };
                             let art = f.art_song.and_then(|i| art_of(&self.art, &self.songs[i], false));
@@ -4473,6 +4559,9 @@ impl eframe::App for App {
             }
             if tog_play {
                 self.toggle_play();
+            }
+            if let Some(ri) = hov_ri.or(kb_l) {
+                self.hov_cand = Some(HovTarget::Row(ri));
             }
             if let Some(ri) = play {
                 self.play_from_rows(ri);
@@ -4889,6 +4978,7 @@ impl eframe::App for App {
             let mut q_press: Option<(usize, f32)> = None;
             let over = self.q_sc.over();
             let kb_q = self.kb_row(KB_QUEUE);
+            let mut hov_q: Option<Arc<Song>> = None; // queue row under the pointer (cover preload)
             let q_out = q_sa.show_viewport(ui, |ui, viewport| {
                 ui.with_visual_transform(egui::emath::TSTransform::from_translation(egui::vec2(0.0, -over)), |ui| {
                 ui.set_clip_rect(ui.clip_rect().translate(egui::vec2(0.0, over)));
@@ -4936,6 +5026,7 @@ impl eframe::App for App {
                             q_check(ui, vrect, sel_row);
                         }
                         if hov_row {
+                            hov_q = Some(s.clone());
                             row_play_overlay(ui, vrect, tx, playing && audio_on);
                         }
                         if playing {
@@ -5147,6 +5238,13 @@ impl eframe::App for App {
                     self.q_sel.insert(sk.path.clone());
                 }
                 self.q_sel_last = Some(i);
+            }
+            if let Some(s) = hov_q {
+                self.hov_cand = Some(HovTarget::Song(s));
+            } else if self.hov_cand.is_none() {
+                if let Some(s) = kb_q.and_then(|r| self.q_song_at(r)).and_then(|i| self.queue.get(i).cloned()) {
+                    self.hov_cand = Some(HovTarget::Song(s));
+                }
             }
             match q_multi {
                 Some(0) => {

@@ -92,6 +92,26 @@ pub(crate) fn fix_languages(tag: &mut Tag) {
     }
 }
 
+/// lofty 0.25 drops URL items (`Locator` values such as `AudioSourceUrl`, frame WOAS) when it saves a generic `Tag`: its save path only accepts
+/// text values. Reading them back gives the same items again, so the value is turned into a text item before the write.
+pub(crate) fn locators_to_text(tag: &mut Tag) {
+    if !tag.items().any(|i| matches!(i.value(), ItemValue::Locator(_))) {
+        return;
+    }
+    let items: Vec<TagItem> = tag.items().cloned().collect();
+    tag.retain(|_| false);
+    for it in items {
+        if let ItemValue::Locator(url) = it.value() {
+            let mut t = TagItem::new(it.key(), ItemValue::Text(url.clone()));
+            t.set_lang(*it.lang());
+            t.set_description(it.description().to_string());
+            tag.push_unchecked(t);
+        } else {
+            tag.push_unchecked(it);
+        }
+    }
+}
+
 pub(crate) fn open(path: &Path) -> Result<lofty::file::TaggedFile, String> {
     Probe::open(path)
         .map_err(|e| format!("cannot open the file ({e})"))?
@@ -179,6 +199,7 @@ pub fn embed(path: &Path, cover: &Prepared) -> Result<(), String> {
     {
         let tag = tf.primary_tag_mut().ok_or("this file type has no tag the cover can be written to")?;
         fix_languages(tag);
+        locators_to_text(tag);
         tag.remove_picture_type(PictureType::CoverFront);
         tag.remove_picture_type(PictureType::Other);
         let pic = Picture::unchecked(cover.bytes.clone()).pic_type(PictureType::CoverFront).mime_type(cover.mime.clone()).build();

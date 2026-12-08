@@ -42,6 +42,7 @@ struct Done {
 struct Queues {
     stack: Vec<Req>,       // asked for by the UI, newest first
     warm: VecDeque<Req>,   // background warm-up, only when the stack is empty
+    hover: Option<Req>,    // the cover of the row under the pointer (full size): one slot, a newer hover replaces the older one
 }
 
 #[derive(Default)]
@@ -172,7 +173,13 @@ impl ArtCache {
                 last.set(self.frame.get());
                 return match slot {
                     Slot::Ready(t) => Some(t.clone()),
-                    _ => None,
+                    Slot::Pending => {
+                        if full && !hi {
+                            self.promote(&key); // a hover request still waiting: it is wanted now, ahead of everything else
+                        }
+                        None
+                    }
+                    Slot::Missing => None,
                 };
             }
         }
@@ -192,6 +199,43 @@ impl ArtCache {
         drop(q);
         self.shared.cv.notify_one();
         None
+    }
+
+    /// Hover preload: starts making the 640 px cover of a song the pointer rests on (or the keyboard focus is on), so a double click
+    /// finds it ready. One slot: a newer hover replaces an older one that has not been taken yet. Does nothing when it is already there.
+    pub fn hover(&self, path: &str, dir: &str, album: &str, pic: i64) {
+        let base = base_key(path, dir, album, pic);
+        let key = format!("F{base}");
+        let mut m = self.map.borrow_mut();
+        if let Some((_, last)) = m.get(&key) {
+            last.set(self.frame.get());
+            return;
+        }
+        m.insert(key.clone(), (Slot::Pending, Cell::new(self.frame.get())));
+        let mut q = self.shared.q.lock().unwrap();
+        if let Some(old) = q.hover.replace(Req { key, base, path: path.to_string(), pic, full: true, hi: false, warm: false }) {
+            m.remove(&old.key); // never taken: free its key so it can be asked for again
+        }
+        drop(q);
+        self.shared.cv.notify_one();
+    }
+
+    /// True when the 640 px cover of a song is finished (made, or known to have none).
+    pub fn settled(&self, path: &str, dir: &str, album: &str, pic: i64) -> bool {
+        let key = format!("F{}", base_key(path, dir, album, pic));
+        matches!(self.map.borrow().get(&key), Some((Slot::Ready(_) | Slot::Missing, _)))
+    }
+
+    /// Moves a waiting hover request (same key) onto the stack, where a full cover goes before everything else.
+    fn promote(&self, key: &str) {
+        let mut q = self.shared.q.lock().unwrap();
+        if q.hover.as_ref().is_some_and(|r| r.key == key) {
+            if let Some(r) = q.hover.take() {
+                q.stack.push(r);
+                drop(q);
+                self.shared.cv.notify_one();
+            }
+        }
     }
 
     /// 32x32 pixels of a song's thumbnail: Some(Some(px)) ready, Some(None) the song has no cover, None still loading.
@@ -243,6 +287,10 @@ impl ArtCache {
     /// Forget the pictures of one album key (`base_key`): after a cover was written into a song, the next draw loads it again.
     pub fn forget(&self, base: &str) {
         self.map.borrow_mut().retain(|k, _| k.get(1..) != Some(base));
+        let mut q = self.shared.q.lock().unwrap();
+        if q.hover.as_ref().is_some_and(|r| r.base == base) {
+            q.hover = None;
+        }
         self.px32.borrow_mut().remove(&format!("T{base}"));
     }
 
@@ -303,6 +351,14 @@ fn worker(shared: Arc<Shared>, tx: std::sync::mpsc::Sender<Done>, wtx: Sender<(S
                 if let Some(i) = q.stack.iter().rposition(|r| r.full) {
                     shared.full_busy.fetch_add(1, Ordering::Relaxed);
                     break q.stack.remove(i);
+                }
+                // Hover preload: after the Now Playing cover, before thumbnails. Only when no full cover is being read (so at most one hover
+                // read runs at a time and it never competes with the Now Playing read); it counts as busy like a Now Playing read.
+                if shared.full_busy.load(Ordering::Relaxed) == 0 {
+                    if let Some(r) = q.hover.take() {
+                        shared.full_busy.fetch_add(1, Ordering::Relaxed);
+                        break r;
+                    }
                 }
                 if shared.full_busy.load(Ordering::Relaxed) > 0 {
                     // a worker is reading the Now Playing cover: no new thumbnail or warm-up read until it is done
@@ -370,20 +426,57 @@ fn embedded(path: &str) -> Option<Vec<u8>> {
 /// starts after the encoding, mime type, picture type and description, so look for the JPEG / PNG signature near the start.
 /// Same steps as `load` (decode at 2x, centre square, resize, JPEG quality 82). None = no usable picture (the warm-up decides then).
 pub fn thumb_from_id3_frame(frame: &[u8]) -> Option<Vec<u8>> {
-    let head = &frame[..frame.len().min(4096)];
-    let jpg = head.windows(3).position(|w| w == &[0xFFu8, 0xD8, 0xFF][..]);
-    let png = head.windows(8).position(|w| w == &[0x89u8, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A][..]);
-    let start = match (jpg, png) {
-        (Some(a), Some(b)) => a.min(b),
-        (Some(a), None) => a,
-        (None, Some(b)) => b,
-        (None, None) => return None,
-    };
+    let start = image_start(frame)?;
     let img = decode(&frame[start..], THUMB * 2).map(square)?;
     let rgb = shrink(img, THUMB);
     let mut out = Vec::new();
     jpeg_encoder::Encoder::new(&mut out, 82).encode(rgb.as_raw(), rgb.width() as u16, rgb.height() as u16, jpeg_encoder::ColorType::Rgb).ok()?;
     Some(out)
+}
+
+/// Where the image starts inside the payload of an ID3 picture frame (JPEG or PNG signature near the start).
+fn image_start(frame: &[u8]) -> Option<usize> {
+    let head = &frame[..frame.len().min(4096)];
+    let jpg = head.windows(3).position(|w| w == &[0xFFu8, 0xD8, 0xFF][..]);
+    let png = head.windows(8).position(|w| w == &[0x89u8, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A][..]);
+    match (jpg, png) {
+        (Some(a), Some(b)) => Some(a.min(b)),
+        (Some(a), None) => Some(a),
+        (None, Some(b)) => Some(b),
+        (None, None) => None,
+    }
+}
+
+/// The embedded picture of an MP3 read straight from its position (`piclen`: only the tag header is parsed, then one read of exactly the
+/// picture bytes) instead of parsing the whole file with lofty. None = not an ID3 picture frame or unusable: the caller falls back to `embedded`.
+fn embedded_fast(path: &str) -> Option<Vec<u8>> {
+    use std::io::{Read, Seek, SeekFrom};
+    let r = crate::piclen::read_tags(Path::new(path)).ok()?.pic?;
+    if !matches!(r.kind, crate::piclen::Kind::Apic | crate::piclen::Kind::Pic2) || r.len == 0 || r.len > 16 << 20 {
+        return None;
+    }
+    let mut f = std::fs::File::open(path).ok()?;
+    f.seek(SeekFrom::Start(r.off)).ok()?;
+    let mut v = Vec::with_capacity(r.len as usize);
+    f.take(r.len).read_to_end(&mut v).ok()?;
+    if v.len() as u64 != r.len {
+        return None;
+    }
+    let start = image_start(&v)?;
+    v.drain(..start);
+    Some(v)
+}
+
+/// Timing of full-size cover loads (`%APPDATA%\rsmus\art.log`), to see where the time goes. Stops growing at 200 KB.
+fn tlog(line: &str) {
+    use std::io::Write;
+    let p = db::data_dir().join("art.log");
+    if std::fs::metadata(&p).map_or(false, |m| m.len() > 200_000) {
+        return;
+    }
+    if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(p) {
+        let _ = writeln!(f, "{line}");
+    }
 }
 
 /// Decodes a cover. JPEGs are decoded already shrunk (1/2, 1/4 or 1/8 size, never below `side`), which is several times faster.
@@ -440,9 +533,15 @@ fn load(conn: Option<&rusqlite::Connection>, wtx: &Sender<(String, Vec<u8>)>, co
         }
     }
     // HTML artOf: the song's own embedded picture first, the folder cover only when there is none
+    let t0 = std::time::Instant::now();
     let mut bytes = None;
+    let mut fast = false;
     if req.pic != 0 {
-        bytes = embedded(&req.path);
+        bytes = embedded_fast(&req.path);
+        fast = bytes.is_some();
+        if bytes.is_none() {
+            bytes = embedded(&req.path);
+        }
     }
     if bytes.is_none() {
         let dir = Path::new(&req.path).parent().map(|p| p.to_path_buf()).unwrap_or_default();
@@ -455,7 +554,13 @@ fn load(conn: Option<&rusqlite::Connection>, wtx: &Sender<(String, Vec<u8>)>, co
         bytes = embedded(&req.path); // the fast tag reader may have missed a picture
     }
     let side = if req.full { if req.hi { HIGH } else { FULL } } else { THUMB };
+    let t_read = t0.elapsed();
+    let nbytes = bytes.as_ref().map_or(0, |b| b.len());
+    let t1 = std::time::Instant::now();
     let img = bytes.and_then(|b| decode(&b, if req.full { side } else { side * 2 })).map(square);
+    if req.full {
+        tlog(&format!("{} read={}ms decode={}ms bytes={} fast={} {}", if req.hi { "hi" } else { "full" }, t_read.as_millis(), t1.elapsed().as_millis(), nbytes, fast, req.path));
+    }
     let Some(img) = img else {
         if !req.full {
             let _ = wtx.send((req.base.clone(), Vec::new()));
