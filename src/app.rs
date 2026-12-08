@@ -4115,6 +4115,7 @@ impl eframe::App for App {
             let full = self.full_on();
             let mut nav: Option<String> = None;
             let mut open_group: Option<(Tab, String)> = None;
+            let mut det_req: Option<String> = None; // "Song details" menu item: path of the song
             let mut ly_req: Vec<Vec<Arc<Song>>> = vec![]; // lyrics menu items: one song = Find lyrics online, several = Fetch lyrics from web
             let mut locs: Vec<(u8, String)> = vec![]; // 6 = open several folders, 1 = show in Directory tab, 3 = open file location, 4 = open folder
             let mut tog_play = false; // cover button of the playing song / folder: play / pause
@@ -4231,6 +4232,10 @@ impl eframe::App for App {
                                 msep(ui);
                                 if mitem(ui, Some(ph::LRCDL), "Find lyrics online\u{2026}", false).clicked() {
                                     ly_req.push(vec![s.clone()]);
+                                    ui.close();
+                                }
+                                if mitem(ui, Some("svg:img"), "Song details", false).clicked() {
+                                    det_req = Some(s.path.clone());
                                     ui.close();
                                 }
                             };
@@ -4399,6 +4404,9 @@ impl eframe::App for App {
             }
             for l in ly_req {
                 self.ly_menu_songs(&ctx, l);
+            }
+            if let Some(p) = det_req {
+                self.details_open(&p);
             }
             self.pl_menu_run(&ctx, std::mem::take(&mut pl_out));
             for (k, id, p) in pl_ops {
@@ -4715,6 +4723,7 @@ impl eframe::App for App {
             let mut q_remove = None;
             let mut q_move: Option<(usize, usize)> = None;
             let mut q_next = None;
+            let mut q_det: Option<String> = None; // "Song details" menu item: path of the song
             let mut q_ly: Vec<Arc<Song>> = vec![];
             let mut q_locs: Vec<(u8, String)> = vec![]; // 1 = show in Directory tab, 2 = add to queue, 3 = open file location
             let mut q_tog: Vec<(u8, String)> = vec![];
@@ -5019,6 +5028,10 @@ impl eframe::App for App {
                                 q_ly.push(s.clone());
                                 ui.close();
                             }
+                            if mitem(ui, Some("svg:img"), "Song details", false).clicked() {
+                                q_det = Some(s.path.clone());
+                                ui.close();
+                            }
                         };
                         if !rc_block {
                             resp.context_menu(|ui| menu(ui));
@@ -5085,6 +5098,9 @@ impl eframe::App for App {
             }
             for l in q_ly {
                 self.ly_menu_songs(&ctx, vec![l]);
+            }
+            if let Some(p) = q_det {
+                self.details_open(&p);
             }
             for (k, p) in q_locs {
                 if k == 2 {
