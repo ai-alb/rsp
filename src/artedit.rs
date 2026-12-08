@@ -249,6 +249,35 @@ fn front_bytes(tf: &lofty::file::TaggedFile) -> Option<Vec<u8>> {
 /// Writes `cover` as the front cover into the tags of `path`, replacing the old front cover (and pictures typed "Other", which some taggers
 /// use for the cover). Other pictures (back cover, artist photo) stay. Returns Err with a readable reason; the file is then unchanged.
 pub fn embed(path: &Path, cover: &Prepared) -> Result<(), String> {
+    let direct = match embed_direct(path, cover) {
+        Ok(true) => return Ok(()),
+        Ok(false) => None,
+        Err(e) => Some(e),
+    };
+    embed_lofty(path, cover).map_err(|e| match direct {
+        Some(d) => format!("direct write failed ({d}); tag library write failed ({e})"),
+        None => e,
+    })
+}
+
+/// MP3 only: replaces just the cover frame and copies everything else byte for byte (`direct.rs`). Ok(false) = not an MP3, nothing tried.
+/// Err = tried or skipped (unusual tag), the song is unchanged and the caller falls back to the lofty write.
+fn embed_direct(path: &Path, cover: &Prepared) -> Result<bool, String> {
+    let is_mp3 = path.extension().and_then(|e| e.to_str()).is_some_and(|e| e.eq_ignore_ascii_case("mp3"));
+    if !is_mp3 {
+        return Ok(false);
+    }
+    let before = fingerprint(&open(path)?);
+    let tmp = temp_path(path);
+    let _ = std::fs::remove_file(&tmp);
+    let result = crate::direct::write_mp3(path, &tmp, cover).and_then(|()| check_and_swap(path, &tmp, &before, &cover.bytes));
+    if result.is_err() {
+        let _ = std::fs::remove_file(&tmp);
+    }
+    result.map(|()| true)
+}
+
+fn embed_lofty(path: &Path, cover: &Prepared) -> Result<(), String> {
     let mut tf = open(path)?;
     if let Some(tag) = tf.primary_tag_mut() {
         merge_duplicates(tag)?;
@@ -279,6 +308,11 @@ pub fn embed(path: &Path, cover: &Prepared) -> Result<(), String> {
 fn write_and_swap(tf: &lofty::file::TaggedFile, path: &Path, tmp: &Path, before: &Fingerprint, cover: &[u8]) -> Result<(), String> {
     std::fs::copy(path, tmp).map_err(|e| format!("cannot make the temporary copy ({e})"))?;
     tf.save_to_path(tmp, WriteOptions::default()).map_err(|e| format!("cannot write the tags ({})", chain(&e)))?;
+    check_and_swap(path, tmp, before, cover)
+}
+
+/// Reads the finished copy back, compares it with the original (cover bytes, duration, rate, channels, item count) and swaps it in.
+fn check_and_swap(path: &Path, tmp: &Path, before: &Fingerprint, cover: &[u8]) -> Result<(), String> {
     // read the copy back and compare
     let back = open_like(tmp, path).map_err(|e| format!("check failed: {e}"))?;
     match front_bytes(&back) {

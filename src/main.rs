@@ -16,6 +16,7 @@ mod artsearch;
 mod tagedit;
 mod audio;
 mod db;
+mod direct;
 mod eq;
 mod fx;
 mod icons;
