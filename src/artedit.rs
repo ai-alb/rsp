@@ -7,7 +7,7 @@ use lofty::config::{ParseOptions, ParsingMode, WriteOptions};
 use lofty::file::{AudioFile, TaggedFileExt};
 use lofty::picture::{MimeType, Picture, PictureType};
 use lofty::probe::Probe;
-use lofty::tag::Tag;
+use lofty::tag::{Tag, TagItem};
 use std::path::{Path, PathBuf};
 
 /// Longest side of a saved cover (like the image viewer).
@@ -77,6 +77,23 @@ fn parse_opts() -> ParseOptions {
     ParseOptions::new().read_cover_art(true).parsing_mode(ParsingMode::Relaxed)
 }
 
+/// Some files carry a comment (or lyrics) frame whose language is not 3 letters, for example three zero bytes. lofty refuses to write such a
+/// frame back (`invalid frame language found`). The language of a bad item becomes `XXX` (unknown); good ones are not touched.
+pub(crate) fn fix_languages(tag: &mut Tag) {
+    let bad = |l: &[u8; 3]| l.iter().any(|c| !c.is_ascii_alphabetic());
+    if !tag.items().any(|i| bad(i.lang())) {
+        return;
+    }
+    let items: Vec<TagItem> = tag.items().cloned().collect();
+    tag.retain(|_| false);
+    for mut it in items {
+        if bad(it.lang()) {
+            it.set_lang(*b"XXX");
+        }
+        tag.push_unchecked(it);
+    }
+}
+
 pub(crate) fn open(path: &Path) -> Result<lofty::file::TaggedFile, String> {
     Probe::open(path)
         .map_err(|e| format!("cannot open the file ({e})"))?
@@ -129,6 +146,7 @@ pub fn embed(path: &Path, cover: &Prepared) -> Result<(), String> {
     }
     {
         let tag = tf.primary_tag_mut().ok_or("this file type has no tag the cover can be written to")?;
+        fix_languages(tag);
         tag.remove_picture_type(PictureType::CoverFront);
         tag.remove_picture_type(PictureType::Other);
         let pic = Picture::unchecked(cover.bytes.clone()).pic_type(PictureType::CoverFront).mime_type(cover.mime.clone()).build();

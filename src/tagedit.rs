@@ -165,6 +165,7 @@ pub fn write(path: &Path, edit: &Edit) -> Result<(), String> {
     {
         let tag = tf.primary_tag_mut().ok_or("this file type has no tag that can be written")?;
         apply(tag, &set)?;
+        crate::artedit::fix_languages(tag);
     }
     let tmp = temp_path(path);
     let _ = std::fs::remove_file(&tmp);
