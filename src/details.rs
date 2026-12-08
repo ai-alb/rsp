@@ -243,6 +243,7 @@ impl App {
         // same order as art.rs: the song's own embedded picture first, the folder cover only when there is none
         let used = if has_embedded { "embedded picture" } else if folder_cover.is_some() { "folder file" } else { "none" };
         art.insert(0, ("Shown in player".into(), used.into()));
+        let (plays, last) = self.stats.get(path).copied().unwrap_or((0, 0));
         let added = self.added.get(path).copied().unwrap_or(0);
         let file = vec![
             ("Name".to_string(), p.file_name().map(|x| x.to_string_lossy().into_owned()).unwrap_or_default()),
