@@ -62,7 +62,7 @@ pub fn prepare(src: &[u8]) -> Result<Prepared, String> {
 }
 
 /// Error text with every nested cause (lofty keeps the real reason in `source()`, its own text only names the format).
-fn chain<E: std::error::Error + 'static>(e: &E) -> String {
+pub(crate) fn chain<E: std::error::Error + 'static>(e: &E) -> String {
     let mut s = e.to_string();
     let mut cur = std::error::Error::source(e);
     while let Some(c) = cur {
@@ -77,7 +77,7 @@ fn parse_opts() -> ParseOptions {
     ParseOptions::new().read_cover_art(true).parsing_mode(ParsingMode::Relaxed)
 }
 
-fn open(path: &Path) -> Result<lofty::file::TaggedFile, String> {
+pub(crate) fn open(path: &Path) -> Result<lofty::file::TaggedFile, String> {
     Probe::open(path)
         .map_err(|e| format!("cannot open the file ({e})"))?
         .options(parse_opts())
@@ -85,7 +85,7 @@ fn open(path: &Path) -> Result<lofty::file::TaggedFile, String> {
         .map_err(|e| format!("cannot read the tags ({})", chain(&e)))
 }
 
-fn temp_path(path: &Path) -> PathBuf {
+pub(crate) fn temp_path(path: &Path) -> PathBuf {
     let mut name = path.file_name().map(|n| n.to_os_string()).unwrap_or_default();
     name.push(".rsmus-tmp");
     path.with_file_name(name)

@@ -13,6 +13,7 @@ mod app;
 mod art;
 mod artedit;
 mod artsearch;
+mod tagedit;
 mod audio;
 mod db;
 mod eq;
