@@ -2929,10 +2929,16 @@ impl App {
         if self.pre_sent.is_none() && !self.engine.as_ref().is_some_and(|e| e.is_playing() && e.position() >= 2.0) {
             return;
         }
-        let want = self.auto_next().map(|i| self.queue[i].path.clone());
+        let next = self.auto_next();
+        let want = next.map(|i| self.queue[i].path.clone());
         if self.pre_sent.as_ref() != Some(&want) {
             if let Some(e) = &self.engine {
                 e.preload(want.as_deref());
+            }
+            // the cover of the next song is made now (also with shuffle), so it is ready when the song starts:
+            // a first play used to show the blurry 96 px thumbnail until the big picture was read and decoded
+            if let Some(i) = next {
+                let _ = art_of(&self.art, &self.queue[i], true);
             }
             self.pre_sent = Some(want);
         }
@@ -4580,7 +4586,7 @@ impl eframe::App for App {
             } else if n == 0 { "QUEUE".to_string() } else { format!("QUEUE \u{b7} {} SONG{}{}", thousands(n), if n == 1 { "" } else { "S" }, if self.shuffle { " \u{b7} SHUFFLE ON" } else { "" }) };
             let (row, _) = ui.allocate_exact_size(egui::vec2(ui.available_width(), 32.0), egui::Sense::hover());
             let (left_x, right_x) = (row.left() + 8.0 + if phone { 38.0 } else { 0.0 }, if phone { (row.right() - 2.0).min(ui.ctx().content_rect().right() - WIN_BTNS_W - 10.0) } else { row.right() - 2.0 }); // phone: 46 px left padding clears the round Player button; the header buttons stop left of the window buttons
-            let nb = if self.q_sel_mode { 5.0 } else if n > 0 { 2.0 } else { 0.0 }; // header buttons
+            let nb = if self.q_sel_mode { 6.0 } else if n > 0 { 2.0 } else { 0.0 }; // header buttons
             let hp = ui.painter().with_clip_rect(egui::Rect::from_min_max(egui::pos2(left_x, row.top()), egui::pos2(right_x - nb * 40.0, row.bottom())));
             let mut pl_q: Vec<(Vec<Arc<Song>>, egui::Pos2, bool)> = vec![]; // queue "Add to playlist..." picks (songs, place, leave select mode)
             let mut rm_set: Option<std::collections::HashSet<String>> = None;
@@ -4610,6 +4616,12 @@ impl eframe::App for App {
                     let paths: Vec<String> = self.queue.iter().filter(|s| self.q_sel.contains(&s.path) && seen.insert(s.path.clone())).map(|s| s.path.clone()).collect();
                     let c2 = ui.ctx().clone();
                     self.taged_open(&c2, paths);
+                }
+                if q_ub(ui, "q_art", egui::pos2(right_x - 216.0, cy), "img", "Set the album art of the selected songs", k > 0).clicked() {
+                    let mut seen = std::collections::HashSet::new();
+                    let paths: Vec<String> = self.queue.iter().filter(|s| self.q_sel.contains(&s.path) && seen.insert(s.path.clone())).map(|s| s.path.clone()).collect();
+                    let c2 = ui.ctx().clone();
+                    self.art_open_many(&c2, paths);
                 }
                 if q_ub(ui, "q_all", egui::pos2(right_x - 136.0, cy), if all { "selnone" } else { "selall" }, if all { "Select none" } else { "Select all" }, true).clicked() {
                     if all {

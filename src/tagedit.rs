@@ -5,8 +5,9 @@
 // Everything here blocks: call it from a thread.
 #![allow(dead_code)]
 use crate::artedit::{chain, open, open_like, temp_path};
-use lofty::config::WriteOptions;
+use lofty::config::{ParseOptions, ParsingMode, WriteOptions};
 use lofty::file::{AudioFile, TaggedFile, TaggedFileExt};
+use lofty::probe::Probe;
 use lofty::tag::{ItemKey, ItemValue, Tag, TagItem};
 use std::path::{Path, PathBuf};
 
@@ -36,6 +37,8 @@ pub struct Item {
     pub values: Vec<String>,
     /// The values are links (ID3 URL frames): written back as links.
     pub locator: bool,
+    /// Many-songs read (`read_union`): in how many of the songs the item is present (values stay empty). 1 for a single song.
+    pub songs: usize,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -54,7 +57,7 @@ fn info_of(tag: &Tag) -> Info {
                 let loc = matches!(it.value(), ItemValue::Locator(_));
                 match info.items.iter_mut().find(|x| x.key == it.key()) {
                     Some(x) => x.values.push(t.clone()),
-                    None => info.items.push(Item { key: it.key(), label: label(it.key()), values: vec![t.clone()], locator: loc }),
+                    None => info.items.push(Item { key: it.key(), label: label(it.key()), values: vec![t.clone()], locator: loc, songs: 1 }),
                 }
             }
             ItemValue::Binary(b) => info.binary.push(format!("{} ({} bytes)", label(it.key()), b.len())),
@@ -70,6 +73,39 @@ pub fn read(path: &Path) -> Result<Info, String> {
         Some(tag) => info_of(tag),
         None => Info::default(),
     })
+}
+
+/// Like `open`, but the pictures are not read (a list of tag items is all that is needed, and covers are big).
+fn open_no_art(path: &Path) -> Result<TaggedFile, String> {
+    Probe::open(path)
+        .map_err(|e| format!("cannot open the file ({e})"))?
+        .options(ParseOptions::new().read_cover_art(false).parsing_mode(ParsingMode::Relaxed))
+        .read()
+        .map_err(|e| format!("cannot read the tags ({})", chain(&e)))
+}
+
+/// Items found in the tags of many songs, the basic fields and binary items left out: one entry per key with the number of songs
+/// that have it. Songs that cannot be read are skipped (they fail later, with a reason, when saving).
+pub fn read_union(paths: &[PathBuf]) -> Vec<Item> {
+    let mut out: Vec<Item> = Vec::new();
+    for p in paths {
+        let Ok(tf) = open_no_art(p) else { continue };
+        let Some(tag) = tf.primary_tag().or_else(|| tf.first_tag()) else { continue };
+        let mut seen: Vec<ItemKey> = Vec::new();
+        for it in tag.items() {
+            let k = it.key();
+            if BASIC.contains(&k) || matches!(it.value(), ItemValue::Binary(_)) || seen.contains(&k) {
+                continue;
+            }
+            seen.push(k);
+            match out.iter_mut().find(|x| x.key == k) {
+                Some(x) => x.songs += 1,
+                None => out.push(Item { key: k, label: label(k), values: Vec::new(), locator: false, songs: 1 }),
+            }
+        }
+    }
+    out.sort_by(|a, b| a.label.cmp(&b.label));
+    out
 }
 
 /// Keys the tag type of this file can hold (for an "add item" list).

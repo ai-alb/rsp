@@ -1,6 +1,7 @@
 // Album art editor, slice 3: the dialog. Searches the web (artsearch.rs), shows the covers as a grid, lets the user pick one or choose an
 // image file, and saves the pick into the playing song (artedit.rs: 1200 px cap, temp copy + check). Included in app.rs.
-// Opened by the Now Playing menu entry "Change album art..." (`art_open`); after a save `art_saved` refreshes the cover caches.
+// Opened by the Now Playing menu entry "Change album art..." (`art_open`) or from the queue select mode for many songs (`art_open_many`:
+// the one chosen cover is saved into every selected song); after a save `art_saved_many` refreshes the cover caches.
 
 use crate::artsearch::{ArtCand, Msg};
 
@@ -13,8 +14,14 @@ struct ArtItem {
     tex: Option<egui::TextureHandle>,
 }
 
+/// Result of a finished save: the songs that got the cover, one line per song that failed.
+struct ArtDone {
+    ok: Vec<String>,
+    errs: Vec<String>,
+}
+
 struct ArtEd {
-    path: String,
+    paths: Vec<String>, // the song(s) the cover is saved into; the first one is also the "current cover" and the search default
     title: String,
     artist: String, // the two search fields
     album: String,
@@ -28,7 +35,7 @@ struct ArtEd {
     on: [bool; 4], // which sources are searched (same order as artsearch::SOURCES), remembered in setting `art_src`
     trx: Option<Receiver<ArtThumb>>,
     ttx: Option<std::sync::mpsc::Sender<ArtThumb>>,
-    save: Option<Receiver<Result<(u32, u32), String>>>,
+    save: Option<Receiver<Result<ArtDone, String>>>,
     msg: Option<String>, // problem shown in the footer
 }
 
@@ -110,7 +117,7 @@ fn art_search(ctx: &egui::Context, e: &mut ArtEd) {
 }
 
 /// Takes in what the background threads delivered. Returns the result of a finished save.
-fn art_poll(ctx: &egui::Context, e: &mut ArtEd) -> Option<Result<(u32, u32), String>> {
+fn art_poll(ctx: &egui::Context, e: &mut ArtEd) -> Option<Result<ArtDone, String>> {
     use std::sync::mpsc::TryRecvError;
     let mut found: Vec<ArtCand> = Vec::new();
     let mut done = false;
@@ -177,17 +184,27 @@ fn art_poll(ctx: &egui::Context, e: &mut ArtEd) -> Option<Result<(u32, u32), Str
 /// Downloads (or takes) the picked cover, caps it at 1200 px and writes it into the song, all in a thread.
 fn art_save(ctx: &egui::Context, e: &mut ArtEd) {
     let Some(it) = e.sel.and_then(|i| e.items.get(i)) else { return };
-    let (full, local, path, c2) = (it.c.full.clone(), it.local.clone(), e.path.clone(), ctx.clone());
+    let (full, local, paths, c2) = (it.c.full.clone(), it.local.clone(), e.paths.clone(), ctx.clone());
     let (tx, rx) = channel();
     std::thread::spawn(move || {
-        let r = (|| -> Result<(u32, u32), String> {
+        let r = (|| -> Result<ArtDone, String> {
             let bytes = match local {
                 Some(b) => (*b).clone(),
                 None => crate::artsearch::fetch_first(&full)?,
             };
             let prep = crate::artedit::prepare(&bytes)?;
-            crate::artedit::embed(Path::new(&path), &prep)?;
-            Ok((prep.w, prep.h))
+            // the picture is fetched and prepared once; every song is written one after the other, a failed song stays unchanged
+            let mut done = ArtDone { ok: Vec::new(), errs: Vec::new() };
+            for p in &paths {
+                match crate::artedit::embed(Path::new(p), &prep) {
+                    Ok(()) => done.ok.push(p.clone()),
+                    Err(m) => {
+                        let name = Path::new(p).file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
+                        done.errs.push(if paths.len() == 1 { m } else { format!("{name}: {m}") });
+                    }
+                }
+            }
+            Ok(done)
         })();
         let _ = tx.send(r);
         c2.request_repaint();
@@ -247,6 +264,13 @@ fn art_field(b: &mut egui::Ui, rect: egui::Rect, id: &str, text: &mut String, hi
 impl App {
     /// Opens the album art editor for the song at `path` (Now Playing menu).
     fn art_open(&mut self, ctx: &egui::Context, path: &str) {
+        self.art_open_many(ctx, vec![path.to_string()]);
+    }
+
+    /// Opens the album art editor for one song or for many (queue select mode): the chosen cover goes into every one of them.
+    fn art_open_many(&mut self, ctx: &egui::Context, paths: Vec<String>) {
+        let Some(path) = paths.first().cloned() else { return };
+        let path = path.as_str();
         let Some(s) = self.songs.iter().chain(self.queue.iter()).find(|s| s.path == path).cloned() else { return };
         let (cur, cur_info) = match crate::art::cover_bytes(path).and_then(|b| image::load_from_memory(&b).ok()) {
             Some(img) => {
@@ -256,9 +280,10 @@ impl App {
             }
             None => (None, "none".to_string()),
         };
+        let title = if paths.len() > 1 { format!("{} songs", paths.len()) } else { s.title.clone() };
         let mut e = ArtEd {
-            path: path.to_string(),
-            title: s.title.clone(),
+            paths,
+            title,
             artist: s.artist.clone(),
             album: s.album.clone(),
             cur,
@@ -280,21 +305,27 @@ impl App {
 
     /// A cover was written into the song at `path`: forget its cached pictures and rescan its folder (only the changed file is read),
     /// so the new picture shows in the lists, the player and the queue. A song without album tag has one key = its path: its stored thumbnail goes too.
-    fn art_saved(&mut self, ctx: &egui::Context, path: &str) {
-        let dir = Path::new(path).parent().map(|p| p.to_string_lossy().into_owned()).unwrap_or_default();
-        if let Some(s) = self.songs.iter().chain(self.queue.iter()).find(|s| s.path == path).cloned() {
-            let base = crate::art::base_key(path, &dir, &s.album, s.piclen);
-            self.art.forget(&base);
-            if s.album.is_empty() {
-                db::art_del(&self.db, &base);
+    fn art_saved_many(&mut self, ctx: &egui::Context, paths: &[String]) {
+        let mut dirs: Vec<String> = Vec::new();
+        for path in paths {
+            let dir = Path::new(path).parent().map(|p| p.to_string_lossy().into_owned()).unwrap_or_default();
+            if let Some(s) = self.songs.iter().chain(self.queue.iter()).find(|s| s.path == *path).cloned() {
+                let base = crate::art::base_key(path, &dir, &s.album, s.piclen);
+                self.art.forget(&base);
+                if s.album.is_empty() {
+                    db::art_del(&self.db, &base);
+                }
+            }
+            if !dir.is_empty() && !dirs.contains(&dir) {
+                dirs.push(dir);
             }
         }
         if self.scan_rx.is_some() {
             self.say("Album art saved. A scan is running: rescan the folder afterwards to show it everywhere.");
-        } else if dir.is_empty() {
+        } else if dirs.is_empty() {
             self.say("Album art saved");
         } else {
-            self.start_scan_of(ctx, vec![dir], false);
+            self.start_scan_of(ctx, dirs, false);
             self.say("Album art saved");
         }
     }
@@ -302,9 +333,16 @@ impl App {
     fn arted_ui(&mut self, ctx: &egui::Context) {
         let Some(mut e) = self.arted.take() else { return };
         match art_poll(ctx, &mut e) {
-            Some(Ok(_)) => {
-                self.art_saved(ctx, &e.path);
-                return;
+            Some(Ok(d)) => {
+                if !d.ok.is_empty() {
+                    self.art_saved_many(ctx, &d.ok);
+                }
+                if d.errs.is_empty() {
+                    return;
+                }
+                let first = d.errs[0].clone();
+                let total = e.paths.len();
+                e.msg = Some(if total == 1 { first } else { format!("Saved {} of {total} songs. {} failed, first problem: {first}", d.ok.len(), d.errs.len()) });
             }
             Some(Err(m)) => e.msg = Some(m),
             None => {}
@@ -336,7 +374,9 @@ impl App {
             if cresp.clicked() {
                 close = true;
             }
-            let tg = art_line(&b, &format!("Album art for \u{201c}{}\u{201d}", e.title), bold(16.8), egui::Color32::WHITE, bw - 18.0 - 8.0 - 32.0 - 8.0);
+            let many = e.paths.len() > 1;
+            let head = if many { format!("Album art for {}", e.title) } else { format!("Album art for \u{201c}{}\u{201d}", e.title) };
+            let tg = art_line(&b, &head, bold(16.8), egui::Color32::WHITE, bw - 18.0 - 8.0 - 32.0 - 8.0);
             b.painter().galley(egui::pos2(bx.left() + 18.0, bx.top() + 28.0 - tg.size().y / 2.0), tg, egui::Color32::WHITE);
 
             // search row: artist, album, Search
@@ -380,11 +420,11 @@ impl App {
             }
             let tx = cbox.right() + 14.0;
             let tw = bx.right() - 18.0 - tx;
-            let g1 = art_line(&b, "Current cover", semibold(13.6), egui::Color32::WHITE, tw);
+            let g1 = art_line(&b, if many { "Current cover (first song)" } else { "Current cover" }, semibold(13.6), egui::Color32::WHITE, tw);
             b.painter().galley(egui::pos2(tx, cy + 8.0), g1, egui::Color32::WHITE);
             let g2 = art_line(&b, &format!("{} px", e.cur_info.replace(" px", "")), egui::FontId::proportional(12.5), MUTED, tw);
             b.painter().galley(egui::pos2(tx, cy + 28.0), g2, egui::Color32::WHITE);
-            let g3 = art_line(&b, "The chosen cover replaces it. Saved into the song's tags, longest side 1200 px.", egui::FontId::proportional(12.5), MUTED, tw);
+            let g3 = art_line(&b, if many { "The chosen cover replaces the cover of every selected song. Saved into the tags, longest side 1200 px." } else { "The chosen cover replaces it. Saved into the song's tags, longest side 1200 px." }, egui::FontId::proportional(12.5), MUTED, tw);
             b.painter().galley(egui::pos2(tx, cy + 44.0), g3, egui::Color32::WHITE);
 
             // status line
@@ -435,7 +475,7 @@ impl App {
             let lw = ch.left() - 12.0 - fl;
             if lw > 80.0 {
                 let (txt, col) = if saving {
-                    ("Saving into the song...".to_string(), egui::Color32::WHITE)
+                    ((if many { "Saving into the songs..." } else { "Saving into the song..." }).to_string(), egui::Color32::WHITE)
                 } else if long_msg.is_some() {
                     ("Problem: full text above the covers.".to_string(), amber)
                 } else if let Some(m) = &e.msg {

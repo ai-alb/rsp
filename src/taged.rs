@@ -1,6 +1,7 @@
 // Tag editor, slice 2: the dialog (tagedit.rs does the reading and the safe writing). Included in app.rs.
 // One song: the basic fields plus a list of all other tag items (change a value, add a value, remove an item, add an item).
-// Many songs (opened with several paths): only the basic fields; a blank field keeps what each song has, "Clear" removes the field.
+// Many songs (opened with several paths): the basic fields plus every other item found in any of the songs (and "Add item..."); a blank
+// field keeps what each song has, "Clear" / x removes the field from every song, text sets that one value on every song.
 // Opened by `taged_open(ctx, paths)`; entry points: Now Playing menu, Song details button, queue select mode. After a save `taged_saved`
 // rescans the folders of the changed songs.
 
@@ -24,6 +25,7 @@ struct TagExtra {
     orig: Vec<String>, // empty for an item added in this dialog
     vals: Vec<String>,
     removed: bool,
+    songs: usize,      // many-songs mode: in how many of the songs the item exists (0 = added in this dialog); 0 for a single song
 }
 
 struct TagDone {
@@ -101,23 +103,38 @@ fn taged_edit(e: &TagEd) -> crate::tagedit::Edit {
                 }
             }
         }
+    } else {
+        for x in &e.extras {
+            if x.removed {
+                if x.songs > 0 {
+                    set.push((x.key, vec![]));
+                }
+            } else if let Some(v) = tag_clean(&x.vals).into_iter().next() {
+                set.push((x.key, vec![v]));
+            }
+        }
     }
     crate::tagedit::Edit { set }
 }
 
 /// Fills the dialog from what was read (single song).
 fn taged_fill(e: &mut TagEd, info: crate::tagedit::Info, addable: Vec<(ItemKey, String)>) {
+    let multi = e.paths.len() > 1;
     e.tag_type = info.tag_type.clone();
-    for f in e.basic.iter_mut() {
-        if let Some(it) = info.items.iter().find(|i| i.key == f.key) {
-            f.orig = it.values.join("; ");
-            f.text = f.orig.clone();
-            f.n_orig = it.values.len();
+    if !multi {
+        for f in e.basic.iter_mut() {
+            if let Some(it) = info.items.iter().find(|i| i.key == f.key) {
+                f.orig = it.values.join("; ");
+                f.text = f.orig.clone();
+                f.n_orig = it.values.len();
+            }
         }
     }
     for it in info.items {
         if !crate::tagedit::BASIC.contains(&it.key) {
-            e.extras.push(TagExtra { key: it.key, label: tag_nice(&it.label), orig: it.values.clone(), vals: it.values, removed: false });
+            let vals = if multi { vec![String::new()] } else { it.values.clone() };
+            let songs = if multi { it.songs } else { 0 };
+            e.extras.push(TagExtra { key: it.key, label: tag_nice(&it.label), orig: it.values, vals, removed: false, songs });
         }
     }
     e.binary = info.binary;
@@ -230,6 +247,19 @@ impl App {
                 c2.request_repaint();
             });
             e.loading = Some(rx);
+        } else {
+            // many songs: the items present in any of them (no pictures read), and the keys the first song's tag type can hold
+            let (tx, rx) = channel();
+            let c2 = ctx.clone();
+            let list: Vec<std::path::PathBuf> = e.paths.iter().map(std::path::PathBuf::from).collect();
+            std::thread::spawn(move || {
+                let items = crate::tagedit::read_union(&list);
+                let addable = list.first().and_then(|p| crate::tagedit::addable(p).ok()).unwrap_or_default();
+                let info = crate::tagedit::Info { tag_type: String::new(), items, binary: Vec::new() };
+                let _ = tx.send(Ok((info, addable)));
+                c2.request_repaint();
+            });
+            e.loading = Some(rx);
         }
         self.taged = Some(e);
     }
@@ -271,6 +301,7 @@ impl App {
             });
         }
         let single = e.paths.len() == 1;
+        let n_songs = e.paths.len();
         let screen = ctx.content_rect();
         let bw = (screen.width() - 32.0).min(660.0).max(100.0);
         let bh = (screen.height() - 32.0).min(720.0).max(100.0);
@@ -336,7 +367,7 @@ impl App {
                 } else if single {
                     (format!("Tag type: {}. Only changed fields are written.", e.tag_type), MUTED)
                 } else {
-                    ("Blank = keep each song's value. Clear removes the field from every song.".to_string(), MUTED)
+                    ("Blank = keep each song's value. Clear / x removes the field from every song.".to_string(), MUTED)
                 };
                 let fg = art_line(&b, &txt, egui::FontId::proportional(12.5), col, lw);
                 b.painter().galley(egui::pos2(fl, by + 17.0 - fg.size().y / 2.0), fg, egui::Color32::WHITE);
@@ -406,15 +437,12 @@ impl App {
                 let row_h = 32.0f32;
                 let step = row_h + 8.0;
                 // total height first, so the content can be placed by hand
-                let mut total = e.basic.len() as f32 * step;
-                if single {
-                    total += 46.0;
-                    for x in &e.extras {
-                        total += if x.removed { step } else { x.vals.len().max(1) as f32 * step };
-                    }
-                    if !e.binary.is_empty() {
-                        total += 40.0;
-                    }
+                let mut total = e.basic.len() as f32 * step + 46.0;
+                for x in &e.extras {
+                    total += if x.removed || !single { step } else { x.vals.len().max(1) as f32 * step };
+                }
+                if single && !e.binary.is_empty() {
+                    total += 40.0;
                 }
                 let (area, _) = ui.allocate_exact_size(egui::vec2(w, total), egui::Sense::hover());
                 let mut y = 0.0f32;
@@ -444,10 +472,10 @@ impl App {
                     }
                     y += step;
                 }
-                if single {
-                    // other items
+                {
+                    // other items (many songs: the ones found in any of the songs)
                     let hy = area.top() + y + 6.0;
-                    let g = ui.painter().layout_no_wrap("Other tag items".to_string(), bold(14.0), egui::Color32::WHITE);
+                    let g = ui.painter().layout_no_wrap((if single { "Other tag items" } else { "Other tag items in these songs" }).to_string(), bold(14.0), egui::Color32::WHITE);
                     ui.painter().galley(egui::pos2(area.left(), hy + 13.0 - g.size().y / 2.0), g, egui::Color32::WHITE);
                     let al = "Add item...";
                     let aw = lyp_tw(ui, al, 12.0) + 26.0;
@@ -470,18 +498,19 @@ impl App {
                         ui.painter().galley(egui::pos2(area.left(), top0 + row_h / 2.0 - g.size().y / 2.0), g, MUTED);
                         let fx = area.left() + lab_w;
                         let fw = (w - lab_w - 72.0 - 8.0).max(60.0);
-                        let lines = if x.removed { 1 } else { x.vals.len().max(1) };
+                        let lines = if x.removed || !single { 1 } else { x.vals.len().max(1) };
                         if x.removed {
                             let fr = egui::Rect::from_min_size(egui::pos2(fx, top0), egui::vec2(fw, row_h));
                             ui.painter().rect_filled(fr, 4.0, LYP_LINE);
-                            ui.painter().text(egui::pos2(fr.left() + 12.0, fr.center().y), egui::Align2::LEFT_CENTER, "will be removed", egui::FontId::proportional(13.0), amber);
+                            ui.painter().text(egui::pos2(fr.left() + 12.0, fr.center().y), egui::Align2::LEFT_CENTER, if single { "will be removed" } else { "will be removed from every song" }, egui::FontId::proportional(13.0), amber);
                         } else {
                             if x.vals.is_empty() {
                                 x.vals.push(String::new());
                             }
-                            for (j, v) in x.vals.iter_mut().enumerate() {
+                            let hint = if single || x.songs == 0 { String::new() } else { format!("keep ({} of {} songs)", x.songs, n_songs) };
+                            for (j, v) in x.vals.iter_mut().enumerate().take(lines) {
                                 let fr = egui::Rect::from_min_size(egui::pos2(fx, top0 + j as f32 * step), egui::vec2(fw, row_h));
-                                art_field(ui, fr, &format!("taged_e{i}_{j}"), v, "");
+                                art_field(ui, fr, &format!("taged_e{i}_{j}"), v, &hint);
                             }
                         }
                         // buttons: x (remove / undo) on the first line, + (one more value) on the last line
@@ -494,7 +523,7 @@ impl App {
                         if xresp.clicked() {
                             toggle_extra = Some(i);
                         }
-                        if !x.removed {
+                        if !x.removed && single {
                             let pr = egui::Rect::from_min_size(egui::pos2(area.right() - 64.0, top0 + (lines - 1) as f32 * step), egui::vec2(32.0, row_h));
                             let presp = ui.interact(pr, ui.id().with(("taged_pl", i)), egui::Sense::click()).on_hover_cursor(egui::CursorIcon::PointingHand);
                             if presp.hovered() {
@@ -516,7 +545,7 @@ impl App {
             });
             if let Some(i) = toggle_extra {
                 if let Some(x) = e.extras.get_mut(i) {
-                    if x.orig.is_empty() && !x.removed {
+                    if x.orig.is_empty() && x.songs == 0 && !x.removed {
                         e.extras.remove(i); // an item added here and not saved yet: x drops it
                     } else {
                         x.removed = !x.removed;
@@ -537,7 +566,7 @@ impl App {
             e.add_open = false;
         }
         if let Some((k, l)) = picked {
-            e.extras.push(TagExtra { key: k, label: l, orig: Vec::new(), vals: vec![String::new()], removed: false });
+            e.extras.push(TagExtra { key: k, label: l, orig: Vec::new(), vals: vec![String::new()], removed: false, songs: 0 });
             e.add_open = false;
         }
         if ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape)) {
