@@ -50,6 +50,7 @@ struct Shared {
     cv: Condvar,
     left: AtomicUsize, // covers still to make in the warm-up
     hold: AtomicBool, // a forced scan is reading the tags: cover workers wait (only the Now Playing cover is made)
+    full_busy: AtomicUsize, // Now Playing covers being made right now: other workers start no new disk read meanwhile
 }
 
 enum Slot {
@@ -268,6 +269,16 @@ fn writer(rx: Receiver<(String, Vec<u8>)>) {
     }
 }
 
+/// Marks a Now Playing cover as being made (`full_busy`, incremented when the request was taken); on drop the mark is removed and waiting workers go on.
+struct Busy(Arc<Shared>);
+
+impl Drop for Busy {
+    fn drop(&mut self) {
+        self.0.full_busy.fetch_sub(1, Ordering::Relaxed);
+        self.0.cv.notify_all();
+    }
+}
+
 fn worker(shared: Arc<Shared>, tx: std::sync::mpsc::Sender<Done>, wtx: Sender<(String, Vec<u8>)>, ctx: egui::Context) {
     crate::prio::set(crate::prio::Prio::Low);
     let conn = db::open().ok();
@@ -282,9 +293,20 @@ fn worker(shared: Arc<Shared>, tx: std::sync::mpsc::Sender<Done>, wtx: Sender<(S
                 if shared.hold.load(Ordering::Relaxed) {
                     // forced scan running: the disk belongs to the scan; only the Now Playing cover is made
                     if let Some(i) = q.stack.iter().rposition(|r| r.full) {
+                        shared.full_busy.fetch_add(1, Ordering::Relaxed);
                         break q.stack.remove(i);
                     }
                     q = shared.cv.wait_timeout(q, std::time::Duration::from_millis(500)).unwrap().0;
+                    continue;
+                }
+                // The Now Playing cover goes before list thumbnails, even newer ones: on a hard disk it must not queue behind them.
+                if let Some(i) = q.stack.iter().rposition(|r| r.full) {
+                    shared.full_busy.fetch_add(1, Ordering::Relaxed);
+                    break q.stack.remove(i);
+                }
+                if shared.full_busy.load(Ordering::Relaxed) > 0 {
+                    // a worker is reading the Now Playing cover: no new thumbnail or warm-up read until it is done
+                    q = shared.cv.wait_timeout(q, std::time::Duration::from_millis(200)).unwrap().0;
                     continue;
                 }
                 if let Some(r) = q.stack.pop() {
@@ -301,6 +323,7 @@ fn worker(shared: Arc<Shared>, tx: std::sync::mpsc::Sender<Done>, wtx: Sender<(S
             shared.left.fetch_sub(1, Ordering::Relaxed);
             continue;
         }
+        let _busy = if req.full { Some(Busy(shared.clone())) } else { None }; // counted at pop time; released when this pass ends, even on a panic
         let img = load(conn.as_ref(), &wtx, &mut covers, &req);
         let _ = tx.send(Done { key: req.key, img });
         ctx.request_repaint();
