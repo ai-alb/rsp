@@ -7,7 +7,7 @@ use lofty::config::{ParseOptions, ParsingMode, WriteOptions};
 use lofty::file::{AudioFile, FileType, TaggedFileExt};
 use lofty::picture::{MimeType, Picture, PictureType};
 use lofty::probe::Probe;
-use lofty::tag::{Tag, TagItem};
+use lofty::tag::{ItemValue, Tag, TagItem};
 use std::path::{Path, PathBuf};
 
 /// Longest side of a saved cover (like the image viewer).
@@ -20,8 +20,6 @@ const JPEG_Q: u8 = 90;
 pub struct Prepared {
     pub bytes: Vec<u8>,
     pub mime: MimeType,
-    pub w: u32,
-    pub h: u32,
 }
 
 /// Decodes `src` (jpeg / png / webp), caps the longest side at `MAX_SIDE` and returns JPEG bytes. A JPEG that is already small enough is
@@ -36,7 +34,7 @@ pub fn prepare(src: &[u8]) -> Result<Prepared, String> {
         return Err("the picture is empty".into());
     }
     if src.starts_with(&[0xFF, 0xD8, 0xFF]) && w.max(h) <= MAX_SIDE {
-        return Ok(Prepared { bytes: src.to_vec(), mime: MimeType::Jpeg, w, h });
+        return Ok(Prepared { bytes: src.to_vec(), mime: MimeType::Jpeg });
     }
     let img = if w.max(h) > MAX_SIDE {
         let s = MAX_SIDE as f32 / w.max(h) as f32;
@@ -58,7 +56,7 @@ pub fn prepare(src: &[u8]) -> Result<Prepared, String> {
     jpeg_encoder::Encoder::new(&mut out, JPEG_Q)
         .encode(&rgb, w as u16, h as u16, jpeg_encoder::ColorType::Rgb)
         .map_err(|e| format!("could not encode the picture ({e})"))?;
-    Ok(Prepared { bytes: out, mime: MimeType::Jpeg, w, h })
+    Ok(Prepared { bytes: out, mime: MimeType::Jpeg })
 }
 
 /// Error text with every nested cause (lofty keeps the real reason in `source()`, its own text only names the format).
@@ -128,16 +126,37 @@ struct Fingerprint {
     rate: Option<u32>,
     ch: Option<u8>,
     items: usize,
+    keys: Vec<String>, // keys of the counted items, sorted: only to name what changed in the error text
+}
+
+/// An item that holds something. Empty text items count for nothing: lofty does not write them, so they would vanish on every save.
+fn has_value(i: &TagItem) -> bool {
+    match i.value() {
+        ItemValue::Text(t) | ItemValue::Locator(t) => !t.trim().is_empty(),
+        ItemValue::Binary(b) => !b.is_empty(),
+    }
+}
+
+/// Items in `before` that are not in `after` (lost or merged) and the other way round, as key names.
+fn key_diff(before: &[String], after: &[String]) -> (Vec<String>, Vec<String>) {
+    let mut rest = after.to_vec();
+    let mut lost = Vec::new();
+    for k in before {
+        match rest.iter().position(|x| x == k) {
+            Some(i) => {
+                rest.remove(i);
+            }
+            None => lost.push(k.clone()),
+        }
+    }
+    (lost, rest)
 }
 
 fn fingerprint(tf: &lofty::file::TaggedFile) -> Fingerprint {
     let p = tf.properties();
-    Fingerprint {
-        ms: p.duration().as_millis(),
-        rate: p.sample_rate(),
-        ch: p.channels(),
-        items: tf.primary_tag().map(|t| t.items().count()).unwrap_or(0),
-    }
+    let mut keys: Vec<String> = tf.primary_tag().map(|t| t.items().filter(|i| has_value(i)).map(|i| format!("{:?}", i.key())).collect()).unwrap_or_default();
+    keys.sort();
+    Fingerprint { ms: p.duration().as_millis(), rate: p.sample_rate(), ch: p.channels(), items: keys.len(), keys }
 }
 
 /// The front cover bytes the player would show (front cover first, else the first picture), the same rule as `art::cover_bytes`.
@@ -187,7 +206,11 @@ fn write_and_swap(tf: &lofty::file::TaggedFile, path: &Path, tmp: &Path, before:
     let near = |a: u128, b: u128| a.abs_diff(b) <= 50;
     // the cover is replaced, so the item count (pictures are not items) must be the same
     if !near(before.ms, after.ms) || before.rate != after.rate || before.ch != after.ch || before.items != after.items {
-        return Err(format!("check failed: the written file differs from the original ({before:?} vs {after:?}); the song was not changed"));
+        let (lost, new) = key_diff(&before.keys, &after.keys);
+        return Err(format!(
+            "check failed: the written file differs from the original (ms {} vs {}, rate {:?} vs {:?}, channels {:?} vs {:?}, items {} vs {}; lost: {:?}; new: {:?}); the song was not changed",
+            before.ms, after.ms, before.rate, after.rate, before.ch, after.ch, before.items, after.items, lost, new
+        ));
     }
     // swap in (rename replaces the original; the file may be open in the player, std opens files with full sharing)
     std::fs::rename(tmp, path).map_err(|e| format!("cannot replace the song ({e}); is the file read-only?"))?;
