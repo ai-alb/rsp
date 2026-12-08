@@ -159,10 +159,10 @@ fn pictures_of(tf: &TaggedFile) -> Vec<(usize, u64)> {
     }
 }
 
-/// Number of items whose key is not in `set` (these must not change).
+/// Number of items with a value whose key is not in `set` (these must not change). Empty items are not counted: lofty does not write them.
 fn others(tf: &TaggedFile, set: &[(ItemKey, Vec<String>)]) -> usize {
     match tf.primary_tag().or_else(|| tf.first_tag()) {
-        Some(t) => t.items().filter(|i| !set.iter().any(|(k, _)| *k == i.key())).count(),
+        Some(t) => t.items().filter(|i| crate::artedit::has_value(i) && !set.iter().any(|(k, _)| *k == i.key())).count(),
         None => 0,
     }
 }

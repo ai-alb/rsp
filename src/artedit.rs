@@ -150,7 +150,7 @@ struct Fingerprint {
 }
 
 /// An item that holds something. Empty text items count for nothing: lofty does not write them, so they would vanish on every save.
-fn has_value(i: &TagItem) -> bool {
+pub(crate) fn has_value(i: &TagItem) -> bool {
     match i.value() {
         ItemValue::Text(t) | ItemValue::Locator(t) => !t.trim().is_empty(),
         ItemValue::Binary(b) => !b.is_empty(),
