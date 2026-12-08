@@ -61,7 +61,8 @@ pub fn open() -> rusqlite::Result<Connection> {
          CREATE TABLE IF NOT EXISTS playlists(id INTEGER PRIMARY KEY, name TEXT NOT NULL);
          CREATE TABLE IF NOT EXISTS pl_items(pl INTEGER NOT NULL, pos INTEGER NOT NULL, path TEXT NOT NULL, PRIMARY KEY(pl, pos));
          CREATE TABLE IF NOT EXISTS quality(path TEXT PRIMARY KEY, size INTEGER, mtime INTEGER, headline TEXT, detail TEXT, flag INTEGER);
-         CREATE TABLE IF NOT EXISTS roman(src TEXT PRIMARY KEY, out TEXT NOT NULL);",
+         CREATE TABLE IF NOT EXISTS roman(src TEXT PRIMARY KEY, out TEXT NOT NULL);
+         CREATE TABLE IF NOT EXISTS names_miss(src TEXT PRIMARY KEY);",
     )?;
     // older databases have no year column: add it and mark every song as changed so the next scan reads the year tags
     if c.execute("ALTER TABLE songs ADD COLUMN year TEXT NOT NULL DEFAULT ''", []).is_ok() {
@@ -222,6 +223,21 @@ pub fn roman_del_many(c: &Connection, keys: &[String]) {
 
 pub fn roman_clear(c: &Connection) {
     let _ = c.execute("DELETE FROM roman", []);
+    let _ = c.execute("DELETE FROM names_miss", []);
+}
+
+/// Artist names that MusicBrainz and NetEase both answered for without a match.
+pub fn miss_load(c: &Connection) -> std::collections::HashSet<String> {
+    let Ok(mut st) = c.prepare("SELECT src FROM names_miss") else { return Default::default() };
+    st.query_map([], |r| r.get::<_, String>(0)).map(|it| it.flatten().collect()).unwrap_or_default()
+}
+
+pub fn miss_put_many(c: &Connection, items: &[String]) {
+    let Ok(tx) = c.unchecked_transaction() else { return };
+    for k in items {
+        let _ = tx.execute("INSERT OR REPLACE INTO names_miss(src) VALUES(?1)", params![k]);
+    }
+    let _ = tx.commit();
 }
 
 /// Pins ("t:<song path>", "d:<folder path>") and favourites (song paths).

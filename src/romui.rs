@@ -8,10 +8,6 @@ struct RomDlg {
 impl App {
     fn rom_toggle(&mut self, ctx: &egui::Context) {
         let on = !crate::roman::is_on();
-        if on && crate::roman::is_empty() && db::get_setting(&self.db, "rom_key").unwrap_or_default().is_empty() {
-            self.rom_dlg_open();
-            return;
-        }
         self.rom_set(ctx, on);
         self.say(if on { "Romanized names on" } else { "Romanized names off" });
     }
@@ -20,15 +16,26 @@ impl App {
         crate::roman::set_on(on);
         self.put("rom", if on { "1" } else { "0" });
         self.rom_rx = None;
+        self.nm_rx = None;
         if on {
             self.rom_run(ctx);
         }
         ctx.request_repaint();
     }
 
-    /// Sends the names that are not cached yet, if romanization is on, a key is set and no job is running.
+    /// Artist names first (MusicBrainz, NetEase: no key), then the rest through Azure when a key is set. One job at a time.
     fn rom_run(&mut self, ctx: &egui::Context) {
-        if !crate::roman::is_on() || self.rom_rx.is_some() {
+        if !crate::roman::is_on() || self.rom_rx.is_some() || self.nm_rx.is_some() {
+            return;
+        }
+        let mut skip = db::miss_load(&self.db);
+        skip.extend(self.nm_tried.iter().cloned());
+        let names = crate::roman::artist_names(&self.songs, &skip);
+        if !names.is_empty() {
+            self.rom_left = names.len();
+            self.nm_tried.extend(names.iter().cloned());
+            let ctx = ctx.clone();
+            self.nm_rx = Some(crate::names::start(names, move || ctx.request_repaint()));
             return;
         }
         let key = db::get_setting(&self.db, "rom_key").unwrap_or_default();
@@ -45,9 +52,30 @@ impl App {
         self.rom_rx = Some(crate::roman::start(items, key, region, move || ctx.request_repaint()));
     }
 
-    fn rom_poll(&mut self) {
+    fn rom_poll(&mut self, ctx: &egui::Context) {
         let mut got: Vec<(String, String)> = vec![];
         let mut end: Option<Result<(), String>> = None;
+        let mut miss: Vec<String> = vec![];
+        let mut nm_end = false;
+        if let Some(rx) = &self.nm_rx {
+            loop {
+                match rx.try_recv() {
+                    Ok(crate::names::Msg::Done(v)) => got.extend(v),
+                    Ok(crate::names::Msg::Miss(v)) => miss.extend(v),
+                    Ok(crate::names::Msg::Finished) => nm_end = true,
+                    Err(std::sync::mpsc::TryRecvError::Empty) => break,
+                    Err(std::sync::mpsc::TryRecvError::Disconnected) => {
+                        nm_end = true;
+                        break;
+                    }
+                }
+            }
+        }
+        if !miss.is_empty() {
+            db::miss_put_many(&self.db, &miss);
+            self.rom_left = self.rom_left.saturating_sub(miss.len());
+            self.status = format!("Looking up names: {} left", self.rom_left);
+        }
         if let Some(rx) = &self.rom_rx {
             loop {
                 match rx.try_recv() {
@@ -66,8 +94,14 @@ impl App {
         if !got.is_empty() {
             db::roman_put_many(&self.db, &got);
             self.rom_left = self.rom_left.saturating_sub(got.len());
-            self.status = format!("Romanizing: {} left", self.rom_left);
+            self.status = if self.nm_rx.is_some() { format!("Looking up names: {} left", self.rom_left) } else { format!("Romanizing: {} left", self.rom_left) };
             crate::roman::insert(got);
+        }
+        if nm_end {
+            // the name lookup is over: the Azure job (when a key is set) goes on with what is left
+            self.nm_rx = None;
+            self.status = "Name lookup finished, see names.log".to_string();
+            self.rom_run(ctx);
         }
         if let Some(r) = end {
             self.rom_rx = None;

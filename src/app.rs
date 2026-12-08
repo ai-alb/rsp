@@ -280,6 +280,8 @@ pub struct App {
     rom_rx: Option<Receiver<crate::roman::Msg>>, // romanization job
     rom_left: usize,                 // names the job still has to do
     rom_dlg: Option<RomDlg>,         // Azure key dialog
+    nm_rx: Option<Receiver<crate::names::Msg>>, // artist name lookup (MusicBrainz, NetEase)
+    nm_tried: std::collections::HashSet<String>, // names asked in this run of the app
     ly_ask: Option<LyAsk>,           // its consent / confirm box
     ly_sc: crate::scroll::Scroller,
     ed_sc: crate::scroll::Scroller, // wheel engine of the lyrics editor box (HTML wheelHandler(edt))
@@ -1695,6 +1697,8 @@ impl App {
             rom_rx: None,
             rom_left: 0,
             rom_dlg: None,
+            nm_rx: None,
+            nm_tried: Default::default(),
             ly_ask: None,
             ly_sc: crate::scroll::Scroller::new(),
             ed_sc: crate::scroll::Scroller::new(),
@@ -3607,7 +3611,7 @@ impl eframe::App for App {
             self.rom_prune();
             self.rom_run(ctx);
         }
-        self.rom_poll();
+        self.rom_poll(ctx);
         // playback events
         if let Some(e) = &self.engine {
             if let Some(err) = e.take_error() {

@@ -35,10 +35,6 @@ pub fn clear() {
     }
 }
 
-pub fn is_empty() -> bool {
-    map().read().map_or(true, |m| m.is_empty())
-}
-
 fn get(s: &str) -> Option<String> {
     map().read().ok().and_then(|m| m.get(s).cloned())
 }
@@ -118,6 +114,24 @@ pub fn used(songs: &[Arc<Song>]) -> HashSet<&str> {
     for s in songs {
         out.insert(s.title.as_str());
         out.extend(parts(&s.artist));
+    }
+    out
+}
+
+/// Artist names of the library that need Latin letters and are not in the table, not in `skip`.
+pub fn artist_names(songs: &[Arc<Song>], skip: &HashSet<String>) -> Vec<String> {
+    let mut seen: HashSet<&str> = HashSet::new();
+    let mut out = Vec::new();
+    let Ok(m) = map().read() else { return out };
+    for s in songs {
+        for p in parts(&s.artist) {
+            if m.contains_key(p) || skip.contains(p) || p.chars().count() > 200 || !seen.insert(p) {
+                continue;
+            }
+            if lang_of(p, true).is_some() {
+                out.push(p.to_string());
+            }
+        }
     }
     out
 }
