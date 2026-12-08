@@ -3954,7 +3954,7 @@ impl eframe::App for App {
                         self.toggle_name_mode();
                     }
                     let on = crate::roman::is_on();
-                    let tip = if on { "Romanized names are on \u{2013} click to show the original text (O)" } else { "Original text \u{2013} click to show Korean titles and artists romanized (O)" };
+                    let tip = if on { "Romanized names are on \u{2013} click to show the original text (O)" } else { "Original text \u{2013} click to show Korean and Chinese titles and artists romanized (O)" };
                     if circ_toggle(ui, "svg:roman", on, ac, tip) {
                         self.rom_toggle(&ctx);
                     }

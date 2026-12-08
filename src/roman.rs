@@ -1,5 +1,6 @@
 //! Romanized names of titles, artists and albums (no UI): the in-memory table the drawing code reads. Offline only:
-//! Korean (Hangul) is romanized by `hangul.rs` the first time a text is drawn, then kept in the table.
+//! Korean (Hangul, `hangul.rs`) and Chinese (Han characters, `chinese.rs`) are romanized the first time a text is drawn,
+//! then kept in the table.
 use crate::db::Song;
 use std::borrow::Cow;
 use std::collections::{HashMap, HashSet};
@@ -31,10 +32,10 @@ fn get(s: &str) -> Option<String> {
     if let Some(r) = map().read().ok().and_then(|m| m.get(s).cloned()) {
         return Some(r);
     }
-    if !crate::hangul::has(s) {
+    if !crate::hangul::has(s) && !crate::chinese::has(s) {
         return None;
     }
-    let r = crate::hangul::romanize(s);
+    let r = crate::chinese::romanize(&crate::hangul::romanize(s));
     if let Ok(mut m) = map().write() {
         m.insert(s.to_string(), r.clone());
     }
