@@ -422,6 +422,23 @@ impl App {
             let chl = "Choose image file...";
             let chw = lyp_tw(&b, chl, 13.6) + 42.0;
             let ch = egui::Rect::from_min_size(egui::pos2(sv.left() - 8.0 - chw, by), egui::vec2(chw, 34.0));
+            // TEMPORARY (user): copy the problem text and the failed sources, to paste into the chat. Remove when the save problem is solved.
+            let log = {
+                let mut t = e.msg.clone().unwrap_or_default();
+                if !e.fails.is_empty() {
+                    if !t.is_empty() {
+                        t.push('\n');
+                    }
+                    t.push_str(&format!("Not available: {}", e.fails.join(", ")));
+                }
+                t
+            };
+            let cpl = "Copy log";
+            let cpw = lyp_tw(&b, cpl, 13.6) + 42.0;
+            let cp = egui::Rect::from_min_size(egui::pos2(ch.left() - 8.0 - cpw, by), egui::vec2(cpw, 34.0));
+            if !log.is_empty() && lyp_pill(&mut b, "arted_copylog", cp, cpl, false, 13.6, !saving).clicked() {
+                ctx.copy_text(log.clone());
+            }
             if lyp_pill(&mut b, "arted_close", cl, "Close", false, 13.6, !saving).clicked() {
                 close = true;
             }
@@ -432,7 +449,7 @@ impl App {
                 do_file = true;
             }
             // footer text: problem, saving, or what is selected
-            let lw = ch.left() - 12.0 - fl;
+            let lw = if log.is_empty() { ch.left() } else { cp.left() } - 12.0 - fl;
             if lw > 80.0 {
                 let (txt, col) = if saving {
                     ("Saving into the song...".to_string(), egui::Color32::WHITE)
