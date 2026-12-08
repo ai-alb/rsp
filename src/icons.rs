@@ -57,6 +57,7 @@ pub mod ph {
 
 fn svg(name: &str) -> Option<&'static str> {
     Some(match name {
+        "roman" => r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="#fff"><path fill="none" stroke="#fff" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" d="M2 20L7 7l5 13M4 15.5h6M13 6h9M17.5 3.5V6M20 6c-1 4-3.5 6.5-6.5 8M15.5 9c1.5 2.5 3.5 4 6.5 5"/></svg>"##,
         "lrcdl" => r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="#fff"><path d="M19.35 10.04A7.49 7.49 0 0 0 12 4C9.11 4 6.6 5.64 5.35 8.04A5.994 5.994 0 0 0 0 14c0 3.31 2.69 6 6 6h13c2.76 0 5-2.24 5-5 0-2.64-2.05-4.78-4.65-4.96zM17 13l-5 5-5-5h3V9h4v4h3z"/></svg>"##,
         "cal" => r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="#fff"><path fill="none" stroke="#fff" stroke-width="2" d="M4 6h16v14H4zM4 10h16M8 3v4M16 3v4"/></svg>"##,
         "play" => r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="#fff"><path d="M8 5v14l11-7z"/></svg>"##,

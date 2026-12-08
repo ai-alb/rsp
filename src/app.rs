@@ -277,6 +277,9 @@ pub struct App {
     details: Option<Details>,        // Song details dialog (Now Playing menu)
     arted: Option<ArtEd>,            // album art editor dialog
     taged: Option<TagEd>,            // tag editor dialog
+    rom_rx: Option<Receiver<crate::roman::Msg>>, // romanization job
+    rom_left: usize,                 // names the job still has to do
+    rom_dlg: Option<RomDlg>,         // Azure key dialog
     ly_ask: Option<LyAsk>,           // its consent / confirm box
     ly_sc: crate::scroll::Scroller,
     ed_sc: crate::scroll::Scroller, // wheel engine of the lyrics editor box (HTML wheelHandler(edt))
@@ -725,7 +728,7 @@ fn shown_title(s: &Song, file: bool) -> String {
     if file {
         file_stem(&s.path)
     } else {
-        s.title.to_string()
+        crate::roman::show(&s.title).into_owned()
     }
 }
 
@@ -976,7 +979,7 @@ fn hl_text(p: &egui::Painter, pos: egui::Pos2, text: &str, hl_from: usize, hl_le
 /// HTML subHTML(): second line of a library song row = artist, then (while searching) the field that matched when it is not
 /// shown (album, genre, file name, folder), then " · lyrics". Returns the text and how many bytes are highlightable.
 fn song_sub(s: &Song, terms: &[String]) -> (String, usize) {
-    let mut out = artist_of(s).to_string();
+    let mut out = artist_of(s);
     if !terms.is_empty() {
         let has = |f: &str, w: &str| !f.is_empty() && f.to_lowercase().contains(w);
         let name = std::path::Path::new(&s.path).file_stem().map(|x| x.to_string_lossy().into_owned()).unwrap_or_default();
@@ -1052,7 +1055,7 @@ fn tag_line(ui: &egui::Ui, id: &str, song: &Song, pos: egui::Pos2, font: egui::F
         if i > 0 {
             segs.push((", ".to_string(), None));
         }
-        segs.push((n.to_string(), Some((Tab::Artists, n.to_string()))));
+        segs.push((crate::roman::show(n).into_owned(), Some((Tab::Artists, n.to_string()))));
     }
     if !song.album.is_empty() {
         segs.push((" \u{b7} ".to_string(), None));
@@ -1126,7 +1129,7 @@ fn tag_flow(p: &egui::Painter, song: &Song, font: &egui::FontId, w: f32) -> (Vec
         if i > 0 {
             segs.push((", ".to_string(), None));
         }
-        segs.push((n.to_string(), Some((Tab::Artists, n.to_string()))));
+        segs.push((crate::roman::show(n).into_owned(), Some((Tab::Artists, n.to_string()))));
     }
     if !song.album.is_empty() {
         segs.push((" \u{b7} ".to_string(), None));
@@ -1222,11 +1225,11 @@ fn tag_flow_draw(ui: &egui::Ui, id: &str, pieces: &[TagPiece], pitch: f32, origi
     out
 }
 
-fn artist_of(s: &Song) -> &str {
+fn artist_of(s: &Song) -> String {
     if s.artist.is_empty() {
-        "Unknown artist"
+        "Unknown artist".to_string()
     } else {
-        &s.artist
+        crate::roman::artist(&s.artist).into_owned()
     }
 }
 
@@ -1689,6 +1692,9 @@ impl App {
             details: None,
             arted: None,
             taged: None,
+            rom_rx: None,
+            rom_left: 0,
+            rom_dlg: None,
             ly_ask: None,
             ly_sc: crate::scroll::Scroller::new(),
             ed_sc: crate::scroll::Scroller::new(),
@@ -1752,10 +1758,14 @@ impl App {
         app.name_file = db::get_setting(&app.db, "nm").map(|v| v == "file");
         let style = db::get_setting(&app.db, "lyset").map(|v| crate::lyrics::Style::parse(&v)).unwrap_or_default();
         app.ly = crate::lyrics::State::new(db::get_setting(&app.db, "pane").as_deref() == Some("lyrics"), style);
+        crate::roman::insert(db::roman_load(&app.db));
+        crate::roman::set_on(db::get_setting(&app.db, "rom").as_deref() == Some("1"));
         app.reload_songs();
         app.restore_queue();
         if !app.folders.is_empty() {
             app.start_scan(&cc.egui_ctx, false);
+        } else {
+            app.rom_run(&cc.egui_ctx);
         }
         app
     }
@@ -2773,6 +2783,20 @@ impl App {
         self.save_queue();
     }
 
+    /// `was` = queued songs the library had before a scan. Drops those the scan removed because the file is deleted. The current
+    /// song stays, and so does everything under a music folder that cannot be reached (unplugged drive).
+    fn queue_drop_deleted(&mut self, was: Vec<String>) {
+        let cur = self.cur.and_then(|c| self.queue.get(c)).map(|s| s.path.clone());
+        let gone: std::collections::HashSet<String> = {
+            let now: std::collections::HashSet<&str> = self.songs.iter().map(|s| s.path.as_str()).collect();
+            was.into_iter()
+                .filter(|p| !now.contains(p.as_str()) && cur.as_ref() != Some(p) && !Path::new(p).exists())
+                .filter(|p| self.folders.iter().any(|f| Path::new(p).starts_with(f) && Path::new(f).is_dir()))
+                .collect()
+        };
+        self.queue_remove_set(&gone);
+    }
+
     /// Runs the choice of `cur_menu` for the song at `path`.
     fn cur_menu_act(&mut self, ctx: &egui::Context, act: Option<u8>, path: &str) {
         match act {
@@ -3330,7 +3354,7 @@ impl App {
             let p = ui.painter().with_clip_rect(clip);
             match &cur_song {
                 Some(s) => {
-                    let g = lay_ell(&p, &s.title, &semibold(16.0), egui::Color32::WHITE, clip.width());
+                    let g = lay_ell(&p, &crate::roman::show(&s.title), &semibold(16.0), egui::Color32::WHITE, clip.width());
                     p.galley(egui::pos2(tx, lr.center().y - 7.5 - g.size().y / 2.0), g, egui::Color32::WHITE);
                 }
                 None => {
@@ -3503,6 +3527,7 @@ include!("zoom.rs");
 include!("details.rs");
 include!("arted.rs");
 include!("taged.rs");
+include!("romui.rs");
 include!("winmove.rs");
 include!("full.rs");
 include!("thpanel.rs");
@@ -3525,7 +3550,7 @@ impl eframe::App for App {
             egui::Event::MouseWheel { unit, delta, modifiers, .. } if !modifiers.ctrl => {
                 let Some(p) = pos else { return true };
                 let top = ctx.layer_id_at(p);
-                if self.lyp.is_some() || self.ly_ask.is_some() || self.details.is_some() || self.arted.is_some() || self.taged.is_some() {
+                if self.lyp.is_some() || self.ly_ask.is_some() || self.details.is_some() || self.arted.is_some() || self.taged.is_some() || self.rom_dlg.is_some() {
                     return true;
                 }
                 if self.ed_sc.wheel(p, top, *unit, delta.y) {
@@ -3567,9 +3592,18 @@ impl eframe::App for App {
         if done {
             self.scan_rx = None;
             self.art.hold(false);
+            // queue songs that were in the library before this scan: the ones whose file is gone leave the queue too
+            let was: Vec<String> = {
+                let queued: std::collections::HashSet<&str> = self.queue.iter().map(|q| q.path.as_str()).collect();
+                self.songs.iter().filter(|s| queued.contains(s.path.as_str())).map(|s| s.path.clone()).collect()
+            };
             self.reload_songs();
+            self.queue_drop_deleted(was);
             self.ly_reload(); // a .lrc file may have appeared or changed
+            self.rom_prune();
+            self.rom_run(ctx);
         }
+        self.rom_poll();
         // playback events
         if let Some(e) = &self.engine {
             if let Some(err) = e.take_error() {
@@ -3614,7 +3648,7 @@ impl eframe::App for App {
         }
         self.kb_keys(ctx);
         // keys (not while typing in a box)
-        if !ctx.egui_wants_keyboard_input() && !self.help_open && self.lyp.is_none() && self.ly_ask.is_none() && self.details.is_none() && self.arted.is_none() && self.taged.is_none() {
+        if !ctx.egui_wants_keyboard_input() && !self.help_open && self.lyp.is_none() && self.ly_ask.is_none() && self.details.is_none() && self.arted.is_none() && self.taged.is_none() && self.rom_dlg.is_none() {
             let pk = self.keymap.pressed(ctx);
             if Keymap::is(pk, Act::Play) {
                 self.toggle_play();
@@ -3630,6 +3664,9 @@ impl eframe::App for App {
             }
             if Keymap::is(pk, Act::Names) {
                 self.toggle_name_mode();
+            }
+            if Keymap::is(pk, Act::Roman) {
+                self.rom_toggle(ctx);
             }
         }
     }
@@ -3787,6 +3824,7 @@ impl eframe::App for App {
         self.details_ui(&ctx);
         self.arted_ui(&ctx);
         self.taged_ui(&ctx);
+        self.rom_dlg_ui(&ctx);
         window_buttons(&ctx);
         self.help_panel(&ctx);
         window_resize(&ctx);
@@ -3860,6 +3898,14 @@ impl eframe::App for App {
                             self.help_open = true;
                             ui.close();
                         }
+                        if mitem(ui, Some("svg:roman"), "Romanization key...", false).tip("Azure Translator key and region for romanized titles and artist names").clicked() {
+                            self.rom_dlg_open();
+                            ui.close();
+                        }
+                        if mitem(ui, Some(ph::TRASH), "Clear translation cache", false).tip("Forget all romanized names and turn them off").clicked() {
+                            self.rom_clear_cache(&ctx);
+                            ui.close();
+                        }
                         if mitem(ui, Some(ph::TRASH), "Rebuild database", false).tip("Forget all stored tags and covers and read every file again").clicked() && idle {
                             self.start_scan(&ctx, true);
                         }
@@ -3883,6 +3929,11 @@ impl eframe::App for App {
                     let tip = if f { "Showing file names \u{2013} click to show tag titles (A)" } else { "Showing tag titles \u{2013} click to show file names (A)" };
                     if circ_toggle(ui, if f { "svg:file" } else { "svg:tag" }, f, ac, tip) {
                         self.toggle_name_mode();
+                    }
+                    let on = crate::roman::is_on();
+                    let tip = if on { "Romanized names are on \u{2013} click to show the original text (O)" } else { "Original text \u{2013} click to show romanized titles and artists (O)" };
+                    if circ_toggle(ui, "svg:roman", on, ac, tip) {
+                        self.rom_toggle(&ctx);
                     }
                     let tip = if self.compact { "Compact mode is on: click for normal mode (C)" } else { "Normal mode: click for compact mode, symbols only (C)" };
                     if circ_toggle(ui, "svg:grid", self.compact, ac, tip) {
@@ -4377,11 +4428,17 @@ impl eframe::App for App {
                             // HTML rbBtn: every folder row (not album / artist / genre groups) has a rescan button, padding-right 78
                             let has_rb = !grouped_tab;
                             let pad = if has_rb { 78.0 } else { 44.0 };
+                            // romanized names: the artist rows and the artist shown under an album
+                            let name = if grouped_tab && tab_now == Tab::Artists { crate::roman::show(&f.name).into_owned() } else { f.name.clone() };
+                            let sub = match f.sub.split_once(" \u{b7} ") {
+                                Some((a, rest)) if grouped_tab && tab_now == Tab::Albums => format!("{} \u{b7} {rest}", crate::roman::show(a)),
+                                _ => f.sub.clone(),
+                            };
                             // HTML groupRow: the name and the album's artist are highlighted, the song count is not
-                            let sub_hl = if grouped_tab && tab_now == Tab::Albums { f.sub.find(" \u{b7} ").unwrap_or(0) } else { 0 };
+                            let sub_hl = if grouped_tab && tab_now == Tab::Albums { sub.find(" \u{b7} ").unwrap_or(0) } else { 0 };
                             // HTML folder row: "N songs · hl(parent)": the parent folder's name is highlighted too
-                            let (sub_from, sub_hl) = if !grouped_tab { f.sub.find(" - ").map_or((0, 0), |i| (i + 3, f.sub.len())) } else { (0, sub_hl) };
-                            row_draw_p(ui, rect, 8.0, 68.0, &f.name, &f.sub, on, true, art.as_ref(), pad, &hterms, sub_from, sub_hl);
+                            let (sub_from, sub_hl) = if !grouped_tab { sub.find(" - ").map_or((0, 0), |i| (i + 3, sub.len())) } else { (0, sub_hl) };
+                            row_draw_p(ui, rect, 8.0, 68.0, &name, &sub, on, true, art.as_ref(), pad, &hterms, sub_from, sub_hl);
                             if hov {
                                 row_play_overlay(ui, rect, 8.0, on && audio_on);
                             }
@@ -5021,7 +5078,7 @@ impl eframe::App for App {
                             }
                         }
                         let art = art_of(&self.art, &s, false);
-                        row_draw(ui, vrect, tx, txt, &shown_title(&s, q_file), artist_of(&s), playing, false, art.as_ref());
+                        row_draw(ui, vrect, tx, txt, &shown_title(&s, q_file), &artist_of(&s), playing, false, art.as_ref());
                         if sel_mode {
                             q_check(ui, vrect, sel_row);
                         }
@@ -5169,7 +5226,7 @@ impl eframe::App for App {
                         pt.add(egui::Shadow { offset: [0, 8], blur: 24, spread: 0, color: egui::Color32::from_black_alpha(140) }.as_shape(r, 6.0));
                         pt.rect_filled(r, 6.0, egui::Color32::from_rgb(44, 44, 44));
                         let art = art_of(&self.art, &s, false);
-                        row_draw(ui, r, 24.0, 84.0, &shown_title(&s, q_file), artist_of(&s), playing, false, art.as_ref());
+                        row_draw(ui, r, 24.0, 84.0, &shown_title(&s, q_file), &artist_of(&s), playing, false, art.as_ref());
                         if playing {
                             row_eq(ui, r, &self.eq);
                         }
@@ -5358,7 +5415,7 @@ impl eframe::App for App {
             // portrait: full-width cover, but never taller than what leaves room for the (wrapped) title and the whole visualiser above the bar
             let side_for = |extra: f32| if portrait { total_w.min(avail_h - (14.0 + 51.0 + extra + 14.0 + cvh)).max(120.0) } else { aw.min(avail_w).min(avail_h - (14.0 + 51.0 + extra + 14.0 + cvh)).max(120.0) };
             let sub_font = egui::FontId::proportional(16.0);
-            let tl_extra = |w: f32| cur_song.as_ref().map_or(0.0, |s| np_title(ui.painter(), &s.title, w - 38.0).2 + tag_flow(ui.painter(), s, &sub_font, w).2);
+            let tl_extra = |w: f32| cur_song.as_ref().map_or(0.0, |s| np_title(ui.painter(), &crate::roman::show(&s.title), w - 38.0).2 + tag_flow(ui.painter(), s, &sub_font, w).2);
             let side0 = side_for(tl_extra(if portrait { avail_w } else { side_for(0.0) }));
             let mw = if portrait { avail_w } else { side0 }; // title block and visualiser width
             let rest_h = 14.0 + 51.0 + tl_extra(mw) + 14.0 + cvh;
@@ -5443,7 +5500,7 @@ impl eframe::App for App {
                 }
                 ui.add_space(14.0);
                 // title and artist line start at the left edge of the cover
-                let tpack = cur_song.as_ref().map(|s| np_title(ui.painter(), &s.title, mw - 38.0));
+                let tpack = cur_song.as_ref().map(|s| np_title(ui.painter(), &crate::roman::show(&s.title), mw - 38.0));
                 let textra = tpack.as_ref().map_or(0.0, |t| t.2);
                 let sub = cur_song.as_ref().map(|s| tag_flow(ui.painter(), s, &sub_font, mw)); // artist / album line wraps like the title
                 let sextra = sub.as_ref().map_or(0.0, |t| t.2);
@@ -5562,7 +5619,7 @@ impl eframe::App for App {
         // ---- wheel over the player bar (not the seek bar) and the player pane changes the volume (HTML volWheel); pop-up #vhud
         let (events, now_s, hover) = ui.input(|i| (i.events.clone(), i.time, i.pointer.hover_pos()));
         // not while a dialog (shortcuts list, lyrics pick / edit / ask) is open: its wheel belongs to the dialog
-        let modal = self.help_open || self.lyp.is_some() || self.lyed.is_some() || self.ly_ask.is_some() || self.details.is_some() || self.arted.is_some() || self.taged.is_some();
+        let modal = self.help_open || self.lyp.is_some() || self.lyed.is_some() || self.ly_ask.is_some() || self.details.is_some() || self.arted.is_some() || self.taged.is_some() || self.rom_dlg.is_some();
         if let Some(pp) = hover.filter(|_| !modal) {
             if (self.bar_rect.contains(pp) && !self.seek_rect.contains(pp)) || self.np_rect.contains(pp) {
                 for ev in events {

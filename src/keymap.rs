@@ -90,7 +90,7 @@ pub fn reserved(k: Key) -> bool {
     matches!(k, Key::Escape | Key::Enter | Key::Slash | Key::Tab)
 }
 
-pub const N: usize = 23;
+pub const N: usize = 24;
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Act {
@@ -117,6 +117,7 @@ pub enum Act {
     Compact,
     Rescan,
     Close,
+    Roman,
 }
 
 pub const ALL: [Act; N] = [
@@ -143,6 +144,7 @@ pub const ALL: [Act; N] = [
     Act::Compact,
     Act::Rescan,
     Act::Close,
+    Act::Roman,
 ];
 
 impl Act {
@@ -171,6 +173,7 @@ impl Act {
             Act::Compact => "compact",
             Act::Rescan => "rescan",
             Act::Close => "close",
+            Act::Roman => "roman",
         }
     }
 
@@ -199,6 +202,7 @@ impl Act {
             Act::Compact => "Compact mode (symbols)",
             Act::Rescan => "Quick rescan of the library",
             Act::Close => "Close / drop the selection",
+            Act::Roman => "Romanized names on / off",
         }
     }
 
@@ -228,6 +232,7 @@ impl Act {
             Act::Compact => one(Bind::k(Key::C)),
             Act::Rescan => one(Bind::k(Key::F5)),
             Act::Close => one(Bind::k(Key::Q)),
+            Act::Roman => one(Bind::k(Key::O)),
         }
     }
 }

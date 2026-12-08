@@ -198,6 +198,7 @@ impl App {
                     It::A(Act::FocusPane),
                     It::A(Act::Jump),
                     It::A(Act::Names),
+                    It::A(Act::Roman),
                     It::A(Act::Compact),
                     It::A(Act::Rescan),
                 ],
