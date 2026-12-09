@@ -59,8 +59,9 @@ impl App {
             if moving {
                 MV_T.store(clock_ms(), Relaxed);
             }
-            // no position change for 400 ms: the move is over (or the press was a click), frames and raw motion run again
-            if clock_ms().saturating_sub(MV_T.load(Relaxed)) > 400 {
+            // no position change for 1.2 s: the move is over (or the press was a click), frames and raw motion run again
+            // (400 ms was too short: a pause inside one drag ended the muting for the rest of that drag)
+            if clock_ms().saturating_sub(MV_T.load(Relaxed)) > 1200 {
                 egui_winit::SYSTEM_MOVE.store(false, Relaxed);
             } else {
                 ctx.request_repaint_after(Duration::from_millis(150));
@@ -69,7 +70,7 @@ impl App {
         if moving {
             if self.mv_buf.len() < 3000 {
                 let ui_ms = UI_US.load(std::sync::atomic::Ordering::Relaxed) as f64 / 1000.0;
-                self.mv_buf.push(format!("dt {dt:.1} ms, previous ui {ui_ms:.1} ms, playing {}", self.engine.as_ref().is_some_and(|e| e.is_playing())));
+                self.mv_buf.push(format!("dt {dt:.1} ms, previous ui {ui_ms:.1} ms, playing {}, muted {}", self.engine.as_ref().is_some_and(|e| e.is_playing()), egui_winit::SYSTEM_MOVE.load(Relaxed)));
             }
             ctx.request_repaint_after(Duration::from_millis(250)); // a frame after the move ends writes the file
         } else if !self.mv_buf.is_empty() {
