@@ -14,6 +14,7 @@ struct TlRow {
     ft: bool,     // title field is settled (filled, edited, or nothing to translate)
     fa: bool,
     far: bool,
+    st: [u8; 2], // where the English title / album came from: 0 unknown, 1 official (web), 2 machine (ML), 3 typed by hand, 4 LLM
     on: bool,
     llm: bool,        // row made from pasted LLM text: the fields in `lshow` are shown, whatever the translator says
     lshow: [bool; 3], // title, album, artist
@@ -142,7 +143,7 @@ impl App {
             }
             let p = &paths[n - 1];
             let name = Path::new(p).file_name().map(|x| x.to_string_lossy().into_owned()).unwrap_or_default();
-            rows.push((n, TlRow { path: p.clone(), name, t: ct, a: cb, ar: ca, et, ea, ear, ft: true, fa: true, far: true, on: !unsure, llm: true, lshow }));
+            rows.push((n, TlRow { path: p.clone(), name, t: ct, a: cb, ar: ca, et, ea, ear, ft: true, fa: true, far: true, st: [4; 2], on: !unsure, llm: true, lshow }));
         }
         let skipped = if bad > 0 { format!(", {bad} line{} skipped", if bad == 1 { "" } else { "s" }) } else { String::new() };
         if rows.is_empty() {
@@ -168,7 +169,7 @@ impl App {
                 continue;
             }
             let name = Path::new(p).file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
-            rows.push(TlRow { path: p.clone(), name, t: s.title.clone(), a: s.album.clone(), ar: s.artist.clone(), et: String::new(), ea: String::new(), ear: String::new(), ft: !wt, fa: !wa, far: !wr, on: true, llm: false, lshow: [false; 3] });
+            rows.push(TlRow { path: p.clone(), name, t: s.title.clone(), a: s.album.clone(), ar: s.artist.clone(), et: String::new(), ea: String::new(), ear: String::new(), ft: !wt, fa: !wa, far: !wr, st: [0; 2], on: true, llm: false, lshow: [false; 3] });
         }
         if rows.is_empty() {
             self.say("No Korean, Chinese or Japanese titles, albums or artists in these songs");
@@ -209,6 +210,10 @@ impl App {
                     Some(en) => {
                         r.et = en;
                         r.ft = true;
+                        r.st[0] = if crate::trans::is_official(&r.t) { 1 } else { 2 };
+                        if r.st[0] == 2 {
+                            r.on = false; // a machine guess is not written until the user checks the row
+                        }
                     }
                     None => waiting = true,
                 }
@@ -218,6 +223,10 @@ impl App {
                     Some(en) => {
                         r.ea = en;
                         r.fa = true;
+                        r.st[1] = if crate::trans::is_official(&r.a) { 1 } else { 2 };
+                        if r.st[1] == 2 {
+                            r.on = false;
+                        }
                     }
                     None => waiting = true,
                 }
@@ -300,7 +309,7 @@ impl App {
             }
             let lw = tr.left() - 12.0 - fl;
             if lw > 80.0 {
-                let fg = art_line(&b, "Left: tag now. Right: English, you can edit it. Only checked songs are written.", egui::FontId::proportional(12.5), MUTED, lw);
+                let fg = art_line(&b, "Left: tag now. Right: English, you can edit it. ML = machine guess, starts unchecked. Only checked songs are written.", egui::FontId::proportional(12.5), MUTED, lw);
                 b.painter().galley(egui::pos2(fl, by + 17.0 - fg.size().y / 2.0), fg, egui::Color32::WHITE);
             }
 
@@ -340,7 +349,9 @@ impl App {
                         }
                         let ry = top + 4.0 + line * 40.0;
                         let tag = ["Title", "Album", "Artist"][field];
-                        let g = art_line(ui, &format!("{tag}: {orig}"), egui::FontId::proportional(13.0), MUTED, ow);
+                        let lab = if field < 2 { ["", "official", "ML", "edited", "LLM"][r.st[field] as usize] } else { "" };
+                        let head = if lab.is_empty() { tag.to_string() } else { format!("{tag} ({lab})") };
+                        let g = art_line(ui, &format!("{head}: {orig}"), egui::FontId::proportional(13.0), MUTED, ow);
                         ui.painter().galley(egui::pos2(area.left() + 32.0, ry + 16.0 - g.size().y / 2.0), g, egui::Color32::WHITE);
                         let fr = egui::Rect::from_min_size(egui::pos2(area.left() + 32.0 + ow + 8.0, ry), egui::vec2((w - 32.0 - ow - 8.0).max(60.0), 32.0));
                         let (text, settled) = match field {
@@ -350,8 +361,12 @@ impl App {
                         };
                         let before = text.clone();
                         art_field(ui, fr, &id, text, if *settled { "" } else { "waiting for the translator..." });
-                        if *text != before {
+                        let changed = *text != before;
+                        if changed {
                             *settled = true; // typed by hand: the translation must not overwrite it
+                        }
+                        if changed && field < 2 {
+                            r.st[field] = 3;
                         }
                         line += 1.0;
                     }

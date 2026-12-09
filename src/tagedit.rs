@@ -216,6 +216,22 @@ pub fn write(path: &Path, edit: &Edit) -> Result<(), String> {
     result
 }
 
+/// Read-back comparison of one key. Track and disc numbers are compared as numbers (the first part before a `/`): lofty may split
+/// `3/12` into number and total, and drop leading zeros (`03` reads back as `3`). Every other key must match exactly.
+fn same_values(key: ItemKey, got: &[String], want: &[String]) -> bool {
+    if got == want {
+        return true;
+    }
+    if !matches!(key, ItemKey::TrackNumber | ItemKey::TrackTotal | ItemKey::DiscNumber | ItemKey::DiscTotal) {
+        return false;
+    }
+    let norm = |s: &String| -> String {
+        let first = s.split('/').next().unwrap_or("").trim();
+        first.parse::<u32>().map(|n| n.to_string()).unwrap_or_else(|_| s.trim().to_string())
+    };
+    got.len() == want.len() && got.iter().map(norm).eq(want.iter().map(norm))
+}
+
 fn write_and_swap(tf: &TaggedFile, path: &Path, tmp: &Path, before: &Fp, pics: &[(usize, u64)], other: usize, set: &[(ItemKey, Vec<String>)]) -> Result<(), String> {
     std::fs::copy(path, tmp).map_err(|e| format!("cannot make the temporary copy ({e})"))?;
     tf.save_to_path(tmp, WriteOptions::default()).map_err(|e| format!("cannot write the tags ({})", chain(&e)))?;
@@ -227,7 +243,7 @@ fn write_and_swap(tf: &TaggedFile, path: &Path, tmp: &Path, before: &Fp, pics: &
             .filter(|i| i.key() == *key)
             .filter_map(|i| i.value().text().or_else(|| i.value().locator()).map(|s| s.to_string()))
             .collect();
-        if got != *vals {
+        if !same_values(*key, &got, vals) {
             return Err(format!("check failed: {} reads back as {:?}, not {:?}; the song was not changed", label(*key), got, vals));
         }
     }

@@ -187,6 +187,11 @@ pub fn take_fresh_official() -> Vec<String> {
     sh().off_fresh.lock().map(|mut f| std::mem::take(&mut *f)).unwrap_or_default()
 }
 
+/// True when the answer for this text came from the web (official), false for a machine translation.
+pub fn is_official(src: &str) -> bool {
+    sh().off.read().is_ok_and(|o| o.contains(src))
+}
+
 /// A machine answer gets a small raised `ML` behind it, an official one none.
 fn marked(src: &str, en: String) -> String {
     if sh().off.read().is_ok_and(|o| o.contains(src)) {
