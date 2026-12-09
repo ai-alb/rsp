@@ -1771,6 +1771,12 @@ impl App {
             let c = cc.egui_ctx.clone();
             crate::trans::set_repaint(Box::new(move || c.request_repaint())); // a finished translation needs a redraw
         }
+        crate::official::set_on(db::get_setting(&app.db, "official").as_deref() == Some("1"));
+        crate::official::seed(db::official_load(&app.db));
+        {
+            let c = cc.egui_ctx.clone();
+            crate::official::set_repaint(Box::new(move || c.request_repaint())); // a finished lookup needs a redraw
+        }
         crate::jadict::load_bg(&cc.egui_ctx);
         app.reload_songs();
         app.restore_queue();
@@ -3664,6 +3670,13 @@ impl eframe::App for App {
         if let Some(m) = crate::trans::take_msg() {
             self.say(&m);
         }
+        let fresh = crate::official::take_fresh();
+        if !fresh.is_empty() {
+            db::official_put_many(&self.db, &fresh);
+        }
+        if let Some(m) = crate::official::take_msg() {
+            self.say(&m);
+        }
         // playback events
         if let Some(e) = &self.engine {
             if let Some(err) = e.take_error() {
@@ -3960,9 +3973,12 @@ impl eframe::App for App {
                             self.help_open = true;
                             ui.close();
                         }
-                        if mitem(ui, Some(ph::TRASH), "Clear name cache", false).tip("Forget all romanized names and turn them off").clicked() {
+                        if mitem(ui, Some(ph::TRASH), "Clear name cache", false).tip("Forget all romanized names and official artist names, and turn romanized names off").clicked() {
                             self.rom_clear_cache(&ctx);
                             ui.close();
+                        }
+                        if mitem(ui, Some("svg:img"), "Official artist names", crate::official::is_on()).tip("Look up the official English name of Korean, Chinese and Japanese artists on MusicBrainz and show it with romanized names (O). Online: the names are sent to musicbrainz.org, one per second. Results are kept in the database. Names MusicBrainz does not know keep the romanization").clicked() {
+                            self.official_toggle(&ctx);
                         }
                         if mitem(ui, Some("svg:img"), "English titles and albums", crate::trans::is_on()).tip("Show an English translation after Korean, Chinese and Japanese titles and albums (G). Online: the texts are sent to Microsoft Edge translate (or Google). Results are kept in the database").clicked() {
                             self.trans_toggle(&ctx);

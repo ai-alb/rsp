@@ -30,6 +30,10 @@ pub fn clear() {
 }
 
 fn get(s: &str) -> Option<String> {
+    // the official English name (MusicBrainz) comes before the rules; it is never kept in the table below
+    if let Some(o) = crate::official::get(s) {
+        return Some(o);
+    }
     if let Some(r) = map().read().ok().and_then(|m| m.get(s).cloned()) {
         return Some(r);
     }

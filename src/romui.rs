@@ -14,6 +14,20 @@ impl App {
         ctx.request_repaint();
     }
 
+    fn official_toggle(&mut self, ctx: &egui::Context) {
+        let on = !crate::official::is_on();
+        crate::official::set_on(on);
+        self.put("official", if on { "1" } else { "0" });
+        self.say(if on && !crate::roman::is_on() {
+            "Official artist names on \u{b7} online (MusicBrainz) \u{b7} shown with romanized names (O)"
+        } else if on {
+            "Official artist names on \u{b7} online (MusicBrainz)"
+        } else {
+            "Official artist names off"
+        });
+        ctx.request_repaint();
+    }
+
     fn trans_toggle(&mut self, ctx: &egui::Context) {
         let on = !crate::trans::is_on();
         crate::trans::set_on(on);
@@ -47,7 +61,9 @@ impl App {
     fn rom_clear_cache(&mut self, ctx: &egui::Context) {
         self.rom_set(ctx, false);
         db::roman_clear(&self.db);
+        db::official_clear(&self.db);
         crate::roman::clear();
+        crate::official::clear();
         self.say("Name cache cleared, romanized names off");
     }
 }

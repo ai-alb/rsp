@@ -27,6 +27,7 @@ mod chinese;
 mod hangul;
 mod jadict;
 mod japanese;
+mod official;
 mod roman;
 mod trans;
 mod keymap;

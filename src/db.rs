@@ -63,7 +63,8 @@ pub fn open() -> rusqlite::Result<Connection> {
          CREATE TABLE IF NOT EXISTS quality(path TEXT PRIMARY KEY, size INTEGER, mtime INTEGER, headline TEXT, detail TEXT, flag INTEGER);
          CREATE TABLE IF NOT EXISTS roman(src TEXT PRIMARY KEY, out TEXT NOT NULL);
          CREATE TABLE IF NOT EXISTS trans(src TEXT PRIMARY KEY, out TEXT NOT NULL);
-         CREATE TABLE IF NOT EXISTS names_miss(src TEXT PRIMARY KEY);",
+         CREATE TABLE IF NOT EXISTS names_miss(src TEXT PRIMARY KEY);
+         CREATE TABLE IF NOT EXISTS official(src TEXT PRIMARY KEY, out TEXT NOT NULL, mbid TEXT NOT NULL DEFAULT '');",
     )?;
     // older databases have no year column: add it and mark every song as changed so the next scan reads the year tags
     if c.execute("ALTER TABLE songs ADD COLUMN year TEXT NOT NULL DEFAULT ''", []).is_ok() {
@@ -225,6 +226,25 @@ pub fn roman_del_many(c: &Connection, keys: &[String]) {
 pub fn roman_clear(c: &Connection) {
     let _ = c.execute("DELETE FROM roman", []);
     let _ = c.execute("DELETE FROM names_miss", []);
+}
+
+/// Official English artist names from MusicBrainz: artist tag text -> name (empty = MusicBrainz has none).
+pub fn official_load(c: &Connection) -> HashMap<String, String> {
+    let Ok(mut st) = c.prepare("SELECT src,out FROM official") else { return HashMap::new() };
+    st.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?))).map(|it| it.flatten().collect()).unwrap_or_default()
+}
+
+/// Items are (artist tag text, official name or empty, MusicBrainz id).
+pub fn official_put_many(c: &Connection, items: &[(String, String, String)]) {
+    let Ok(tx) = c.unchecked_transaction() else { return };
+    for (src, out, id) in items {
+        let _ = tx.execute("INSERT OR REPLACE INTO official(src,out,mbid) VALUES(?1,?2,?3)", params![src, out, id]);
+    }
+    let _ = tx.commit();
+}
+
+pub fn official_clear(c: &Connection) {
+    let _ = c.execute("DELETE FROM official", []);
 }
 
 /// Cached English translations of titles and album names: original text -> English.
