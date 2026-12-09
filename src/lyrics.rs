@@ -126,9 +126,11 @@ pub fn attach(doc: &mut Doc, tl: &str) {
     let mut out = vec![String::new(); doc.synced.len()];
     let mut any = false;
     for (i, l) in doc.synced.iter().enumerate() {
+        // first translation line inside the window and the one after it: take the nearer one (two close lines must not swap)
         let k = t.synced.partition_point(|x| x.0 < l.0 - 0.6);
-        if let Some(x) = t.synced.get(k) {
-            if (x.0 - l.0).abs() <= 0.6 && !x.1.trim().is_empty() {
+        let best = t.synced.iter().skip(k).take(2).filter(|x| (x.0 - l.0).abs() <= 0.6).min_by(|a, b| (a.0 - l.0).abs().total_cmp(&(b.0 - l.0).abs()));
+        if let Some(x) = best {
+            if !x.1.trim().is_empty() {
                 out[i] = x.1.trim().to_string();
                 any = true;
             }

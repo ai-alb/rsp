@@ -2631,6 +2631,7 @@ impl App {
             }
         }
         self.queue = q;
+        self.q_sel_last = None;
         self.save_queue();
         self.want_np = true;
         self.play_index(start);
@@ -2641,6 +2642,7 @@ impl App {
             return;
         }
         self.queue = list;
+        self.q_sel_last = None;
         self.save_queue();
         self.want_np = true;
         self.play_index(0);
@@ -2672,6 +2674,7 @@ impl App {
             kept.push(s.clone());
         }
         self.queue = kept;
+        self.q_sel_last = None;
         self.cur = new_cur;
         let mut at = self.cur.map_or(0, |c| c + 1).min(self.queue.len());
         let n = list.len();
@@ -2799,6 +2802,7 @@ impl App {
         let order = qsort::order(&self.queue, by, self.q_sort_desc, &self.stats, &self.added);
         self.cur = self.cur.and_then(|c| order.iter().position(|&i| i == c));
         self.queue = order.into_iter().map(|i| self.queue[i].clone()).collect();
+        self.q_sel_last = None;
         self.q_drag = None;
         self.q_prev = None; // centre the playing song again
         self.save_queue();
@@ -2876,6 +2880,7 @@ impl App {
         }
         let item = self.queue.remove(from);
         self.queue.insert(to, item);
+        self.q_sel_last = None;
         if let Some(c) = self.cur {
             self.cur = Some(if c == from {
                 to
@@ -2909,6 +2914,7 @@ impl App {
         let was_cur = self.cur == Some(i);
         let playing = self.engine.as_ref().is_some_and(|e| e.is_playing());
         self.queue.remove(i);
+        self.q_sel_last = None;
         if let Some(c) = self.cur {
             if i < c {
                 self.cur = Some(c - 1);
@@ -3031,6 +3037,7 @@ impl App {
             }
         }
         self.queue.retain(|s| !set.contains(&s.path));
+        self.q_sel_last = None;
         self.hist.retain(|p| !set.contains(p));
         self.q_sel.retain(|p| !set.contains(p));
         let removed = n0 - self.queue.len();
@@ -3055,6 +3062,7 @@ impl App {
     fn queue_clear(&mut self) {
         let keep = self.cur.and_then(|c| self.queue.get(c)).cloned();
         self.queue.clear();
+        self.q_sel_last = None;
         self.cur = None;
         if let Some(k) = keep {
             self.queue.push(k);
@@ -5629,6 +5637,7 @@ impl eframe::App for App {
         // ---- centre: Now Playing (phone: only in the player view)
         if phone && self.pview != 1 {
             self.np_rect = egui::Rect::NOTHING;
+            self.fav_req = None; // no heart burst later, when the player view opens
         }
         let np_gone = !phone && (full_t >= 0.999 || ui.available_width() < 1.0);
         if np_gone {
