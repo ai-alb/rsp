@@ -1772,8 +1772,8 @@ impl App {
         let style = db::get_setting(&app.db, "lyset").map(|v| crate::lyrics::Style::parse(&v)).unwrap_or_default();
         app.ly = crate::lyrics::State::new(db::get_setting(&app.db, "pane").as_deref() == Some("lyrics"), style);
         db::roman_clear(&app.db); // names looked up online by v1.5x builds: no longer used
-        crate::roman::set_on(db::get_setting(&app.db, "rom").as_deref() == Some("1"));
-        crate::trans::set_on(db::get_setting(&app.db, "trans").as_deref() == Some("1"));
+        crate::roman::set_on(db::get_setting(&app.db, "rom").as_deref() != Some("0"));
+        crate::trans::set_on(db::get_setting(&app.db, "trans").as_deref() != Some("0"));
         crate::trans::set_context(db::get_setting(&app.db, "transctx").as_deref() != Some("0"));
         crate::trans::set_netease(db::get_setting(&app.db, "nete").as_deref() != Some("0"));
         crate::trans::seed(db::trans_load(&app.db));
@@ -1782,7 +1782,7 @@ impl App {
             crate::trans::set_repaint(Box::new(move || c.request_repaint())); // a finished translation needs a redraw
         }
         crate::roman::over_load();
-        crate::official::set_on(db::get_setting(&app.db, "official").as_deref() == Some("1"));
+        crate::official::set_on(db::get_setting(&app.db, "official").as_deref() != Some("0"));
         crate::official::seed(db::official_load(&app.db));
         {
             let c = cc.egui_ctx.clone();
