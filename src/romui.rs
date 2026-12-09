@@ -43,6 +43,14 @@ impl App {
         ctx.request_repaint();
     }
 
+    fn trans_netease_toggle(&mut self, ctx: &egui::Context) {
+        let on = !crate::trans::netease_on();
+        crate::trans::set_netease(on);
+        self.put("nete", if on { "1" } else { "0" });
+        self.say(if on { "Lyrics: NetEase translation is used when a song has one" } else { "Lyrics: NetEase translation is not used, the online translator is" });
+        ctx.request_repaint();
+    }
+
     fn trans_clear_cache(&mut self, ctx: &egui::Context) {
         crate::trans::set_on(false);
         self.put("trans", "0");

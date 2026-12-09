@@ -25,6 +25,8 @@ static ON: AtomicBool = AtomicBool::new(false);
 static FORCE: AtomicBool = AtomicBool::new(false);
 /// Lyrics are translated as one text (the translator sees the whole song) instead of line by line. Menu, default on.
 static CONTEXT: AtomicBool = AtomicBool::new(true);
+/// Under the lyric lines the NetEase human translation is used when the song has one (else the online translator). Menu, default on.
+static NETEASE: AtomicBool = AtomicBool::new(true);
 
 struct Shared {
     done: RwLock<HashMap<String, String>>,
@@ -129,6 +131,14 @@ pub fn context_on() -> bool {
 
 pub fn set_context(on: bool) {
     CONTEXT.store(on, Ordering::Relaxed);
+}
+
+pub fn netease_on() -> bool {
+    NETEASE.load(Ordering::Relaxed)
+}
+
+pub fn set_netease(on: bool) {
+    NETEASE.store(on, Ordering::Relaxed);
 }
 
 /// Lyrics with context: all lines of a song go to the translator as ONE text (blank lines left out), the answer is split back

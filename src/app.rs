@@ -1771,6 +1771,7 @@ impl App {
         crate::roman::set_on(db::get_setting(&app.db, "rom").as_deref() == Some("1"));
         crate::trans::set_on(db::get_setting(&app.db, "trans").as_deref() == Some("1"));
         crate::trans::set_context(db::get_setting(&app.db, "transctx").as_deref() != Some("0"));
+        crate::trans::set_netease(db::get_setting(&app.db, "nete").as_deref() != Some("0"));
         crate::trans::seed(db::trans_load(&app.db));
         {
             let c = cc.egui_ctx.clone();
@@ -4003,6 +4004,9 @@ impl eframe::App for App {
                         }
                         if mitem(ui, Some("svg:img"), "Lyrics: translate the whole song (context)", crate::trans::context_on()).tip("On: all lines of a song go to the translator as one text, so it sees the context (better for dropped subjects and repeated phrases). If the line count of the answer does not match, the song is translated line by line. Off: line by line, only the lines with Korean, Chinese or Japanese text. Needs O on").clicked() {
                             self.trans_ctx_toggle(&ctx);
+                        }
+                        if mitem(ui, Some("svg:img"), "Lyrics: use NetEase translation", crate::trans::netease_on()).tip("On: when a song has a NetEase human translation (found with the lyrics, shown with a Translation mark in the lyrics picker), it is shown under the lines, in English. Off: every line is translated by the online translator instead. Needs O on").clicked() {
+                            self.trans_netease_toggle(&ctx);
                         }
                         if mitem(ui, Some(ph::TRASH), "Clear translation cache", false).tip("Forget all translated titles and albums and turn them off").clicked() {
                             self.trans_clear_cache(&ctx);
