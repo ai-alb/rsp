@@ -51,6 +51,7 @@ struct TagEd {
     save: Option<Receiver<TagDone>>,
     msg: Option<String>,
     en_wait: Vec<(usize, Instant)>, // basic fields (index) waiting for their English text (single song, English button)
+    paste_wait: Option<Instant>,    // many songs: "Paste from LLM" asked the clipboard, the text arrives as a paste event
 }
 
 /// "TrackTitle" -> "Track title".
@@ -238,6 +239,7 @@ impl App {
             save: None,
             msg: None,
             en_wait: Vec::new(),
+            paste_wait: None,
         };
         if single {
             let (tx, rx) = channel();
@@ -340,6 +342,25 @@ impl App {
         if !e.en_wait.is_empty() {
             ctx.request_repaint_after(Duration::from_millis(250));
         }
+        // "Paste from LLM": the clipboard text arrives as a paste event, then the review list opens
+        if let Some(t0) = e.paste_wait {
+            let got = ctx.input(|i| i.events.iter().find_map(|ev| if let egui::Event::Paste(t) = ev { Some(t.clone()) } else { None }));
+            if let Some(text) = got {
+                let paths = e.paths.clone();
+                match self.tlp_open_llm(ctx, &paths, &text) {
+                    Ok(()) => return, // the tag editor closes, the list opens
+                    Err(m) => {
+                        e.paste_wait = None;
+                        e.msg = Some(m);
+                    }
+                }
+            } else if t0.elapsed() > Duration::from_secs(2) {
+                e.paste_wait = None;
+                e.msg = Some("Nothing to paste. Copy the answer of the LLM first.".into());
+            } else {
+                ctx.request_repaint_after(Duration::from_millis(100));
+            }
+        }
         let single = e.paths.len() == 1;
         let n_songs = e.paths.len();
         let screen = ctx.content_rect();
@@ -349,6 +370,8 @@ impl App {
         let (mut close, mut do_save, mut back_picker) = (false, false, false);
         let mut open_picker = false;
         let mut open_tlp = false;
+        let mut copy_llm = false;
+        let mut want_paste = false;
         let mut picked: Option<(ItemKey, String)> = None;
         let saving = e.save.is_some();
         let busy = saving || e.loading.is_some();
@@ -375,13 +398,23 @@ impl App {
                 close = true;
             }
             let head = if single { format!("Tags of \u{201c}{}\u{201d}", e.title) } else { format!("Tags of {}", e.title) };
-            let enl = "English tags...";
-            let enw = if single { 0.0 } else { lyp_tw(&b, enl, 12.0) + 26.0 + 8.0 };
+            // many songs: pills left of the close button, right to left
+            let mut enw = 0.0;
             if !single {
-                let er = egui::Rect::from_min_size(egui::pos2(cr.left() - enw, bx.top() + 15.0), egui::vec2(enw - 8.0, 26.0));
-                if lyp_pill(&mut b, "taged_en_all", er, enl, false, 12.0, !busy).clicked() {
-                    open_tlp = true;
+                let mut x_right = cr.left() - 8.0;
+                for (k, lab) in ["English tags...", "Paste from LLM", "Copy for LLM"].iter().enumerate() {
+                    let w = lyp_tw(&b, lab, 12.0) + 26.0;
+                    let er = egui::Rect::from_min_size(egui::pos2(x_right - w, bx.top() + 15.0), egui::vec2(w, 26.0));
+                    if lyp_pill(&mut b, &format!("taged_hdr{k}"), er, lab, false, 12.0, !busy).clicked() {
+                        match k {
+                            0 => open_tlp = true,
+                            1 => want_paste = true,
+                            _ => copy_llm = true,
+                        }
+                    }
+                    x_right = er.left() - 8.0;
                 }
+                enw = cr.left() - (x_right + 8.0) + 8.0;
             }
             let tg = art_line(&b, &head, bold(16.8), egui::Color32::WHITE, bw - 18.0 - 8.0 - 32.0 - 8.0 - enw);
             b.painter().galley(egui::pos2(fl, bx.top() + 28.0 - tg.size().y / 2.0), tg, egui::Color32::WHITE);
@@ -620,6 +653,23 @@ impl App {
                 }
             }
         });
+        if copy_llm && !saving {
+            let paths = e.paths.clone();
+            self.tlp_copy_llm(ctx, &paths);
+            e.msg = None;
+        }
+        if want_paste && !saving {
+            // the paste must not land in a text box that has focus
+            ctx.memory_mut(|m| {
+                if let Some(id) = m.focused() {
+                    m.surrender_focus(id);
+                }
+            });
+            e.msg = None;
+            e.paste_wait = Some(Instant::now());
+            ctx.send_viewport_cmd(egui::ViewportCommand::RequestPaste);
+            ctx.request_repaint();
+        }
         if open_tlp && !saving {
             let paths = e.paths.clone();
             self.tlp_open(ctx, paths);

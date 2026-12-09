@@ -15,6 +15,8 @@ struct TlRow {
     fa: bool,
     far: bool,
     on: bool,
+    llm: bool,        // row made from pasted LLM text: the fields in `lshow` are shown, whatever the translator says
+    lshow: [bool; 3], // title, album, artist
 }
 
 struct TlPick {
@@ -26,19 +28,60 @@ struct TlPick {
 /// What would be written for one row: only fields that need translation, have an English text and differ from the original.
 fn tlp_edit(r: &TlRow) -> Vec<(ItemKey, Vec<String>)> {
     let mut set = Vec::new();
+    let sh = tlp_show(r);
     let et = r.et.trim();
-    if crate::trans::wants(&r.t) && !et.is_empty() && et != r.t.trim() {
+    if sh[0] && !et.is_empty() && et != r.t.trim() {
         set.push((ItemKey::TrackTitle, vec![et.to_string()]));
     }
     let ea = r.ea.trim();
-    if crate::trans::wants(&r.a) && !ea.is_empty() && ea != r.a.trim() {
+    if sh[1] && !ea.is_empty() && ea != r.a.trim() {
         set.push((ItemKey::AlbumTitle, vec![ea.to_string()]));
     }
     let ear = r.ear.trim();
-    if tlp_art(&r.ar) && !ear.is_empty() && ear != r.ar.trim() {
+    if sh[2] && !ear.is_empty() && ear != r.ar.trim() {
         set.push((ItemKey::TrackArtist, vec![ear.to_string()]));
     }
     set
+}
+
+/// Which fields of a row are shown and written: title, album, artist.
+fn tlp_show(r: &TlRow) -> [bool; 3] {
+    if r.llm {
+        r.lshow
+    } else {
+        [crate::trans::wants(&r.t), crate::trans::wants(&r.a), tlp_art(&r.ar)]
+    }
+}
+
+/// Lines of the LLM answer: `number | artist | album | title`, a trailing ` ?` = the LLM was not sure. Returns (number, [artist, album,
+/// title], unsure) per line, and how many lines with a `|` could not be used (chatter without a `|` is ignored).
+fn tlp_parse_llm(text: &str) -> (Vec<(usize, [String; 3], bool)>, usize) {
+    let mut out = Vec::new();
+    let mut bad = 0;
+    for line in text.lines() {
+        let mut l = line.trim();
+        if l.is_empty() || l.starts_with("```") || !l.contains('|') {
+            continue;
+        }
+        let unsure = l.ends_with(" ?");
+        if unsure {
+            l = l[..l.len() - 2].trim_end();
+        }
+        let parts: Vec<&str> = l.splitn(4, '|').collect();
+        let num = parts[0].trim().trim_start_matches('#').trim_end_matches(|c: char| c == '.' || c == ')').trim().parse::<usize>().ok();
+        match (num, parts.len()) {
+            (Some(n), 4) => out.push((n, [parts[1].trim().to_string(), parts[2].trim().to_string(), parts[3].trim().to_string()], unsure)),
+            _ => bad += 1,
+        }
+    }
+    (out, bad)
+}
+
+const LLM_PROMPT: &str = "These song tags came out wrong (garbled, romanized or mistranslated). Correct each one to the official English artist, album and title. Keep every line, its number and the format: Number | Artist | Album | Title. If you are not sure, keep the original text and add \" ?\" (a space and a question mark) at the end of the line. Reply with the corrected lines only, no comments, no code block.\n\n";
+
+/// A tag text for one line of the LLM list: no `|`, no line breaks.
+fn tlp_clean(s: &str) -> String {
+    s.replace('|', "/").replace(['\r', '\n'], " ").trim().to_string()
 }
 
 /// True when the artist tag has a name that gets an English text (your name, official name or romanization).
@@ -47,6 +90,74 @@ fn tlp_art(s: &str) -> bool {
 }
 
 impl App {
+    /// Current artist, album and title of each path (None = song not in the library or queue).
+    fn tlp_current(&self, paths: &[String]) -> Vec<Option<(String, String, String)>> {
+        let want: std::collections::HashMap<&str, usize> = paths.iter().enumerate().map(|(i, p)| (p.as_str(), i)).collect();
+        let mut cur: Vec<Option<(String, String, String)>> = vec![None; paths.len()];
+        for s in self.songs.iter().chain(self.queue.iter()) {
+            if let Some(&i) = want.get(s.path.as_str()) {
+                if cur[i].is_none() {
+                    cur[i] = Some((s.artist.clone(), s.album.clone(), s.title.clone()));
+                }
+            }
+        }
+        cur
+    }
+
+    /// Copies the prompt and one numbered line `number | artist | album | title` per song to the clipboard.
+    fn tlp_copy_llm(&mut self, ctx: &egui::Context, paths: &[String]) {
+        let cur = self.tlp_current(paths);
+        let mut text = String::from(LLM_PROMPT);
+        let mut n = 0;
+        for (i, c) in cur.iter().enumerate() {
+            if let Some((ar, al, ti)) = c {
+                text.push_str(&format!("{} | {} | {} | {}\n", i + 1, tlp_clean(ar), tlp_clean(al), tlp_clean(ti)));
+                n += 1;
+            }
+        }
+        if n == 0 {
+            self.say("No songs to copy");
+            return;
+        }
+        ctx.copy_text(text);
+        self.say(&format!("Copied the tags of {n} song{} with the prompt. Paste it into your LLM", if n == 1 { "" } else { "s" }));
+    }
+
+    /// Opens the list for the lines pasted from the LLM. Err = text for the tag editor, which stays open.
+    fn tlp_open_llm(&mut self, ctx: &egui::Context, paths: &[String], text: &str) -> Result<(), String> {
+        let (items, mut bad) = tlp_parse_llm(text);
+        let cur = self.tlp_current(paths);
+        let mut seen = std::collections::HashSet::new();
+        let mut rows = Vec::new();
+        for (n, f, unsure) in items {
+            if n == 0 || n > paths.len() || cur[n - 1].is_none() || !seen.insert(n) {
+                bad += 1;
+                continue;
+            }
+            let Some((ca, cb, ct)) = cur[n - 1].clone() else { continue };
+            let [ear, ea, et] = f;
+            let lshow = [!et.is_empty() && et != ct.trim(), !ea.is_empty() && ea != cb.trim(), !ear.is_empty() && ear != ca.trim()];
+            if !lshow.iter().any(|x| *x) {
+                continue;
+            }
+            let p = &paths[n - 1];
+            let name = Path::new(p).file_name().map(|x| x.to_string_lossy().into_owned()).unwrap_or_default();
+            rows.push((n, TlRow { path: p.clone(), name, t: ct, a: cb, ar: ca, et, ea, ear, ft: true, fa: true, far: true, on: !unsure, llm: true, lshow }));
+        }
+        let skipped = if bad > 0 { format!(", {bad} line{} skipped", if bad == 1 { "" } else { "s" }) } else { String::new() };
+        if rows.is_empty() {
+            return Err(format!("Nothing to change in the pasted text{skipped}. Expected lines like: 1 | Artist | Album | Title"));
+        }
+        rows.sort_by_key(|r| r.0);
+        let rows: Vec<TlRow> = rows.into_iter().map(|r| r.1).collect();
+        if bad > 0 {
+            self.say(&format!("{} song{} to change{skipped}", rows.len(), if rows.len() == 1 { "" } else { "s" }));
+        }
+        self.tlp = Some(TlPick { rows, save: None, msg: None });
+        ctx.request_repaint();
+        Ok(())
+    }
+
     /// Opens the list for these songs (only those with a title or album that can be translated).
     fn tlp_open(&mut self, ctx: &egui::Context, paths: Vec<String>) {
         let mut rows = Vec::new();
@@ -57,7 +168,7 @@ impl App {
                 continue;
             }
             let name = Path::new(p).file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
-            rows.push(TlRow { path: p.clone(), name, t: s.title.clone(), a: s.album.clone(), ar: s.artist.clone(), et: String::new(), ea: String::new(), ear: String::new(), ft: !wt, fa: !wa, far: !wr, on: true });
+            rows.push(TlRow { path: p.clone(), name, t: s.title.clone(), a: s.album.clone(), ar: s.artist.clone(), et: String::new(), ea: String::new(), ear: String::new(), ft: !wt, fa: !wa, far: !wr, on: true, llm: false, lshow: [false; 3] });
         }
         if rows.is_empty() {
             self.say("No Korean, Chinese or Japanese titles, albums or artists in these songs");
@@ -131,7 +242,7 @@ impl App {
         let saving = p.save.is_some();
         let n_write = p.rows.iter().filter(|r| r.on && !tlp_edit(r).is_empty()).count();
         let n_rows = p.rows.len();
-        let heights: Vec<f32> = p.rows.iter().map(|r| (crate::trans::wants(&r.t) as u8 + crate::trans::wants(&r.a) as u8 + tlp_art(&r.ar) as u8) as f32 * 40.0 + 8.0).collect();
+        let heights: Vec<f32> = p.rows.iter().map(|r| tlp_show(r).iter().filter(|x| **x).count() as f32 * 40.0 + 8.0).collect();
         let screen = ctx.content_rect();
         let bw = (screen.width() - 32.0).min(820.0).max(100.0);
         let bh = (screen.height() - 32.0).min(720.0).max(100.0);
@@ -158,7 +269,7 @@ impl App {
             if cresp.clicked() {
                 close = true;
             }
-            let head = format!("English tags for {n_rows} song{}", if n_rows == 1 { "" } else { "s" });
+            let head = format!("{} for {n_rows} song{}", if p.rows.first().is_some_and(|r| r.llm) { "Corrected tags" } else { "English tags" }, if n_rows == 1 { "" } else { "s" });
             let tg = art_line(&b, &head, bold(16.8), egui::Color32::WHITE, bw - 18.0 - 8.0 - 32.0 - 8.0);
             b.painter().galley(egui::pos2(fl, bx.top() + 28.0 - tg.size().y / 2.0), tg, egui::Color32::WHITE);
 
@@ -217,7 +328,7 @@ impl App {
                     let cb = egui::Rect::from_min_size(egui::pos2(area.left(), top + 6.0), egui::vec2(24.0, 24.0));
                     ui.put(cb, egui::Checkbox::without_text(&mut r.on));
                     let mut line = 0.0f32;
-                    let wants3 = [crate::trans::wants(&r.t), crate::trans::wants(&r.a), tlp_art(&r.ar)];
+                    let wants3 = tlp_show(r);
                     for field in 0..3 {
                         let (want, orig, id) = match field {
                             0 => (wants3[0], r.t.clone(), format!("tlp_t{i}")),
