@@ -464,11 +464,13 @@ fn esc_key(ctx: &egui::Context, id: &str) -> bool {
 /// request again, with nothing changed since (`sig` = a summary of the work), closes. Nothing unsaved (`dirty` false) closes at once.
 fn close_ok(ctx: &egui::Context, id: &str, dirty: bool, sig: String) -> bool {
     let key = egui::Id::new(("close_warn", id));
-    let warned = ctx.data(|d| d.get_temp::<String>(key));
-    if !dirty || warned.as_deref() == Some(sig.as_str()) {
-        ctx.data_mut(|d| d.remove::<String>(key));
+    let now = ctx.input(|i| i.time);
+    let warned = ctx.data(|d| d.get_temp::<(String, f64)>(key));
+    // the warning is only good for 15 s: an old one (dialog closed another way) must not let a later close skip it
+    if !dirty || warned.is_some_and(|(s, t)| s == sig && now - t < 15.0) {
+        ctx.data_mut(|d| d.remove::<(String, f64)>(key));
         return true;
     }
-    ctx.data_mut(|d| d.insert_temp(key, sig));
+    ctx.data_mut(|d| d.insert_temp(key, (sig, now)));
     false
 }

@@ -108,11 +108,12 @@ pub fn parse(text: &str) -> Doc {
     Doc { synced, plain, trans: vec![] }
 }
 
-/// `ar:`, `ti:`, `offset:` ... : a bracket that holds LRC metadata, not lyric text.
+/// `ar:`, `ti:`, `offset:` ... : a bracket that holds LRC metadata (known keys only), not lyric text (`[Chorus: x2]` stays).
 fn is_meta_tag(inner: &str) -> bool {
-    match inner.find(':') {
-        Some(i) if (1..=10).contains(&i) => inner.as_bytes()[..i].iter().all(|b| b.is_ascii_alphabetic()),
-        _ => false,
+    const KEYS: [&str; 14] = ["ar", "ti", "al", "au", "by", "re", "ve", "la", "id", "offset", "length", "tool", "hash", "total"];
+    match inner.split_once(':') {
+        Some((k, _)) => KEYS.contains(&k.trim().to_ascii_lowercase().as_str()),
+        None => false,
     }
 }
 

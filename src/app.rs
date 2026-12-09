@@ -248,6 +248,7 @@ pub struct App {
     cnt_done: bool,
     listened: f64, // seconds of the loaded song played without a jump (a seek is not listening), for the play count
     stat_pos: f64,
+    stat_at: Option<Instant>, // wall clock of the previous `stats_tick` step
     last_set: bool,
     q_center: bool,
     hist: Vec<String>,
@@ -1682,6 +1683,7 @@ impl App {
             cnt_done: false,
             listened: 0.0,
             stat_pos: 0.0,
+            stat_at: None,
             last_set: false,
             q_center: true,
             hist: vec![],
@@ -2292,9 +2294,13 @@ impl App {
             self.stats.insert(path.clone(), (n, now));
             db::put_stat(&self.db, &path, n, now);
         }
-        // listened time: a step of at most 2 s is playing, a bigger one (either way) is a seek and does not count
+        // listened time: a step that matches the wall clock is playing, any other step (either way) is a seek and does not count
+        // (a step is playing when it matches the wall clock: a long gap between frames, minimized window or UI stall, still counts)
+        let at = Instant::now();
+        let wall = self.stat_at.map_or(0.0, |t| at.duration_since(t).as_secs_f64());
+        self.stat_at = Some(at);
         let step = pos - self.stat_pos;
-        if (0.0..2.0).contains(&step) {
+        if step >= 0.0 && (step - wall).abs() < 1.5 {
             self.listened += step;
         }
         self.stat_pos = pos;
@@ -2594,6 +2600,7 @@ impl App {
             self.cnt_done = false;
             self.listened = 0.0;
             self.stat_pos = 0.0;
+            self.stat_at = None;
             self.last_set = false;
             self.seeking = None;
             self.save_cur();

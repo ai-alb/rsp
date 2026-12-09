@@ -179,6 +179,13 @@ pub fn run(folders: Vec<String>, force: bool, tx: Sender<Msg>) {
     let known = db::known(&c);
     let present: HashSet<&str> = found.iter().map(|f| f.path.as_str()).collect();
     let roots: Vec<String> = folders.iter().map(|f| db::with_sep(f)).collect();
+    // a folder that exists but lists no song at all while the library knows songs under it (drive letter reassigned, share mounted empty): keep them
+    for r in &roots {
+        if !failed.contains(r) && !found.iter().any(|f| f.path.starts_with(r.as_str())) && known.keys().any(|p| p.starts_with(r.as_str())) {
+            bad.push(format!("folder {r} lists no songs: its known songs are kept (remove the folder in the menu to drop them)"));
+            failed.push(r.clone());
+        }
+    }
     // songs in the DB under a scanned folder that are no longer on disk; a folder that could not be listed (drive unplugged, no access) keeps its songs
     let gone: Vec<String> = known
         .keys()
