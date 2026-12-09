@@ -139,6 +139,29 @@ pub fn known(c: &Connection) -> HashMap<String, (u64, i64)> {
         .unwrap_or_default()
 }
 
+/// path -> `.lrc` flag of everything already stored.
+pub fn lrc_flags(c: &Connection) -> HashMap<String, bool> {
+    let Ok(mut st) = c.prepare("SELECT path,lrc FROM songs") else { return HashMap::new() };
+    st.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, Option<i64>>(1)?.unwrap_or(0) != 0)))
+        .map(|it| it.flatten().collect())
+        .unwrap_or_default()
+}
+
+/// Sets the `.lrc` flag of stored songs (the rest of the row stays).
+pub fn set_lrc_flags(c: &mut Connection, items: &[(String, bool)]) -> rusqlite::Result<()> {
+    if items.is_empty() {
+        return Ok(());
+    }
+    let tx = c.transaction()?;
+    {
+        let mut st = tx.prepare("UPDATE songs SET lrc=?2 WHERE path=?1")?;
+        for (p, v) in items {
+            st.execute(params![p, *v as i64])?;
+        }
+    }
+    tx.commit()
+}
+
 pub fn upsert(c: &mut Connection, songs: &[Song]) -> rusqlite::Result<()> {
     let tx = c.transaction()?;
     {

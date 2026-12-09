@@ -288,6 +288,20 @@ pub fn run(folders: Vec<String>, force: bool, tx: Sender<Msg>) {
         }
     });
     let _ = tx.send(Msg::Status(format!("Read {total} of {total}")));
+    // a `.lrc` added or removed outside the app does not change the song's date: refresh the flag of every song that was not re-read
+    let reread: HashSet<&str> = todo.iter().map(|f| f.path.as_str()).collect();
+    let flags = db::lrc_flags(&c);
+    let stale: Vec<(String, bool)> = found
+        .iter()
+        .filter(|f| !reread.contains(f.path.as_str()))
+        .filter_map(|f| {
+            let now = Path::new(&f.path).with_extension("lrc").is_file();
+            (flags.get(&f.path) != Some(&now)).then(|| (f.path.clone(), now))
+        })
+        .collect();
+    if let Err(e) = db::set_lrc_flags(&mut c, &stale) {
+        errs.push(format!("could not update the lyrics flag of {} songs: {e}", stale.len()));
+    }
     let removed = gone.len();
     if let Err(e) = db::delete_paths(&mut c, &gone) {
         errs.push(format!("could not remove {} songs: {e}", gone.len()));
