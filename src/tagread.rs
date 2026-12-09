@@ -540,7 +540,8 @@ fn atom_hdr(r: &mut Rd, pos: u64) -> Option<(u64, [u8; 4], u64)> {
     } else {
         (s32, 8u64)
     };
-    if size < hl || pos + size > r.size {
+    // (a 64-bit atom size near u64::MAX must not wrap the sum)
+    if size < hl || pos.checked_add(size).is_none_or(|e| e > r.size) {
         return None;
     }
     Some((size, ty, hl))

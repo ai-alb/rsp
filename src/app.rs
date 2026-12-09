@@ -1906,6 +1906,9 @@ impl App {
             })
             .collect();
         self.art.warm(items);
+        // `rows` and `view` hold indices into the old `songs`: drop them now, `rebuild_view` refills them before the next draw
+        self.rows.clear();
+        self.view.clear();
         self.dirty = true;
     }
 

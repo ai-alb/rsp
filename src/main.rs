@@ -73,6 +73,15 @@ fn window_icon() -> eframe::egui::IconData {
 }
 
 fn main() -> eframe::Result {
+    // without a console the app would just vanish when the library cannot be opened: say why
+    if let Err(e) = db::open() {
+        rfd::MessageDialog::new()
+            .set_level(rfd::MessageLevel::Error)
+            .set_title("rsmus")
+            .set_description(format!("The library database cannot be opened.\n\n{e}\n\nClose other copies of rsmus and check that %APPDATA%\\rsmus can be written."))
+            .show();
+        return Ok(());
+    }
     let mut size = [1100.0, 700.0];
     let mut zoom = 1.0f32;
     let mut maximized = false;

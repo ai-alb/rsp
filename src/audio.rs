@@ -516,8 +516,9 @@ fn decoder_thread(rx: Receiver<Cmd>, mut prod: rtrb::Producer<Frame>, sh: Arc<Sh
                         if gone_on {
                             cur = prev.take();
                         }
-                        if let Some(p) = cur.as_ref() {
-                            if let Ok(mut a) = open(&reg, p) {
+                        let reopened = cur.as_ref().map(|p| open(&reg, p));
+                        match reopened {
+                            Some(Ok(mut a)) => {
                                 let at = seek(&mut a, s).unwrap_or(0.0);
                                 flush(&sh, at);
                                 pushed = 0;
@@ -527,6 +528,17 @@ fn decoder_thread(rx: Receiver<Cmd>, mut prod: rtrb::Producer<Frame>, sh: Arc<Sh
                                     next = open(&reg, &p).ok().map(|a| (p, a));
                                 }
                             }
+                            Some(Err(e)) => {
+                                // the file cannot be opened again (moved, drive gone): tell the UI and let it move on
+                                flush(&sh, 0.0);
+                                pushed = 0;
+                                cur = None;
+                                if let Ok(mut g) = sh.err.lock() {
+                                    *g = Some(e);
+                                }
+                                sh.eof.store(true, Release);
+                            }
+                            None => {}
                         }
                     }
                 }
