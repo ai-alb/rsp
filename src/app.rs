@@ -203,6 +203,8 @@ pub struct App {
     group: Option<String>,     // Albums / Artists / Genres: the opened group (name)
     show_path: Option<String>, // Show in Directory tab: song to scroll to once the folder list is built
     hl: Option<(String, f64)>, // row flash after Show in Directory (path, start time)
+    q_hl: Option<f64>, // flash of the playing queue row after Show in queue (start time)
+    show_q: bool,      // Show in queue clicked: starts the flash next frame
     lib_view_h: f32,           // library list height of the last frame
     tree_path: Option<String>, // Directory > Tree: the folder being browsed (None = the library folders)
     nav_gen: u32,              // changes on every navigation so the list starts at the top
@@ -1629,6 +1631,8 @@ impl App {
             group: None,
             show_path: None,
             hl: None,
+            q_hl: None,
+            show_q: false,
             lib_view_h: 600.0,
             tree_path: None,
             nav_gen: 0,
@@ -2650,6 +2654,22 @@ impl App {
         self.save_queue();
     }
 
+    /// Show in queue (player bar button left of Show in Directory tab): queue pane on (phone: queue view), queue search cleared,
+    /// playing song scrolled to the middle and its row flashed (same flash as Show in Directory).
+    fn show_in_queue(&mut self) {
+        if self.cur.and_then(|i| self.queue.get(i)).is_none() {
+            self.say("Play a song first");
+            return;
+        }
+        self.q_search.clear();
+        if self.is_phone {
+            self.pview = 2;
+        }
+        self.ly_set_pane(false);
+        self.q_center = true;
+        self.show_q = true;
+    }
+
     /// Open file location / open folder(s) / Show in Directory tab (HTML 3987: clear the search, Linear mode, open the song's folder,
     /// scroll the song to the middle and flash its row).
     fn loc_action(&mut self, ctx: &egui::Context, kind: u8, path: &str) {
@@ -3499,7 +3519,7 @@ impl App {
                 (MUTED.b() as f32 + (ACCENT.b() as f32 - MUTED.b() as f32) * hot) as u8,
             );
             ui.painter().text(egui::pos2(right, top + 47.0), egui::Align2::RIGHT_CENTER, format!("{}%", (self.volume * 100.0).round() as i32), bold(12.8), volp_col);
-            let sw = (fr - 183.5).clamp(40.0, 110.0); // HTML #vol: flex 1, max 110; the two buttons on its left take the space first
+            let sw = (fr - 235.5).clamp(40.0, 110.0); // HTML #vol: flex 1, max 110; the three buttons on its left (Show in queue, Show in Directory tab, Add to playlist) take the space first
             let vr = egui::Rect::from_min_max(egui::pos2(right - 37.5 - sw, top + 39.0), egui::pos2(right - 37.5, top + 55.0));
             let vicon = if self.volume <= 0.001 { ph::SPEAKER_X } else if self.volume < 0.5 { ph::SPEAKER_LOW } else { ph::SPEAKER_HIGH };
             if icon_at(ui, egui::pos2(vr.left() - 21.0, top + 47.0), 44.0, vicon, false, none, ink, "Mute").clicked() {
@@ -3515,7 +3535,10 @@ impl App {
                 self.put("volume", &self.volume.to_string());
             }
             // HTML #addpl (44 px button, gap 8, left of the speaker) and, to its left, "Show in Directory tab" (the exe's own button)
-            let (pl_c, dir_c) = (egui::pos2(vr.left() - 64.0, top + 47.0), egui::pos2(vr.left() - 116.0, top + 47.0));
+            let (pl_c, dir_c, q_c) = (egui::pos2(vr.left() - 64.0, top + 47.0), egui::pos2(vr.left() - 116.0, top + 47.0), egui::pos2(vr.left() - 168.0, top + 47.0));
+            if icon_at(ui, q_c, 44.0, ph::QUEUE, false, none, ink, "Show in queue").clicked() {
+                self.show_in_queue();
+            }
             if icon_at(ui, dir_c, 44.0, ph::FOLDER, false, none, ink, "Show in Directory tab").clicked() {
                 match &cur_song {
                     Some(s) => {
@@ -3803,6 +3826,15 @@ impl eframe::App for App {
             self.hl = None;
         }
         if self.hl.is_some() {
+            ctx.request_repaint();
+        }
+        if std::mem::take(&mut self.show_q) {
+            self.q_hl = Some(now);
+        }
+        if self.q_hl.is_some_and(|t| now - t > 2.2) {
+            self.q_hl = None;
+        }
+        if self.q_hl.is_some() {
             ctx.request_repaint();
         }
         // HTML max-width:859px = phone layout: one view at a time (library / player / queue), no splitters, no Theme button
@@ -5178,6 +5210,13 @@ impl eframe::App for App {
                                 ui.painter().rect_filled(vrect, 4.0, egui::Color32::from_white_alpha(20)); // #upn li.sel
                             } else {
                                 row_bg(ui, vrect, &resp, playing);
+                                if playing {
+                                    if let Some(ht) = self.q_hl {
+                                        let e = (now - ht) as f32;
+                                        let a = if e < 1.32 { 1.0 } else { (1.0 - (e - 1.32) / 0.88).max(0.0) };
+                                        ui.painter().rect_filled(vrect, 4.0, egui::Color32::from_rgba_unmultiplied(29, 185, 84, (0.28 * 255.0 * a) as u8));
+                                    }
+                                }
                             }
                             if kb_q == Some(slot) {
                                 kb_ring(ui, vrect);
