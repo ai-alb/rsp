@@ -120,6 +120,43 @@ fn taged_edit(e: &TagEd) -> crate::tagedit::Edit {
     crate::tagedit::Edit { set }
 }
 
+/// `!taged_edit(e).set.is_empty()` without building the edit: the Save button and the close check ask every frame.
+fn taged_any(e: &TagEd) -> bool {
+    let single = e.paths.len() == 1;
+    for f in &e.basic {
+        let t = f.text.trim();
+        if single {
+            if t != f.orig.trim() {
+                return true;
+            }
+        } else if f.clear || !t.is_empty() {
+            return true;
+        }
+    }
+    for x in &e.extras {
+        if single {
+            if x.removed {
+                if !x.orig.is_empty() {
+                    return true;
+                }
+            } else {
+                let a = x.vals.iter().map(|s| s.trim()).filter(|s| !s.is_empty());
+                let b = x.orig.iter().map(|s| s.trim()).filter(|s| !s.is_empty());
+                if !a.eq(b) {
+                    return true;
+                }
+            }
+        } else if x.removed {
+            if x.songs > 0 {
+                return true;
+            }
+        } else if x.vals.iter().any(|s| !s.trim().is_empty()) {
+            return true;
+        }
+    }
+    false
+}
+
 /// Fills the dialog from what was read (single song).
 fn taged_fill(e: &mut TagEd, info: crate::tagedit::Info, addable: Vec<(ItemKey, String)>) {
     let multi = e.paths.len() > 1;
@@ -437,7 +474,7 @@ impl App {
             if lyp_pill(&mut b, "taged_close", cl, "Close", false, 13.6, !saving).clicked() {
                 close = true;
             }
-            let changed = !taged_edit(&e).set.is_empty();
+            let changed = taged_any(&e);
             if lyp_pill(&mut b, "taged_save", sv, sl, true, 13.6, can_edit && changed && !busy).clicked() {
                 do_save = true;
             }
@@ -711,7 +748,7 @@ impl App {
         }
         if close && !saving {
             let sig: String = e.basic.iter().map(|f| format!("{}\u{1}{}\u{2}", f.text, f.clear)).chain(e.extras.iter().map(|x| format!("{}\u{1}{}\u{2}", x.vals.join("\u{3}"), x.removed))).collect();
-            if close_ok(ctx, "taged", !taged_edit(&e).set.is_empty(), sig) {
+            if close_ok(ctx, "taged", taged_any(&e), sig) {
                 return; // a save in progress cannot be closed away
             }
             self.say("Tags not saved yet. Close again to discard them, or Save tags.");
