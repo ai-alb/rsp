@@ -250,7 +250,15 @@ impl App {
             return false;
         }
         let cur = self.ly.path.as_deref() == Some(p.path.as_str());
-        if syn.is_empty() && !confirmed && cur && !self.ly.doc.synced.is_empty() {
+        // the song may not be the loaded one: look at its own lyrics (database copy, else the .lrc file) before plain text replaces them
+        let has_synced = syn.is_empty()
+            && !confirmed
+            && if cur {
+                !self.ly.doc.synced.is_empty()
+            } else {
+                !crate::lyrics::parse(&crate::lyrics::read_text(&p.path, db::get_setting(&self.db, &format!("lrc:{}", p.path)))).synced.is_empty()
+            };
+        if has_synced {
             p.modal = Some(LyModal::Plain);
             return false;
         }

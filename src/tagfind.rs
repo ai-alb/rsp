@@ -34,7 +34,7 @@ struct TfRow {
     cur: [String; 5],
     new: [String; 5], // title, artist, album, year, track found online (editable)
     on: bool,
-    weak: bool, // the found song is not the same title and artist: starts unchecked
+    weak: bool, // not a sure match (other title, artist or album): starts unchecked, shown with a ?
 }
 
 struct TagFind {
@@ -59,7 +59,7 @@ fn tf_norm(s: &str) -> String {
     s.chars().filter(|c| c.is_alphanumeric()).flat_map(char::to_lowercase).collect()
 }
 
-/// The best of the found songs for a song of the library, and whether it is a sure match (same title and same artist).
+/// The best of the found songs for a song of the library, and whether it is a sure match (same title, same artist, same album or no album tag).
 fn tf_best(c: &[crate::tagsearch::TagCand], artist: &str, title: &str, album: &str) -> Option<(crate::tagsearch::TagCand, bool)> {
     let (nt, na, nb) = (tf_norm(title), tf_norm(artist), tf_norm(album));
     let artist_ok = |x: &crate::tagsearch::TagCand| {
@@ -67,8 +67,13 @@ fn tf_best(c: &[crate::tagsearch::TagCand], artist: &str, title: &str, album: &s
         !ca.is_empty() && !na.is_empty() && (ca.contains(&na) || na.contains(&ca))
     };
     let strong: Vec<&crate::tagsearch::TagCand> = c.iter().filter(|x| !nt.is_empty() && tf_norm(&x.title) == nt && artist_ok(*x)).collect();
-    if let Some(x) = strong.iter().find(|x| !nb.is_empty() && tf_norm(&x.album) == nb).or(strong.first()) {
+    if let Some(x) = strong.iter().find(|x| !nb.is_empty() && tf_norm(&x.album) == nb) {
         return Some(((*x).clone(), true));
+    }
+    // same title and artist, but another album (single, compilation): album, year and track may belong to another release, so the
+    // row starts unchecked. A song with no album tag has nothing to disagree with.
+    if let Some(x) = strong.first() {
+        return Some(((*x).clone(), nb.is_empty()));
     }
     c.first().map(|x| (x.clone(), false))
 }

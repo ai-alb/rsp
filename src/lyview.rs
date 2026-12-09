@@ -96,12 +96,28 @@ impl App {
         }
     }
 
+    /// The lyrics kept in the app database for `path`. `None` when there are none, or when the `.lrc` file was changed after the
+    /// copy was saved (the folder is writable again and the file was replaced by hand): the copy is dropped then.
+    fn ly_db_copy(&mut self, path: &str) -> Option<String> {
+        let t = db::get_setting(&self.db, &format!("lrc:{path}")).filter(|t| !t.is_empty())?;
+        let saved = db::get_setting(&self.db, &format!("lrct:{path}")).and_then(|v| v.trim().parse::<u64>().ok());
+        let file_secs = std::fs::metadata(std::path::Path::new(path).with_extension("lrc")).and_then(|m| m.modified()).ok().and_then(|m| m.duration_since(std::time::UNIX_EPOCH).ok()).map(|d| d.as_secs());
+        if let (Some(saved), Some(file)) = (saved, file_secs) {
+            if file > saved {
+                self.put(&format!("lrc:{path}"), "");
+                self.put(&format!("lrct:{path}"), "");
+                return None;
+            }
+        }
+        Some(t)
+    }
+
     /// (Re)reads the .lrc file (new song, or after a scan).
     /// The file is read on a worker thread (`ly_poll` picks the result up), so the UI never waits for the drive.
     fn ly_reload(&mut self) {
         *LY_RX.lock().unwrap() = None;
-        // lyrics kept in the app database (the song's folder was read-only) win over the file
-        if let Some(t) = self.ly.path.as_deref().and_then(|p| db::get_setting(&self.db, &format!("lrc:{p}"))).filter(|t| !t.is_empty()) {
+        // lyrics kept in the app database (the song's folder was read-only) win over the file, unless the file is newer
+        if let Some(t) = self.ly.path.clone().and_then(|p| self.ly_db_copy(&p)) {
             let mut d = crate::lyrics::parse(&t);
             if let Some(tl) = self.ly.path.as_deref().and_then(|p| db::get_setting(&self.db, &format!("tlrc:{p}"))).filter(|t| !t.is_empty()) {
                 crate::lyrics::attach(&mut d, &tl);

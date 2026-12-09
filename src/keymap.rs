@@ -260,6 +260,7 @@ impl Keymap {
     /// From the setting text: one `id=key<TAB>key` per line, `-` = no key. Actions that are not listed keep their defaults.
     pub fn load(s: &str) -> Keymap {
         let mut km = Keymap::defaults();
+        let mut listed: Vec<Act> = vec![];
         for line in s.lines() {
             let Some((id, rest)) = line.split_once('=') else { continue };
             let Some(a) = ALL.iter().copied().find(|a| a.id() == id) else { continue };
@@ -268,6 +269,23 @@ impl Keymap {
                 slots[i] = Bind::parse(part);
             }
             km.b[a as usize] = slots;
+            km.compact(a);
+            listed.push(a);
+        }
+        // a key held by two actions (a default added in a later version meets a saved key): the action the user changed keeps it
+        let mut order: Vec<Act> = listed.clone();
+        order.extend(ALL.iter().copied().filter(|a| !listed.contains(a)));
+        let mut seen: Vec<Bind> = vec![];
+        for a in order {
+            for i in 0..2 {
+                if let Some(b) = km.b[a as usize][i] {
+                    if seen.contains(&b) {
+                        km.b[a as usize][i] = None;
+                    } else {
+                        seen.push(b);
+                    }
+                }
+            }
             km.compact(a);
         }
         km

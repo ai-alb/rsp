@@ -154,6 +154,8 @@ impl App {
                     self.kb_cap = None;
                 } else if keymap::reserved(key) {
                     self.kb_msg = "Esc, Enter, Tab and / have a fixed job and cannot be used.".to_string();
+                } else if (m.ctrl || m.command) && matches!(key, egui::Key::Plus | egui::Key::Equals | egui::Key::Minus | egui::Key::Num0) {
+                    self.kb_msg = "Ctrl + and Ctrl - and Ctrl 0 change the text size and cannot be used.".to_string();
                 } else {
                     let b = Bind { key, ctrl: m.ctrl || m.command, alt: m.alt, shift: m.shift };
                     self.kb_cap = None;

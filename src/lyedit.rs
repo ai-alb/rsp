@@ -57,6 +57,9 @@ impl App {
         let key = format!("lrc:{path}");
         let filed = std::fs::write(&file, text).is_ok();
         self.put(&key, if filed { "" } else { text });
+        // when the text went to the database: when (an .lrc file that is newer than this wins again, `ly_db_copy`)
+        let stamp = if filed { String::new() } else { std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs()).to_string() };
+        self.put(&format!("lrct:{path}"), &stamp);
         self.ly_flag(path, true);
         self.ly_refresh(path);
         filed
