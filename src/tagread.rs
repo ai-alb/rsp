@@ -513,6 +513,19 @@ fn mp3_dur(r: &mut Rd, audio: u64) -> Option<f32> {
 
 // ---------------------------------------------------------------- Vorbis comments (flac, ogg)
 
+/// Repeated artist entries (Vorbis `ARTIST`, M4A `\xa9ART`) are several artists: join with "; " (the app splits on ";"), no repeats.
+fn add_artist(info: &mut Info, v: &str) {
+    if v.is_empty() {
+        return;
+    }
+    if info.artist.is_empty() {
+        info.artist = v.to_string();
+    } else if !info.artist.split("; ").any(|a| a == v) {
+        info.artist.push_str("; ");
+        info.artist.push_str(v);
+    }
+}
+
 fn vorbis_field(k: &str, v: &str, info: &mut Info, date: &mut String, year: &mut String) {
     let v = v.trim();
     match k.to_ascii_uppercase().as_str() {
@@ -521,11 +534,7 @@ fn vorbis_field(k: &str, v: &str, info: &mut Info, date: &mut String, year: &mut
                 info.title = v.to_string();
             }
         }
-        "ARTIST" => {
-            if info.artist.is_empty() {
-                info.artist = v.to_string();
-            }
-        }
+        "ARTIST" => add_artist(info, v),
         "ALBUM" => {
             if info.album.is_empty() {
                 info.album = v.to_string();
@@ -726,11 +735,7 @@ fn ilst(r: &mut Rd, start: u64, end: u64, info: &mut Info) {
                     info.title = text();
                 }
             }
-            b"\xa9ART" => {
-                if info.artist.is_empty() {
-                    info.artist = text();
-                }
-            }
+            b"\xa9ART" => add_artist(info, &text()),
             b"\xa9alb" => {
                 if info.album.is_empty() {
                     info.album = text();
