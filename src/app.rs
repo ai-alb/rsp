@@ -2273,8 +2273,8 @@ impl App {
     /// HTML playStart / playTick: last played is set when a song starts, the play count goes up after min(30 s, half the song).
     fn stats_tick(&mut self) {
         let Some(path) = self.cur.and_then(|c| self.queue.get(c)).map(|s| s.path.clone()) else { return };
-        let dur = self.cur.and_then(|c| self.queue.get(c)).map_or(0.0, |s| s.dur as f64);
         let Some(e) = &self.engine else { return };
+        let dur = self.cur.and_then(|c| self.queue.get(c)).map_or(0.0, |s| if s.dur > 0.0 { s.dur as f64 } else { e.duration(&s.path).unwrap_or(0.0) });
         if !e.is_playing() {
             return;
         }
@@ -3247,7 +3247,7 @@ impl App {
             let ink = MUTED;
             let cur_song = self.cur.and_then(|i| self.queue.get(i)).cloned();
             let playing = self.engine.as_ref().is_some_and(|e| e.is_playing());
-            let dur = cur_song.as_ref().map_or(0.0, |s| s.dur as f64);
+            let dur = cur_song.as_ref().map_or(0.0, |s| if s.dur > 0.0 { s.dur as f64 } else { self.engine.as_ref().and_then(|e| e.duration(&s.path)).unwrap_or(0.0) });
             let pos = self.engine.as_ref().map_or(0.0, |e| e.position()).min(dur.max(0.0));
             let held = self.seek_to.filter(|(t, at)| at.elapsed() < Duration::from_millis(1200) && (pos - t).abs() > 1.5).map(|(t, _)| t);
             let shown = self.seeking.or(held).unwrap_or(pos);
@@ -3462,7 +3462,7 @@ impl App {
             let ink = MUTED;
             let weak = MUTED;
             let playing = self.engine.as_ref().is_some_and(|e| e.is_playing());
-            let dur = cur_song.as_ref().map_or(0.0, |s| s.dur as f64);
+            let dur = cur_song.as_ref().map_or(0.0, |s| if s.dur > 0.0 { s.dur as f64 } else { self.engine.as_ref().and_then(|e| e.duration(&s.path)).unwrap_or(0.0) });
             let pos = self.engine.as_ref().map_or(0.0, |e| e.position()).min(dur.max(0.0));
             let held = self.seek_to.filter(|(t, at)| at.elapsed() < Duration::from_millis(1200) && (pos - t).abs() > 1.5).map(|(t, _)| t);
             let shown = self.seeking.or(held).unwrap_or(pos);

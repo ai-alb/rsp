@@ -24,6 +24,10 @@ use symphonia_opus::OpusDecoder;
 
 type Frame = [f32; 2];
 
+/// Duration (seconds) the container states, per path, for the last songs the decoder opened (newest last, max 64).
+/// The UI uses it for a song whose scanned duration is 0.
+static DURS: Mutex<Vec<(String, f64)>> = Mutex::new(Vec::new());
+
 enum Cmd {
     Load { path: PathBuf, start: f64 },
     Seek(f64),
@@ -153,6 +157,10 @@ impl Engine {
             *o = f32::from_bits(self.sh.wave[idx].load(Relaxed));
         }
     }
+    /// Duration of `path` as the decoder read it from the container, if it opened the file.
+    pub fn duration(&self, path: &str) -> Option<f64> {
+        DURS.lock().unwrap_or_else(|e| e.into_inner()).iter().find(|(k, _)| k == path).map(|(_, d)| *d)
+    }
     pub fn position(&self) -> f64 {
         let rate = self.sh.rate.load(Relaxed).max(1) as f64;
         let tl = self.sh.tl();
@@ -271,7 +279,17 @@ fn open_source(reg: &CodecRegistry, path: &Path, src: Box<dyn symphonia::core::i
     let track = fmt.default_track(TrackType::Audio).ok_or("no audio track")?;
     let params = track.codec_params.as_ref().and_then(|c| c.audio()).ok_or("no audio parameters")?.clone();
     let (track_id, tb) = (track.id, track.time_base);
+    let dur = track.time_base.zip(track.duration).and_then(|(b, d)| b.calc_duration(d)).map(|t| t.as_secs_f64()).filter(|d| d.is_finite() && *d > 0.0);
     let dec = reg.make_audio_decoder(&params, &AudioDecoderOptions::default()).map_err(|e| format!("no decoder: {e}"))?;
+    if let Some(d) = dur {
+        let key = path.to_string_lossy().into_owned();
+        let mut g = DURS.lock().unwrap_or_else(|e| e.into_inner());
+        g.retain(|(k, _)| *k != key);
+        if g.len() >= 64 {
+            g.remove(0);
+        }
+        g.push((key, d));
+    }
     Ok(Active { fmt, dec, track_id, tb, rs: None, buf: Vec::new() })
 }
 
