@@ -370,7 +370,7 @@ impl App {
             }
         }
         if hit(Act::Rescan) && self.scan_rx.is_none() && !self.folders.is_empty() {
-            self.start_scan(ctx, false); // quick rescan (user: F5; P stays previous song)
+            self.start_scan(ctx, false); // quick rescan (user: U; P stays previous song)
         }
         if hit(Act::Back) {
             self.nav_go(false);

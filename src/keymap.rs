@@ -233,7 +233,7 @@ impl Act {
             Act::Jump => one(Bind::k(Key::T)),
             Act::Names => one(Bind::k(Key::A)),
             Act::Compact => one(Bind::k(Key::C)),
-            Act::Rescan => one(Bind::k(Key::F5)),
+            Act::Rescan => one(Bind::k(Key::U)),
             Act::Close => one(Bind::k(Key::Q)),
             Act::Roman => one(Bind::k(Key::O)),
         }
