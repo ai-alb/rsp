@@ -25,6 +25,7 @@ struct LyJob {
     err: Option<String>,
     workers: u8,
     miss: HashMap<String, i64>,
+    saved: usize, // `done` when the misses were last stored
 }
 
 enum LyAsk {
@@ -128,7 +129,7 @@ impl App {
             });
         }
         self.status = format!("Lyrics: 0 / {} looked up \u{b7} 0 found", todo.len());
-        self.ly_job = Some(LyJob { rx, stop, total: todo.len(), done: 0, found: 0, filed: 0, consec: 0, err: None, workers: 2, miss });
+        self.ly_job = Some(LyJob { rx, stop, total: todo.len(), done: 0, found: 0, filed: 0, consec: 0, err: None, workers: 2, miss, saved: 0 });
     }
 
     /// Takes the results of the two workers (called every frame); the last one out writes the summary (HTML flash).
@@ -163,6 +164,13 @@ impl App {
                 }
                 LyMsg::Idle => j.workers = j.workers.saturating_sub(1),
             }
+        }
+        // every 100 songs the misses are stored, so an app closed in the middle of a long job keeps them
+        if j.workers > 0 && j.done >= j.saved + 100 && j.miss.len() <= 5000 {
+            if let Ok(js) = serde_json::to_string(&j.miss) {
+                self.put("lrcMiss", &js);
+            }
+            j.saved = j.done;
         }
         if j.workers > 0 {
             if changed {

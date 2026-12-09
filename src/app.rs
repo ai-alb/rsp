@@ -2968,6 +2968,9 @@ impl App {
                 // HTML: the album art opens in a new tab; here it opens in the default image viewer
                 Some(b) => {
                     let ext = if b.starts_with(&[0x89, 0x50]) { "png" } else if b.starts_with(b"GIF") { "gif" } else if b.starts_with(b"RIFF") { "webp" } else { "jpg" };
+                    for old in ["png", "gif", "webp", "jpg"].iter().filter(|e| **e != ext) {
+                        let _ = std::fs::remove_file(std::env::temp_dir().join(format!("rsmus_cover.{old}"))); // one cover file at most is left in the temp folder
+                    }
                     let f = std::env::temp_dir().join(format!("rsmus_cover.{ext}"));
                     if std::fs::write(&f, &b).is_ok() {
                         if a == 5 {
