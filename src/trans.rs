@@ -27,6 +27,8 @@ static FORCE: AtomicBool = AtomicBool::new(false);
 static CONTEXT: AtomicBool = AtomicBool::new(true);
 /// Under the lyric lines the NetEase human translation is used when the song has one (else the online translator). Menu, default on.
 static NETEASE: AtomicBool = AtomicBool::new(true);
+/// English line under each lyric line (Korean / Chinese / Japanese lines). Menu, default on. Independent of O and G.
+static LYRICS: AtomicBool = AtomicBool::new(true);
 
 struct Shared {
     done: RwLock<HashMap<String, String>>,
@@ -158,6 +160,14 @@ pub fn context_on() -> bool {
 
 pub fn set_context(on: bool) {
     CONTEXT.store(on, Ordering::Relaxed);
+}
+
+pub fn lyrics_on() -> bool {
+    LYRICS.load(Ordering::Relaxed)
+}
+
+pub fn set_lyrics(on: bool) {
+    LYRICS.store(on, Ordering::Relaxed);
 }
 
 pub fn netease_on() -> bool {

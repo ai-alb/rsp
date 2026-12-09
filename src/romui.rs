@@ -35,6 +35,14 @@ impl App {
         ctx.request_repaint();
     }
 
+    fn trans_lyrics_toggle(&mut self, ctx: &egui::Context) {
+        let on = !crate::trans::lyrics_on();
+        crate::trans::set_lyrics(on);
+        self.put("lytr", if on { "1" } else { "0" });
+        self.say(if on { "Lyrics: English line under each line on" } else { "Lyrics: English line under each line off" });
+        ctx.request_repaint();
+    }
+
     fn trans_ctx_toggle(&mut self, ctx: &egui::Context) {
         let on = !crate::trans::context_on();
         crate::trans::set_context(on);

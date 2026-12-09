@@ -267,7 +267,7 @@ impl App {
         } else {
             self.ly.doc.plain.iter().map(|l| if l.is_empty() { "\u{a0}" } else { l.as_str() }).collect()
         };
-        // translation under each line (small, only with O on): NetEase human translation, else the line translated by the online translator
+        // translation under each line (small, when the lyrics translation switch is on, independent of O and G): NetEase human translation, else the line translated by the online translator
         let tsize = size * 0.62;
         let tfont = egui::FontId::new(tsize, egui::FontFamily::Name(st.family().into()));
         let tline = |text: &str| {
@@ -277,8 +277,8 @@ impl App {
             job.append(text, 0.0, egui::TextFormat { font_id: tfont.clone(), color: egui::Color32::WHITE, line_height: Some(tsize * st.spacing as f32 / 100.0), valign: egui::Align::Center, ..Default::default() });
             ui.painter().layout_job(job)
         };
-        // O on + context: the whole song is translated as one text first (lines are not asked one by one meanwhile)
-        let ctx_wait = crate::roman::is_on() && crate::trans::song(&texts);
+        // switch on + context: the whole song is translated as one text first (lines are not asked one by one meanwhile)
+        let ctx_wait = crate::trans::lyrics_on() && crate::trans::song(&texts);
         let mut tgal: Vec<Option<std::sync::Arc<egui::Galley>>> = vec![];
         let mut y = pad;
         let rows: Vec<_> = texts
@@ -288,8 +288,8 @@ impl App {
                 let g = line(t);
                 let top = y;
                 let mut h = g.size().y + 0.7 * size;
-                // O on: NetEase human translation when there is one, else the line itself translated (only lines with Korean / Chinese / Japanese text)
-                let tg = if crate::roman::is_on() {
+                // switch on: NetEase human translation when there is one, else the line itself translated (only lines with Korean / Chinese / Japanese text)
+                let tg = if crate::trans::lyrics_on() {
                     let human = if synced && crate::trans::netease_on() && crate::trans::wants(t) { self.ly.doc.trans.get(i).filter(|s| !s.is_empty()) } else { None }; // English lines get no translation
                     let en = match human {
                         Some(s) => Some(crate::trans::ask(s).unwrap_or_else(|| s.clone())),
@@ -465,8 +465,8 @@ impl App {
         }
         self.ly.aa_btn = r;
         // left of Aa: the source of the line translation, NetEase human translation or the online translator (same switch as the menu entry).
-        // Only with O on and when the song has a NetEase translation, else the switch would change nothing.
-        if has_song && crate::roman::is_on() && self.ly.doc.trans.iter().any(|s| !s.is_empty()) {
+        // Only with the lyrics translation on and when the song has a NetEase translation, else the switch would change nothing.
+        if has_song && crate::trans::lyrics_on() && self.ly.doc.trans.iter().any(|s| !s.is_empty()) {
             let ne = crate::trans::netease_on();
             let tw = if compact { 34.0 } else { ly_word_w(&host, "NetEase") };
             let word = match (compact, ne) {
