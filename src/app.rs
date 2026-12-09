@@ -277,6 +277,7 @@ pub struct App {
     details: Option<Details>,        // Song details dialog (Now Playing menu)
     arted: Option<ArtEd>,            // album art editor dialog
     taged: Option<TagEd>,            // tag editor dialog
+    tf: Option<TagFind>,             // "Find tags online" dialog (tag editor)
     tlp: Option<TlPick>,             // "English tags" list: approve translated titles / albums, then write them
     ly_ask: Option<LyAsk>,           // its consent / confirm box
     ly_sc: crate::scroll::Scroller,
@@ -1701,6 +1702,7 @@ impl App {
             details: None,
             arted: None,
             taged: None,
+            tf: None,
             tlp: None,
             ly_ask: None,
             ly_sc: crate::scroll::Scroller::new(),
@@ -3581,6 +3583,7 @@ include!("details.rs");
 include!("arted.rs");
 include!("taged.rs");
 include!("tlpick.rs");
+include!("tagfind.rs");
 include!("romui.rs");
 include!("winmove.rs");
 include!("full.rs");
@@ -3904,6 +3907,7 @@ impl eframe::App for App {
         self.ly_ask_ui(&ctx);
         self.details_ui(&ctx);
         self.arted_ui(&ctx);
+        self.tf_ui(&ctx); // before the tag editor: it sits on top of it and takes the Escape key first
         self.taged_ui(&ctx);
         self.tlp_ui(&ctx);
         window_buttons(&ctx);
