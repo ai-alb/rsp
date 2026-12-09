@@ -39,13 +39,14 @@ impl App {
         for (tab, title) in [(Tab::Artists, "Artists"), (Tab::Albums, "Albums"), (Tab::Genres, "Genres")] {
             // same rows as the tabs (cover = first song with a picture, artist = first artist tag, Title order)
             let mut hits: Vec<(usize, String, FolderRow)> = vec![];
-            for r in self.build_group_rows(tab, &[]) {
-                let Row::Folder(f) = r else { continue };
+            // no group rows while a group is open (the group view lists songs)
+            let table = if self.group.is_some() { Arc::new(Vec::new()) } else { self.group_table(tab) };
+            for (_, f) in table.iter() {
                 let artist = if tab == Tab::Albums { f.sub.rsplit_once(" \u{b7} ").map_or("", |x| x.0) } else { "" };
                 if !has(&format!("{} {}", f.name, artist)) {
                     continue;
                 }
-                hits.push((rank(&f.name), f.name.to_lowercase(), f));
+                hits.push((rank(&f.name), f.name.to_lowercase(), f.clone()));
             }
             hits.sort_by(|a, b| (a.0, &a.1).cmp(&(b.0, &b.1)));
             let best = hits.first().map_or(9, |h| h.0);
@@ -84,9 +85,8 @@ impl App {
             secs.push((Tab::Dir, "Folders", hits.into_iter().map(|h| h.2).collect(), best));
         }
         // songs of equal rank follow Title order like the HTML (its song list is sorted by title)
-        let tord = qsort::order(&self.songs, QSort::Title, false, &self.stats, &self.added);
-        let by_title: Vec<Arc<Song>> = tord.iter().map(|&i| self.songs[i].clone()).collect();
-        self.full_songs = qsort::search(&by_title, q).into_iter().map(|j| tord[j]).collect();
+        let tord = self.title_ord.clone();
+        self.full_songs = qsort::search_ord(&self.songs, &tord, q);
         // Songs counts as best = 1: only an exact hit of another kind goes above it
         let (first, rest): (Vec<_>, Vec<_>) = secs.into_iter().filter(|s| !s.2.is_empty()).partition(|s| s.3 == 0);
         let mut rows = vec![];

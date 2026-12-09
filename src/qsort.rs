@@ -2,6 +2,7 @@
 //! The HTML has no sort for the queue; it is the user's own addition using the song sort fields.
 
 use crate::db::Song;
+use std::borrow::Cow;
 use std::cmp::Ordering;
 use std::collections::HashMap;
 use std::path::Path;
@@ -94,48 +95,92 @@ pub const FOLDERS: [(QSort, &str); 8] = [
 /// HTML `skey`: lower case, digit runs padded to 12 so "2" sorts before "10". (Accents are not stripped.)
 pub fn skey(s: &str) -> String {
     let mut out = String::with_capacity(s.len() + 12);
+    skey_into(&mut out, s);
+    out
+}
+
+/// `skey` appended to `out` (one buffer for a whole sort key, no temporary strings).
+fn skey_into(out: &mut String, s: &str) {
     let mut digits = String::new();
     for c in s.chars().flat_map(char::to_lowercase) {
         if c.is_ascii_digit() {
             digits.push(c);
         } else {
             if !digits.is_empty() {
-                out.push_str(&format!("{digits:0>12}"));
+                pad_digits(out, &digits);
                 digits.clear();
             }
             out.push(c);
         }
     }
     if !digits.is_empty() {
-        out.push_str(&format!("{digits:0>12}"));
+        pad_digits(out, &digits);
     }
-    out
 }
 
-fn stem(path: &str) -> String {
-    Path::new(path).file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default()
+fn pad_digits(out: &mut String, d: &str) {
+    for _ in d.len()..12 {
+        out.push('0');
+    }
+    out.push_str(d);
 }
 
-fn dir(path: &str) -> String {
-    Path::new(path).parent().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default()
+fn stem(path: &str) -> Cow<'_, str> {
+    Path::new(path).file_stem().map(|s| s.to_string_lossy()).unwrap_or_default()
+}
+
+fn dir(path: &str) -> Cow<'_, str> {
+    Path::new(path).parent().map(|s| s.to_string_lossy()).unwrap_or_default()
 }
 
 /// The order of `queue` for a sort: indices into the old queue. `stats` = path -> (plays, last played).
 pub fn order(queue: &[Arc<Song>], by: QSort, desc: bool, stats: &HashMap<String, (u32, i64)>, added: &HashMap<String, i64>) -> Vec<usize> {
-    // (text key, number key, title key for ties)
+    let numeric = matches!(by, QSort::Modified | QSort::Added | QSort::Size | QSort::Plays | QSort::LastPlayed | QSort::Count);
+    // (text key, number key, title key for ties of a number sort); a key a sort does not use stays empty (no allocation)
     let keys: Vec<(String, i64, String)> = queue
         .iter()
         .map(|s| {
-            let tk = format!("{}\0{}", skey(&s.title), skey(&dir(&s.path)));
-            let tagged = |x: &str| format!("{}\0{tk}", skey(if x.is_empty() { "\u{ffff}" } else { x }));
+            let d = dir(&s.path);
+            let title_key = |t: &mut String| {
+                skey_into(t, &s.title);
+                t.push('\0');
+                skey_into(t, &d);
+            };
+            let tagged = |x: &str| {
+                let mut t = String::new();
+                skey_into(&mut t, if x.is_empty() { "\u{ffff}" } else { x });
+                t.push('\0');
+                title_key(&mut t);
+                t
+            };
             let stat = || stats.get(&s.path).copied().unwrap_or((0, 0));
+            let mut tie = String::new();
+            if numeric {
+                title_key(&mut tie);
+            }
             let (text, num) = match by {
-                QSort::Title => (tk.clone(), 0),
+                QSort::Title => {
+                    let mut t = String::new();
+                    title_key(&mut t);
+                    (t, 0)
+                }
                 QSort::Artist => (tagged(&s.artist), 0),
                 QSort::Album => (tagged(&s.album), 0),
                 QSort::Genre => (tagged(&s.genre), 0),
-                QSort::Name => (format!("{}\0{}", skey(&stem(&s.path)), skey(&dir(&s.path))), 0),
-                QSort::Folder | QSort::Path => (format!("{}\0{}", skey(&dir(&s.path)), skey(&stem(&s.path))), 0),
+                QSort::Name => {
+                    let mut t = String::new();
+                    skey_into(&mut t, &stem(&s.path));
+                    t.push('\0');
+                    skey_into(&mut t, &d);
+                    (t, 0)
+                }
+                QSort::Folder | QSort::Path => {
+                    let mut t = String::new();
+                    skey_into(&mut t, &d);
+                    t.push('\0');
+                    skey_into(&mut t, &stem(&s.path));
+                    (t, 0)
+                }
                 QSort::Added => (String::new(), added.get(&s.path).copied().unwrap_or(0)),
                 QSort::Count => (String::new(), 0),
                 QSort::Modified => (String::new(), s.mtime),
@@ -143,10 +188,9 @@ pub fn order(queue: &[Arc<Song>], by: QSort, desc: bool, stats: &HashMap<String,
                 QSort::Plays => (String::new(), stat().0 as i64),
                 QSort::LastPlayed => (String::new(), stat().1),
             };
-            (text, num, tk)
+            (text, num, tie)
         })
         .collect();
-    let numeric = matches!(by, QSort::Modified | QSort::Added | QSort::Size | QSort::Plays | QSort::LastPlayed | QSort::Count);
     let flip = |o: Ordering| if desc { o.reverse() } else { o };
     let mut v: Vec<usize> = (0..queue.len()).collect();
     v.sort_by(|&a, &b| {
@@ -160,16 +204,52 @@ pub fn order(queue: &[Arc<Song>], by: QSort, desc: bool, stats: &HashMap<String,
     v
 }
 
+/// `to_lowercase` of `s` written into `buf` (reused between songs: no allocation for ASCII or for text that has no
+/// upper case, such as CJK). Same result as `str::to_lowercase`.
+fn lc_into(buf: &mut String, s: &str) {
+    buf.clear();
+    if s.is_ascii() {
+        buf.extend(s.chars().map(|c| c.to_ascii_lowercase()));
+    } else if s.chars().all(|c| c.to_lowercase().eq(std::iter::once(c))) {
+        buf.push_str(s);
+    } else {
+        buf.push_str(&s.to_lowercase());
+    }
+}
+
 /// HTML `rankQ`: every word must match; ranked by field (title, file name, artist, album, genre, folder),
 /// then exact / start / start of a word / anywhere. Returns queue indices, queue order within a rank.
 pub fn search(queue: &[Arc<Song>], query: &str) -> Vec<usize> {
+    rank_search(queue, None, query)
+}
+
+/// `search` over `songs` taken in the order `ord` (indices into `songs`); returns indices into `songs`, `ord` order
+/// within a rank. No copy of the song list.
+pub fn search_ord(songs: &[Arc<Song>], ord: &[usize], query: &str) -> Vec<usize> {
+    rank_search(songs, Some(ord), query)
+}
+
+fn rank_search(songs: &[Arc<Song>], ord: Option<&[usize]>, query: &str) -> Vec<usize> {
     let q = query.to_lowercase();
     let terms: Vec<&str> = q.split_whitespace().collect();
-    let Some(&w0) = terms.first() else { return (0..queue.len()).collect() };
+    let n = ord.map_or(songs.len(), |o| o.len());
+    let Some(&w0) = terms.first() else {
+        return match ord {
+            Some(o) => o.to_vec(),
+            None => (0..n).collect(),
+        };
+    };
     let whole = terms.join(" ");
+    let mut f: [String; 6] = Default::default();
     let mut hits: Vec<(usize, usize)> = vec![];
-    for (i, s) in queue.iter().enumerate() {
-        let f = [s.title.to_lowercase(), stem(&s.path).to_lowercase(), s.artist.to_lowercase(), s.album.to_lowercase(), s.genre.to_lowercase(), dir(&s.path).to_lowercase()];
+    for j in 0..n {
+        let s = &songs[ord.map_or(j, |o| o[j])];
+        lc_into(&mut f[0], &s.title);
+        lc_into(&mut f[1], &stem(&s.path));
+        lc_into(&mut f[2], &s.artist);
+        lc_into(&mut f[3], &s.album);
+        lc_into(&mut f[4], &s.genre);
+        lc_into(&mut f[5], &dir(&s.path));
         if !terms.iter().all(|w| f.iter().any(|x| x.contains(w))) {
             continue;
         }
@@ -189,8 +269,8 @@ pub fn search(queue: &[Arc<Song>], query: &str) -> Vec<usize> {
                 break;
             }
         }
-        hits.push((rank, i));
+        hits.push((rank, j));
     }
     hits.sort();
-    hits.into_iter().map(|h| h.1).collect()
+    hits.into_iter().map(|h| ord.map_or(h.1, |o| o[h.1])).collect()
 }

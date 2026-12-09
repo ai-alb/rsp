@@ -152,6 +152,7 @@ struct Agg {
     last: i64,
 }
 
+#[derive(Clone)]
 struct FolderRow {
     agg: Agg,
     art_song: Option<usize>,
@@ -195,6 +196,8 @@ pub struct App {
     folders: Vec<String>,
     songs: Vec<Arc<Song>>,
     hay: Vec<String>, // lowercase search text per song
+    title_ord: Arc<Vec<usize>>, // song indices in Title order, built once per `reload_songs`
+    grp: std::sync::Mutex<Vec<(Tab, Arc<Vec<(String, FolderRow)>>)>>, // group rows per tab with their lower case text, cleared by `reload_songs`
     sdir: Vec<String>, // parent folder of every song
     view: Vec<usize>, // indices into songs after filter + sort
     rows: Vec<Row>,   // what the library list shows (songs, or folders + songs in the Directory tab)
@@ -1635,6 +1638,8 @@ impl App {
             engine_probe: None,
             songs: vec![],
             hay: vec![],
+            title_ord: Arc::new(vec![]),
+            grp: std::sync::Mutex::new(vec![]),
             sdir: vec![],
             view: vec![],
             rows: vec![],
@@ -1885,6 +1890,9 @@ impl App {
             self.queue = fresh;
         }
         self.hay = self.songs.iter().map(|s| format!("{} {} {} {}", s.title, s.artist, s.album, s.path).to_lowercase()).collect();
+        // Title order and group rows depend only on the songs: built here, not on every search key
+        self.title_ord = Arc::new(qsort::order(&self.songs, QSort::Title, false, &self.stats, &self.added));
+        self.grp.lock().unwrap_or_else(|e| e.into_inner()).clear();
         crate::roman::set_japanese(&self.songs);
         self.sdir = self.songs.iter().map(|s| Path::new(&s.path).parent().map(|p| p.to_string_lossy().into_owned()).unwrap_or_default()).collect();
         {
@@ -2404,18 +2412,34 @@ impl App {
             }
             return v.into_iter().filter(|&i| terms.iter().all(|x| self.hay[i].contains(x))).map(Row::Song).collect();
         }
+        let table = self.group_table(t);
+        table.iter().filter(|(l, _)| terms.iter().all(|x| l.contains(x))).map(|(_, f)| Row::Folder(f.clone())).collect()
+    }
+
+    /// Every group row of tab `t` with its lower case `name sub` text. Built once per library (`grp`, cleared in `reload_songs`).
+    fn group_table(&self, t: Tab) -> Arc<Vec<(String, FolderRow)>> {
+        if let Some((_, r)) = self.grp.lock().unwrap_or_else(|e| e.into_inner()).iter().find(|(k, _)| *k == t) {
+            return r.clone();
+        }
+        let r = Arc::new(self.group_table_build(t));
+        self.grp.lock().unwrap_or_else(|e| e.into_inner()).push((t, r.clone()));
+        r
+    }
+
+    fn group_table_build(&self, t: Tab) -> Vec<(String, FolderRow)> {
+        let s = &self.songs;
+        let lc = |x: &str| x.to_lowercase();
         // key -> (songs, first song index). Like the HTML the songs are taken in the current sort order: the group's cover is
         // the first song that has a picture (`best`), its artist the first non-empty artist tag (`fa`).
         // v0.11e: always Title order (the HTML default; the exe's own default sort is Date modified), so the album row shows
         // the same cover / artist as the HTML
-        let sorted = qsort::order(&self.songs, QSort::Title, false, &self.stats, &self.added);
         // v0.11g: names are grouped without regard to case like the HTML (key = lower case, shown name = first song's tag)
         let ci = matches!(t, Tab::Albums | Tab::Artists | Tab::Genres);
         let mut m: HashMap<String, (usize, usize)> = HashMap::new();
         let mut disp: HashMap<String, &str> = HashMap::new();
         let mut best: HashMap<String, usize> = HashMap::new();
         let mut fa: HashMap<String, usize> = HashMap::new();
-        for i in sorted {
+        for &i in self.title_ord.iter() {
             let x = &s[i];
             let ks: Vec<&str> = if t == Tab::Artists || t == Tab::Genres {
                 // HTML artistParts / genreParts: a song counts for every name in its tag
@@ -2453,7 +2477,7 @@ impl App {
         }
         groups
             .into_iter()
-            .filter_map(|(lk, k, (n, first))| {
+            .map(|(lk, k, (n, first))| {
                 let name = Self::group_label(t, k);
                 let sub = match t {
                     Tab::Albums => {
@@ -2463,7 +2487,7 @@ impl App {
                     _ => plural(n),
                 };
                 let l = lc(&format!("{name} {sub}"));
-                terms.iter().all(|x| l.contains(x)).then(|| Row::Folder(FolderRow { agg: Agg::default(), art_song: Some(best.get(&lk).copied().unwrap_or(first)), name, sub, path: k.to_string(), recursive: false }))
+                (l, FolderRow { agg: Agg::default(), art_song: Some(best.get(&lk).copied().unwrap_or(first)), name, sub, path: k.to_string(), recursive: false })
             })
             .collect()
     }
