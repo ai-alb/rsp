@@ -154,6 +154,29 @@ pub fn artist(s: &str) -> Cow<'_, str> {
     Cow::Owned(parts(s).map(|p| show(p).into_owned()).collect::<Vec<_>>().join(", "))
 }
 
+/// English text for a whole artist tag (names split like `artist`, joined with "; "): your name, else the official name, else the
+/// romanization. Names without such a text stay as they are. First value: `None` when no name changed. Second value: an official
+/// lookup is still running (the caller waits a while, the answer then replaces the romanization).
+pub fn english_artist(s: &str) -> (Option<String>, bool) {
+    let (mut pend, mut changed) = (false, false);
+    let out: Vec<String> = parts(s)
+        .map(|p| {
+            let r = get(p); // also queues the official lookup
+            if crate::official::pending(p) {
+                pend = true;
+            }
+            match r {
+                Some(r) if r != p => {
+                    changed = true;
+                    r
+                }
+                _ => p.to_string(),
+            }
+        })
+        .collect();
+    (changed.then(|| out.join("; ")), pend)
+}
+
 /// Every artist name of the library: the cache keeps only these.
 pub fn used(songs: &[Arc<Song>]) -> HashSet<&str> {
     let mut out = HashSet::new();

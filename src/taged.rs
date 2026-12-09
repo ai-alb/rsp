@@ -307,6 +307,24 @@ impl App {
         while k < e.en_wait.len() {
             let (idx, t0) = e.en_wait[k];
             let orig = e.basic.get(idx).map(|f| f.orig.clone()).unwrap_or_default();
+            if idx == 1 || idx == 3 {
+                // Artist / Album artist: your name, the official name (waits for the lookup), else the romanization
+                let (en, pend) = crate::roman::english_artist(&orig);
+                if pend && t0.elapsed() <= Duration::from_secs(20) {
+                    k += 1;
+                    continue;
+                }
+                match en {
+                    Some(t) => {
+                        if let Some(f) = e.basic.get_mut(idx) {
+                            f.text = t;
+                        }
+                    }
+                    None => e.msg = Some("No English name known for this artist.".into()),
+                }
+                e.en_wait.remove(k);
+                continue;
+            }
             if let Some(en) = crate::trans::ask(&orig) {
                 if let Some(f) = e.basic.get_mut(idx) {
                     f.text = en;
@@ -501,10 +519,11 @@ impl App {
                         if lyp_pill(ui, &format!("taged_clr{i}"), pr, "Clear", f.clear, 12.0, true).clicked() {
                             f.clear = !f.clear;
                         }
-                    } else if i == 0 || i == 2 {
-                        // Title / Album: fill the box with the English text (nothing is written until Save tags)
+                    } else if i <= 3 {
+                        // Title / Artist / Album / Album artist: fill the box with the English text (nothing is written until Save tags)
                         let pr = egui::Rect::from_min_size(egui::pos2(area.right() - right_slot, top + 3.0), egui::vec2(right_slot, 26.0));
-                        if lyp_pill(ui, &format!("taged_en{i}"), pr, "English", false, 12.0, crate::trans::wants(&f.orig)).clicked() {
+                        let can_en = if i == 1 || i == 3 { crate::roman::english_artist(&f.orig).0.is_some() } else { crate::trans::wants(&f.orig) };
+                        if lyp_pill(ui, &format!("taged_en{i}"), pr, "English", false, 12.0, can_en).clicked() {
                             want_en = Some(i);
                         }
                     }

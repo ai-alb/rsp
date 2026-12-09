@@ -114,6 +114,11 @@ pub fn get(s: &str) -> Option<String> {
     None
 }
 
+/// True while the lookup of this name is still open: lookup on, a CJK artist name of the library, no answer yet, not paused.
+pub fn pending(s: &str) -> bool {
+    is_on() && !paused() && cjk(s) && crate::roman::is_artist(s) && sh().done.read().is_ok_and(|d| !d.contains_key(s))
+}
+
 fn paused() -> bool {
     sh().paused_until.lock().ok().and_then(|p| *p).is_some_and(|t| Instant::now() < t)
 }
