@@ -129,6 +129,65 @@ fn id3_text(d: &[u8]) -> String {
     s.trim().to_string()
 }
 
+/// Raw bytes of an ID3v2 text frame in encoding 0 when they are not plain ASCII (candidates for `fix_legacy`).
+fn enc0_raw(d: &[u8]) -> Option<Vec<u8>> {
+    if d.first() != Some(&0) {
+        return None;
+    }
+    let b: Vec<u8> = d[1..].iter().copied().take_while(|&c| c != 0).collect();
+    if b.is_ascii() {
+        None
+    } else {
+        Some(b)
+    }
+}
+
+/// ID3 encoding 0 means ISO-8859-1, but CJK libraries often hold GBK / Big5 / Shift-JIS / EUC-KR bytes there (and some taggers
+/// write UTF-8). `legacy` holds the raw bytes of the title / artist / album / genre (1..=4) that are not plain ASCII. Valid UTF-8
+/// is taken as UTF-8. The rest of the file is judged as one text (a short name alone is too ambiguous) by `chardetng`; only a
+/// CJK multi-byte answer is used, anything else keeps the Latin-1 text. A field that does not decode cleanly keeps Latin-1 too.
+fn fix_legacy(info: &mut Info, legacy: &[(u8, Vec<u8>)]) {
+    if legacy.is_empty() {
+        return;
+    }
+    let mut rest: Vec<&(u8, Vec<u8>)> = Vec::new();
+    for l in legacy {
+        match std::str::from_utf8(&l.1) {
+            Ok(t) => set_field(info, l.0, t.trim().to_string()),
+            Err(_) => rest.push(l),
+        }
+    }
+    if rest.is_empty() {
+        return;
+    }
+    let mut det = chardetng::EncodingDetector::new(chardetng::Iso2022JpDetection::Deny);
+    for (i, l) in rest.iter().enumerate() {
+        det.feed(&l.1, i + 1 == rest.len());
+    }
+    let enc = det.guess(None, chardetng::Utf8Detection::Deny);
+    let cjk = [encoding_rs::GBK, encoding_rs::GB18030, encoding_rs::BIG5, encoding_rs::SHIFT_JIS, encoding_rs::EUC_JP, encoding_rs::EUC_KR];
+    if !cjk.contains(&enc) {
+        return;
+    }
+    for l in rest {
+        let (t, _) = enc.decode_without_bom_handling(&l.1);
+        // an ID3v1 field cut at 30 bytes can end inside a character
+        let t = t.trim_end_matches('\u{FFFD}').trim();
+        if !t.contains('\u{FFFD}') {
+            set_field(info, l.0, t.to_string());
+        }
+    }
+}
+
+fn set_field(info: &mut Info, which: u8, v: String) {
+    match which {
+        1 => info.title = v,
+        2 => info.artist = v,
+        3 => info.album = v,
+        _ => info.genre = v,
+    }
+}
+
 fn utf16(b: &[u8], be_default: bool) -> String {
     let mut be = be_default;
     let mut b = b;
@@ -150,6 +209,7 @@ fn mp3(r: &mut Rd) -> Option<Info> {
     let mut info = Info::default();
     let mut audio = 0u64;
     let has_v2 = r.head.starts_with(b"ID3");
+    let mut legacy: Vec<(u8, Vec<u8>)> = Vec::new();
     if has_v2 {
         let h = r.get(0, 10)?;
         let (ver, flags) = (h[3], h[5]);
@@ -162,7 +222,7 @@ fn mp3(r: &mut Rd) -> Option<Info> {
             return None;
         }
         audio = end + if flags & 0x10 != 0 { 10 } else { 0 };
-        id3v2(r, ver, flags, end, &mut info)?;
+        id3v2(r, ver, flags, end, &mut info, &mut legacy)?;
     } else if r.size >= 128 {
         // ID3v1 only when there is no ID3v2 (lofty's primary tag is the ID3v2 one)
         let t = r.get(r.size - 128, 128)?;
@@ -173,6 +233,12 @@ fn mp3(r: &mut Rd) -> Option<Info> {
             info.title = f(3, 33);
             info.artist = f(33, 63);
             info.album = f(63, 93);
+            for (w, a, b) in [(1u8, 3usize, 33usize), (2, 33, 63), (3, 63, 93)] {
+                let raw: Vec<u8> = t[a..b].iter().copied().take_while(|&c| c != 0).collect();
+                if !raw.is_ascii() {
+                    legacy.push((w, raw));
+                }
+            }
             info.year = year_of(&f(93, 97));
             if t[125] == 0 && t[126] != 0 {
                 info.track = t[126] as u32;
@@ -182,11 +248,12 @@ fn mp3(r: &mut Rd) -> Option<Info> {
             }
         }
     }
+    fix_legacy(&mut info, &legacy);
     info.dur = mp3_dur(r, audio)?;
     Some(info)
 }
 
-fn id3v2(r: &mut Rd, ver: u8, flags: u8, end: u64, info: &mut Info) -> Option<()> {
+fn id3v2(r: &mut Rd, ver: u8, flags: u8, end: u64, info: &mut Info, legacy: &mut Vec<(u8, Vec<u8>)>) -> Option<()> {
     let mut pos = 10u64;
     if flags & 0x40 != 0 {
         let h = r.get(10, 4)?;
@@ -231,6 +298,18 @@ fn id3v2(r: &mut Rd, ver: u8, flags: u8, end: u64, info: &mut Info) -> Option<()
             }
             let d = r.get(ds, (fs as usize).min(2048))?;
             let txt = id3_text(&d);
+            let unset = match which {
+                1 => info.title.is_empty(),
+                2 => info.artist.is_empty(),
+                3 => info.album.is_empty(),
+                4 => info.genre.is_empty(),
+                _ => false,
+            };
+            if unset {
+                if let Some(raw) = enc0_raw(&d) {
+                    legacy.push((which, raw));
+                }
+            }
             match which {
                 1 => {
                     if info.title.is_empty() {
