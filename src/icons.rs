@@ -127,7 +127,7 @@ pub fn paint(p: &egui::Painter, c: Pos2, size: f32, name: &str, ink: Color32) {
         Ok(egui::load::TexturePoll::Ready { texture }) => {
             p.image(texture.id, rect, Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0)), ink);
         }
-        Ok(_) => p.ctx().request_repaint(),
+        Ok(_) => crate::app::rp(p.ctx()),
         Err(_) => {}
     }
 }
@@ -146,7 +146,7 @@ pub fn texture(ctx: &egui::Context, name: &str, size: f32) -> Option<egui::Textu
     match img.load_for_size(ctx, sz) {
         Ok(egui::load::TexturePoll::Ready { texture }) => Some(texture.id),
         Ok(_) => {
-            ctx.request_repaint();
+            crate::app::rp(ctx);
             None
         }
         Err(_) => None,
@@ -168,6 +168,6 @@ pub fn paint_rot(p: &egui::Painter, c: Pos2, size: f32, name: &str, ink: Color32
 
 /// Angle of an icon spinning once per second (HTML rspin: 1 s linear infinite).
 pub fn spin_angle(ctx: &egui::Context) -> f32 {
-    ctx.request_repaint();
+    crate::app::rp(ctx);
     (ctx.input(|i| i.time) % 1.0) as f32 * std::f32::consts::TAU
 }

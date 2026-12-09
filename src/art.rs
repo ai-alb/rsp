@@ -141,7 +141,7 @@ impl ArtCache {
                 }
             }
             drop(m);
-            ctx.request_repaint();
+            crate::app::rp(ctx);
         }
         let mut m = self.map.borrow_mut();
         if m.len() > 900 {
@@ -391,7 +391,7 @@ fn worker(shared: Arc<Shared>, tx: std::sync::mpsc::Sender<Done>, wtx: Sender<(S
         let _busy = if req.full { Some(Busy(shared.clone())) } else { None }; // counted at pop time; released when this pass ends, even on a panic
         let img = load_safe(conn.as_ref(), &wtx, &mut covers, &req);
         let _ = tx.send(Done { key: req.key, img });
-        ctx.request_repaint();
+        crate::app::rp(&ctx);
     }
 }
 

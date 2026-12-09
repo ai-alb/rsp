@@ -1798,14 +1798,14 @@ impl App {
         crate::trans::seed_official(db::off_load(&app.db));
         {
             let c = cc.egui_ctx.clone();
-            crate::trans::set_repaint(Box::new(move || c.request_repaint())); // a finished translation needs a redraw
+            crate::trans::set_repaint(Box::new(move || rp(&c))); // a finished translation needs a redraw
         }
         crate::roman::over_load();
         crate::official::set_on(db::get_setting(&app.db, "official").as_deref() != Some("0"));
         crate::official::seed(db::official_load(&app.db));
         {
             let c = cc.egui_ctx.clone();
-            crate::official::set_repaint(Box::new(move || c.request_repaint())); // a finished lookup needs a redraw
+            crate::official::set_repaint(Box::new(move || rp(&c))); // a finished lookup needs a redraw
         }
         crate::jadict::load_bg(&cc.egui_ctx);
         app.reload_songs();

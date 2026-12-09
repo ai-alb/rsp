@@ -156,7 +156,7 @@ pub fn draw_fav(ctx: &egui::Context, fx: &FavFx, now: f64) -> bool {
     if t >= dur {
         return false;
     }
-    ctx.request_repaint();
+    crate::app::rp(ctx);
     // one fixed raster size (a little above the largest scale), so the texture is not rebuilt every frame
     let Some(tex) = crate::icons::texture(ctx, "heartf", (fx.size * 1.4).ceil()) else { return true };
     let painter = ctx.layer_painter(LayerId::new(Order::Tooltip, Id::new("fav_fx")));
@@ -304,7 +304,7 @@ impl ArtFx {
             self.flash = None;
             return;
         }
-        ctx.request_repaint();
+        crate::app::rp(ctx);
         let p = bez(EASE_Q, t / 600.0);
         let (i, u) = seg(p, &[0.0, 0.3, 1.0], &[None, None]);
         let op = lerp([0.0, 1.0, 0.0][i], [0.0, 1.0, 0.0][i + 1], u);
