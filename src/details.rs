@@ -444,8 +444,9 @@ impl App {
                     }
                 }
                 // time axis under the spectrogram (the picture covers the whole song)
-                if d.dur > 0.0 {
-                    let step = [10.0f32, 30.0, 60.0, 120.0, 300.0, 600.0, 1800.0].into_iter().find(|s| d.dur / s <= 7.0).unwrap_or(3600.0);
+                if d.dur > 0.0 && d.dur.is_finite() {
+                    // step grows in whole hours past the table, so a corrupt huge duration still gives at most ~8 ticks
+                    let step = [10.0f32, 30.0, 60.0, 120.0, 300.0, 600.0, 1800.0].into_iter().find(|s| d.dur / s <= 7.0).unwrap_or_else(|| (d.dur / 7.0 / 3600.0).ceil().max(1.0) * 3600.0);
                     let mut t = 0.0f32;
                     while t <= d.dur {
                         let x = sr.left() + t / d.dur * qw;
