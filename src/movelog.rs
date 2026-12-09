@@ -36,6 +36,22 @@ pub(crate) fn rp_after(ctx: &egui::Context, d: Duration) {
     }
 }
 
+/// Present mode follows the window move (user 2026-12-09, R145): while the system moves the window the swap chain presents without
+/// the vblank wait (`AutoNoVsync`), after the move it waits again (`AutoVsync`, the eframe default). Called at the start of every frame;
+/// `logic` runs before `ui`, so the flag change that ends a move is seen in the same frame. The surface is reconfigured only when the mode changes.
+fn present_sync(frame: &mut eframe::Frame) {
+    use eframe::wgpu::PresentMode;
+    let Some(mut cfg) = frame.wgpu_surface_config() else { return };
+    let want = if egui_winit::SYSTEM_MOVE.load(Relaxed) { PresentMode::AutoNoVsync } else { PresentMode::AutoVsync };
+    if cfg.present_mode != want {
+        cfg.present_mode = want;
+        frame.set_wgpu_surface_config(cfg);
+    }
+    MV_NOVSYNC.store(want == PresentMode::AutoNoVsync, Relaxed);
+}
+
+static MV_NOVSYNC: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false); // last mode asked by `present_sync` (move.log only)
+
 static UI_US: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 
 /// Measures how long `ui` takes (stored when it ends).
@@ -70,7 +86,7 @@ impl App {
         if moving {
             if self.mv_buf.len() < 3000 {
                 let ui_ms = UI_US.load(std::sync::atomic::Ordering::Relaxed) as f64 / 1000.0;
-                self.mv_buf.push(format!("dt {dt:.1} ms, previous ui {ui_ms:.1} ms, playing {}, muted {}", self.engine.as_ref().is_some_and(|e| e.is_playing()), egui_winit::SYSTEM_MOVE.load(Relaxed)));
+                self.mv_buf.push(format!("dt {dt:.1} ms, previous ui {ui_ms:.1} ms, playing {}, muted {}, novsync {}", self.engine.as_ref().is_some_and(|e| e.is_playing()), egui_winit::SYSTEM_MOVE.load(Relaxed), MV_NOVSYNC.load(Relaxed)));
             }
             ctx.request_repaint_after(Duration::from_millis(250)); // a frame after the move ends writes the file
         } else if !self.mv_buf.is_empty() {
