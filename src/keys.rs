@@ -446,3 +446,29 @@ fn kb_ring(ui: &egui::Ui, rect: egui::Rect) {
     ui.painter().rect_filled(rect, 4.0, egui::Color32::from_white_alpha(14));
     ui.painter().rect_stroke(rect, 4.0, egui::Stroke::new(2.0, ACCENT), egui::StrokeKind::Inside);
 }
+
+/// Escape for a dialog that holds typed text. While an input method (IME, CJK typing) is composing, Escape only ends the
+/// composition: it does not close the dialog. The key press is always consumed. `id` names the dialog.
+fn esc_key(ctx: &egui::Context, id: &str) -> bool {
+    let now = ctx.input(|i| i.time);
+    let key = egui::Id::new(("esc_ime", id));
+    if ctx.input(|i| i.events.iter().any(|e| matches!(e, egui::Event::Ime(_)))) {
+        ctx.data_mut(|d| d.insert_temp(key, now));
+    }
+    let esc = ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape));
+    let last = ctx.data(|d| d.get_temp::<f64>(key)).unwrap_or(-10.0);
+    esc && now - last > 0.3
+}
+
+/// A dialog with unsaved work does not close on the first request: this returns false then (the caller tells the user). The same
+/// request again, with nothing changed since (`sig` = a summary of the work), closes. Nothing unsaved (`dirty` false) closes at once.
+fn close_ok(ctx: &egui::Context, id: &str, dirty: bool, sig: String) -> bool {
+    let key = egui::Id::new(("close_warn", id));
+    let warned = ctx.data(|d| d.get_temp::<String>(key));
+    if !dirty || warned.as_deref() == Some(sig.as_str()) {
+        ctx.data_mut(|d| d.remove::<String>(key));
+        return true;
+    }
+    ctx.data_mut(|d| d.insert_temp(key, sig));
+    false
+}

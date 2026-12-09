@@ -53,6 +53,7 @@ struct TagFind {
     work: Option<TfWork>,
     save: Option<Receiver<TagDone>>,
     msg: Option<String>,
+    touched: bool, // many songs: the user checked, unchecked or typed in the review list
 }
 
 fn tf_norm(s: &str) -> String {
@@ -162,6 +163,7 @@ fn tf_new(single: bool, paths: Vec<String>, cur: Vec<Option<[String; 5]>>, prov:
         work: None,
         save: None,
         msg: None,
+        touched: false,
     }
 }
 
@@ -295,6 +297,7 @@ impl App {
         let bh = (screen.height() - 32.0).min(720.0).max(100.0);
         let bx = egui::Rect::from_center_size(screen.center(), egui::vec2(bw, bh));
         let (mut close, mut do_apply, mut do_write, mut toggle_all, mut do_search) = (false, false, false, false, false);
+        let mut touched = false;
         let mut new_prov: Option<usize> = None;
         let amber = egui::Color32::from_rgb(255, 176, 64);
         egui::Area::new(egui::Id::new("tagfind")).order(egui::Order::Tooltip).fixed_pos(screen.min).constrain(false).show(ctx, |ui| {
@@ -492,7 +495,9 @@ impl App {
                         }
                         let top = area.top() + y;
                         let cb = egui::Rect::from_min_size(egui::pos2(area.left(), top + 6.0), egui::vec2(24.0, 24.0));
-                        ui.put(cb, egui::Checkbox::without_text(&mut r.on));
+                        if ui.put(cb, egui::Checkbox::without_text(&mut r.on)).changed() {
+                            touched = true;
+                        }
                         let sh = tf_shown(r, &use_f);
                         let mut line = 0.0f32;
                         for k in 0..5 {
@@ -505,7 +510,11 @@ impl App {
                             let g = art_line(ui, &format!("{mark}{}: {cur}", TF_NAMES[k]), egui::FontId::proportional(13.0), MUTED, ow);
                             ui.painter().galley(egui::pos2(area.left() + 32.0, ry + 16.0 - g.size().y / 2.0), g, egui::Color32::WHITE);
                             let fr = egui::Rect::from_min_size(egui::pos2(area.left() + 32.0 + ow + 8.0, ry), egui::vec2((w - 32.0 - ow - 8.0).max(60.0), 32.0));
+                            let before = r.new[k].clone();
                             art_field(ui, fr, &format!("tf_f{i}_{k}"), &mut r.new[k], "");
+                            if r.new[k] != before {
+                                touched = true;
+                            }
                             line += 1.0;
                         }
                         ui.painter().hline(area.left()..=area.right(), top + h - 2.0, egui::Stroke::new(1.0, LYP_LINE));
@@ -549,6 +558,9 @@ impl App {
                 return;
             }
         }
+        if touched || toggle_all {
+            p.touched = true;
+        }
         if toggle_all {
             let any_off = p.rows.iter().any(|r| !r.on);
             for r in p.rows.iter_mut() {
@@ -579,11 +591,15 @@ impl App {
                 p.msg = None;
             }
         }
-        if ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape)) {
+        if esc_key(ctx, "tf") {
             close = true;
         }
         if close && !saving {
-            return;
+            let sig: String = p.rows.iter().map(|r| format!("{}{}\u{2}", r.on, r.new.join("\u{1}"))).collect();
+            if close_ok(ctx, "tf", !p.single && p.touched && p.rows.iter().any(|r| r.on), sig) {
+                return;
+            }
+            self.say("Checks and edits not written yet. Close again to discard them, or Write.");
         }
         self.tf = Some(p);
     }

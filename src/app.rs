@@ -4934,7 +4934,7 @@ impl eframe::App for App {
                 }
                 // right-click anywhere on the lyrics goes straight to the player (phone: the player view; wide: leave the lyrics pane)
                 let ly_bg = ui.interact(q_area, ui.make_persistent_id("ly_bg"), egui::Sense::hover());
-                if ly_bg.contains_pointer() && ctx.input(|i| i.pointer.button_clicked(egui::PointerButton::Secondary)) {
+                if ly_bg.contains_pointer() && self.lyed.is_none() && ctx.input(|i| i.pointer.button_clicked(egui::PointerButton::Secondary)) {
                     if phone {
                         self.pview = 1;
                     } else {

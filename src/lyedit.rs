@@ -7,6 +7,7 @@ struct LyEd {
     path: String,
     title: String,
     text: String,
+    orig: String,     // the text when the editor opened (what is on disk): differs = unsaved edits
     area: egui::Rect, // the right pane of this frame (set by lyrics_pane)
     right: f32,       // right limit of the title (left edge of the pane switch)
     seen: bool,       // lyrics_pane ran this frame; without it the editor closes
@@ -14,6 +15,9 @@ struct LyEd {
     stamp: bool,      // stamp the cursor line before the box is drawn
     follow: bool,     // scroll the cursor into view
 }
+
+/// Unsaved text of an editor that had to close (the lyrics pane went away): path and text. `lyed_open` of the same song restores it.
+static LYED_KEEP: std::sync::Mutex<Option<(String, String)>> = std::sync::Mutex::new(None);
 
 /// `[mm:ss.xx]` in front of the cursor's line (replacing stamps already there); returns the new cursor (char index).
 fn lyed_stamp(text: &mut String, cursor: usize, secs: f64) -> usize {
@@ -46,8 +50,20 @@ impl App {
         let Some(s) = self.cur.and_then(|i| self.queue.get(i)).cloned() else { return };
         let stem = std::path::Path::new(&s.path).file_stem().map(|x| x.to_string_lossy().into_owned()).unwrap_or_default();
         let title = if s.title.is_empty() { stem } else { s.title.clone() };
-        let text = crate::lyrics::read_text(&s.path, db::get_setting(&self.db, &format!("lrc:{}", s.path)));
-        self.lyed = Some(LyEd { path: s.path.clone(), title, text: text.replace("\r\n", "\n"), area: egui::Rect::NOTHING, right: 0.0, seen: true, focus: true, stamp: false, follow: false });
+        let orig = crate::lyrics::read_text(&s.path, db::get_setting(&self.db, &format!("lrc:{}", s.path))).replace("\r\n", "\n");
+        let mut text = orig.clone();
+        let kept = LYED_KEEP.lock().ok().and_then(|mut g| g.take());
+        let mut restored = false;
+        if let Some((p, t)) = kept {
+            if p == s.path && t != orig {
+                text = t;
+                restored = true;
+            }
+        }
+        self.lyed = Some(LyEd { path: s.path.clone(), title, text, orig, area: egui::Rect::NOTHING, right: 0.0, seen: true, focus: true, stamp: false, follow: false });
+        if restored {
+            self.say("Unsaved lyrics from before are back. Save to keep them.");
+        }
     }
 
     /// Writes `<song>.lrc` (the app database when the folder is read-only) and refreshes everything that shows lyrics.
@@ -125,7 +141,13 @@ impl App {
     fn lyed_ui(&mut self, ctx: &egui::Context) {
         let Some(mut e) = self.lyed.take() else { return };
         if !std::mem::take(&mut e.seen) {
-            return; // the lyrics pane is not showing: the editor closes
+            // the lyrics pane is not showing: the editor closes; unsaved text waits for the next "Edit lyrics" of this song
+            if e.text.replace("\r\n", "\n") != e.orig {
+                if let Ok(mut g) = LYED_KEEP.lock() {
+                    *g = Some((e.path.clone(), e.text.clone()));
+                }
+            }
+            return;
         }
         let r = e.area;
         if r.width() < 40.0 || r.height() < 40.0 {
@@ -134,7 +156,8 @@ impl App {
         }
         let secs = self.engine.as_ref().map_or(0.0, |x| x.position());
         let fid = egui::Id::new("lyed_text");
-        let (k_stamp, k_save, k_esc) = ctx.input_mut(|i| (i.consume_key(egui::Modifiers::COMMAND, egui::Key::Enter), i.consume_key(egui::Modifiers::COMMAND, egui::Key::S), i.consume_key(egui::Modifiers::NONE, egui::Key::Escape)));
+        let (k_stamp, k_save) = ctx.input_mut(|i| (i.consume_key(egui::Modifiers::COMMAND, egui::Key::Enter), i.consume_key(egui::Modifiers::COMMAND, egui::Key::S)));
+        let k_esc = esc_key(ctx, "lyed"); // not while CJK typing is composing
         if k_stamp {
             e.stamp = true;
         }
@@ -268,7 +291,14 @@ impl App {
                 }
                 self.lyed = Some(e);
             }
-            4 => {}
+            4 => {
+                // Cancel / Esc: edits that are not saved ask once
+                let dirty = e.text.replace("\r\n", "\n") != e.orig;
+                if !close_ok(ctx, "lyed", dirty, e.text.clone()) {
+                    self.say("Lyrics not saved yet. Press Cancel or Esc again to discard them, or Save.");
+                    self.lyed = Some(e);
+                }
+            }
             _ => self.lyed = Some(e),
         }
     }

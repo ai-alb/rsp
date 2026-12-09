@@ -698,7 +698,7 @@ impl App {
             e.extras.push(TagExtra { key: k, label: l, orig: Vec::new(), vals: vec![String::new()], removed: false, songs: 0 });
             e.add_open = false;
         }
-        if ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape)) {
+        if esc_key(ctx, "taged") {
             if e.add_open {
                 e.add_open = false;
             } else {
@@ -709,7 +709,11 @@ impl App {
             taged_save(ctx, &mut e);
         }
         if close && !saving {
-            return; // a save in progress cannot be closed away
+            let sig: String = e.basic.iter().map(|f| format!("{}\u{1}{}\u{2}", f.text, f.clear)).chain(e.extras.iter().map(|x| format!("{}\u{1}{}\u{2}", x.vals.join("\u{3}"), x.removed))).collect();
+            if close_ok(ctx, "taged", !taged_edit(&e).set.is_empty(), sig) {
+                return; // a save in progress cannot be closed away
+            }
+            self.say("Tags not saved yet. Close again to discard them, or Save tags.");
         }
         self.taged = Some(e);
     }

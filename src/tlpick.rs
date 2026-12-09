@@ -24,6 +24,7 @@ struct TlPick {
     rows: Vec<TlRow>,
     save: Option<Receiver<TagDone>>,
     msg: Option<String>,
+    touched: bool, // the user checked, unchecked or typed in the list, or the rows came from pasted LLM text
 }
 
 /// What would be written for one row: only fields that need translation, have an English text and differ from the original.
@@ -154,7 +155,7 @@ impl App {
         if bad > 0 {
             self.say(&format!("{} song{} to change{skipped}", rows.len(), if rows.len() == 1 { "" } else { "s" }));
         }
-        self.tlp = Some(TlPick { rows, save: None, msg: None });
+        self.tlp = Some(TlPick { rows, save: None, msg: None, touched: true });
         ctx.request_repaint();
         Ok(())
     }
@@ -175,7 +176,7 @@ impl App {
             self.say("No Korean, Chinese or Japanese titles, albums or artists in these songs");
             return;
         }
-        self.tlp = Some(TlPick { rows, save: None, msg: None });
+        self.tlp = Some(TlPick { rows, save: None, msg: None, touched: false });
         ctx.request_repaint();
     }
 
@@ -257,6 +258,7 @@ impl App {
         let bh = (screen.height() - 32.0).min(720.0).max(100.0);
         let bx = egui::Rect::from_center_size(screen.center(), egui::vec2(bw, bh));
         let (mut close, mut do_write, mut toggle_all) = (false, false, false);
+        let mut touched = false;
         let amber = egui::Color32::from_rgb(255, 176, 64);
         egui::Area::new(egui::Id::new("tlpick")).order(egui::Order::Foreground).fixed_pos(screen.min).constrain(false).show(ctx, |ui| {
             ui.allocate_rect(screen, egui::Sense::click_and_drag());
@@ -335,7 +337,9 @@ impl App {
                     }
                     let top = area.top() + y;
                     let cb = egui::Rect::from_min_size(egui::pos2(area.left(), top + 6.0), egui::vec2(24.0, 24.0));
-                    ui.put(cb, egui::Checkbox::without_text(&mut r.on));
+                    if ui.put(cb, egui::Checkbox::without_text(&mut r.on)).changed() {
+                        touched = true;
+                    }
                     let mut line = 0.0f32;
                     let wants3 = tlp_show(r);
                     for field in 0..3 {
@@ -364,6 +368,7 @@ impl App {
                         let changed = *text != before;
                         if changed {
                             *settled = true; // typed by hand: the translation must not overwrite it
+                            touched = true;
                         }
                         if changed && field < 2 {
                             r.st[field] = 3;
@@ -375,6 +380,9 @@ impl App {
                 }
             });
         });
+        if touched || toggle_all {
+            p.touched = true;
+        }
         if toggle_all {
             let any_off = p.rows.iter().any(|r| !r.on);
             for r in p.rows.iter_mut() {
@@ -405,11 +413,15 @@ impl App {
                 p.msg = None;
             }
         }
-        if ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape)) {
+        if esc_key(ctx, "tlp") {
             close = true;
         }
         if close && !saving {
-            return;
+            let sig: String = p.rows.iter().map(|r| format!("{}{}\u{1}{}\u{1}{}\u{2}", r.on, r.et, r.ea, r.ear)).collect();
+            if close_ok(ctx, "tlp", p.touched && p.rows.iter().any(|r| r.on && !tlp_edit(r).is_empty()), sig) {
+                return;
+            }
+            self.say("Checks and edits not written yet. Close again to discard them, or Write.");
         }
         self.tlp = Some(p);
     }
