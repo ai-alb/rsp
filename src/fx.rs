@@ -44,7 +44,7 @@ fn seg(p: f32, offs: &[f32], eases: &[Option<[f32; 4]>]) -> (usize, f32) {
 
 // ---------------------------------------------------------------- volume wheel
 
-/// HTML volWheel: every wheel event is normalised to px (100 = one notch); speed = px in the last 200 ms; past ~7 notches/s the step grows (x25 cap).
+/// HTML volWheel: every wheel event is normalised to px (100 = one notch, 1 % of the volume); speed = px in the last 200 ms; past ~7 notches/s the step grows (x25 cap).
 pub struct VolWheel {
     h: Vec<(f64, f32)>,
     dir: f32,
@@ -72,7 +72,7 @@ impl VolWheel {
         let sum: f32 = self.h.iter().map(|x| x.1).sum();
         let speed = sum / 200.0 * 10.0; // notches per second
         let mult = 1.0 + 24.0f32.min(((speed - 7.0).max(0.0) / 3.5).powf(1.6));
-        -raw / 100.0 * 0.05 * mult
+        -raw / 100.0 * 0.01 * mult
     }
 }
 

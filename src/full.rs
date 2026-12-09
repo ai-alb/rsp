@@ -175,7 +175,7 @@ impl App {
         }
         type Sec = (&'static str, &'static [It]);
         const LEFT: [Sec; 2] = [
-            ("Playback", &[It::A(Act::Play), It::A(Act::Next), It::A(Act::Prev), It::F("Wheel over player", "Volume"), It::F("Ctrl + wheel", "Volume in 1 % steps"), It::A(Act::LyrPrev), It::A(Act::LyrNext)]),
+            ("Playback", &[It::A(Act::Play), It::A(Act::Next), It::A(Act::Prev), It::F("Wheel over player", "Volume in 1 % steps"), It::F("Ctrl + wheel", "Volume in 5 % steps"), It::A(Act::LyrPrev), It::A(Act::LyrNext)]),
             ("Queue pane", &[It::A(Act::Pane), It::F("Drag grip", "Rearrange a song"), It::A(Act::Remove), It::F("Right-click", "Song menu")]),
         ];
         const RIGHT: [Sec; 2] = [

@@ -5738,8 +5738,8 @@ impl eframe::App for App {
                         egui::MouseWheelUnit::Line => 100.0,
                         egui::MouseWheelUnit::Page => 400.0,
                     };
-                    // egui: up = positive; HTML raw: down = positive. Ctrl = fine steps of 1 % per notch, no speed-up (user)
-                    let dv = if modifiers.ctrl { delta.y * px / 100.0 * 0.01 } else { self.volw.step(-delta.y * px, now_s * 1000.0) };
+                    // egui: up = positive; HTML raw: down = positive. Wheel = 1 % per notch; Ctrl = 5 % per notch, no speed-up (user)
+                    let dv = if modifiers.ctrl { delta.y * px / 100.0 * 0.05 } else { self.volw.step(-delta.y * px, now_s * 1000.0) };
                     let v = (self.volume + dv).clamp(0.0, 1.0);
                     self.volume = v;
                     if v > 0.0 {
