@@ -33,7 +33,7 @@ encoding_rs = "0.8" # decode the guessed charset
 ureq = { version = "3", default-features = false, features = ["native-tls"] }
 musixmatch-inofficial = { version = "0.5", default-features = false, features = ["native-tls"] }
 pinyin = { version = "0.11", default-features = false, features = ["plain"] } # offline Chinese romanization (chinese.rs)
-lindera = { version = "7.3", default-features = false, features = ["mmap"] } # Japanese word split + kanji readings (japanese.rs); dictionary downloaded at run time (jadict.rs)
+lindera = { version = "7.3", default-features = false, features = ["mmap"] } # Japanese word split + kanji readings (japanese.rs); a dictionary already installed in the data folder is loaded (jadict.rs), nothing is downloaded
 tokio = { version = "1", default-features = false, features = ["rt", "rt-multi-thread", "net", "time", "sync"] }
 
 [target.'cfg(windows)'.dependencies]

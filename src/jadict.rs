@@ -33,7 +33,7 @@ pub fn installed() -> bool {
     dir().join("dict.words").is_file()
 }
 
-/// Loads an installed dictionary in the background. `done` runs after a successful load.
+/// Loads an installed dictionary in the background.
 pub fn load_bg(ctx: &egui::Context) {
     if !installed() || crate::japanese::has_dictionary() || BUSY.swap(true, Ordering::Relaxed) {
         return;

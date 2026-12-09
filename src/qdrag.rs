@@ -27,20 +27,33 @@ impl Anim {
     }
 }
 
-/// CSS `ease-out` = cubic-bezier(0, 0, .58, 1): solve x(t) = x by bisection, return y(t).
+/// CSS `ease-out` = cubic-bezier(0, 0, .58, 1). Solved by bisection once into a table, then read with linear interpolation.
 fn ease_out(x: f32) -> f32 {
-    let (mut lo, mut hi) = (0.0f32, 1.0f32);
-    for _ in 0..24 {
-        let t = (lo + hi) / 2.0;
-        let bx = 3.0 * (1.0 - t) * t * t * 0.58 + t * t * t;
-        if bx < x {
-            lo = t;
-        } else {
-            hi = t;
+    const N: usize = 128;
+    static TABLE: std::sync::OnceLock<[f32; N + 1]> = std::sync::OnceLock::new();
+    let table = TABLE.get_or_init(|| {
+        let mut out = [0.0f32; N + 1];
+        for (i, slot) in out.iter_mut().enumerate() {
+            let x = i as f32 / N as f32;
+            let (mut lo, mut hi) = (0.0f32, 1.0f32);
+            for _ in 0..24 {
+                let t = (lo + hi) / 2.0;
+                let bx = 3.0 * (1.0 - t) * t * t * 0.58 + t * t * t;
+                if bx < x {
+                    lo = t;
+                } else {
+                    hi = t;
+                }
+            }
+            let t = (lo + hi) / 2.0;
+            *slot = 3.0 * (1.0 - t) * t * t + t * t * t;
         }
-    }
-    let t = (lo + hi) / 2.0;
-    3.0 * (1.0 - t) * t * t + t * t * t
+        out
+    });
+    let p = x.clamp(0.0, 1.0) * N as f32;
+    let i = (p as usize).min(N - 1);
+    let f = p - i as f32;
+    table[i] + (table[i + 1] - table[i]) * f
 }
 
 struct Settle {

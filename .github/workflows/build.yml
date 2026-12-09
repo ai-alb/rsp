@@ -49,11 +49,6 @@ jobs:
           git add build.log sha.txt
           git commit -qm "build log for $GITHUB_SHA"
           git push -f "https://x-access-token:${GH_TOKEN}@github.com/${GITHUB_REPOSITORY}.git" buildlog
-      - uses: actions/upload-artifact@v4
-        with:
-          name: rsplayer-windows
-          path: target/release/rsmus.exe
-          retention-days: 1   # the exe lives in release `latest`; artifacts would only fill the storage quota
       - name: Publish release (tag = version of RELEASE_NOTES.md)
         shell: bash
         env:
