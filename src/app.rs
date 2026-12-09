@@ -923,8 +923,6 @@ fn row_rb(ui: &egui::Ui, rect: egui::Rect, id: impl std::hash::Hash + std::fmt::
     if scanning { resp } else { resp.on_hover_cursor(egui::CursorIcon::PointingHand).tip("Rescan this folder") }
 }
 
-/// Cover (or placeholder / folder icon), title and subtitle of a list row (.row: gap 12, padding-right 44, no length column).
-#[allow(clippy::too_many_arguments)]
 /// HTML hl(): byte ranges of `text` that contain a typed word (case-insensitive, merged so overlaps never nest).
 fn hl_ranges(text: &str, terms: &[String]) -> Vec<(usize, usize)> {
     if terms.is_empty() {
@@ -961,6 +959,7 @@ fn hl_ranges(text: &str, terms: &[String]) -> Vec<(usize, usize)> {
 
 /// Paints `text` with the typed words (only inside its first `hl_len` bytes) in `mark` colour (HTML `mark{color:var(--g)}`).
 /// `pos` = left, vertical centre, like `Painter::text` with LEFT_CENTER.
+#[allow(clippy::too_many_arguments)]
 fn hl_text(p: &egui::Painter, pos: egui::Pos2, text: &str, hl_from: usize, hl_len: usize, terms: &[String], font: egui::FontId, col: egui::Color32, mark: egui::Color32, max_w: f32) {
     let hl_len = hl_len.min(text.len());
     let ranges: Vec<(usize, usize)> = if hl_len > hl_from && text.is_char_boundary(hl_len) && text.is_char_boundary(hl_from) { hl_ranges(&text[hl_from..hl_len], terms).into_iter().map(|(a, b)| (a + hl_from, b + hl_from)).collect() } else { vec![] };
@@ -1017,6 +1016,8 @@ fn song_sub(s: &Song, terms: &[String]) -> (String, usize) {
     (out, hl_len)
 }
 
+/// Cover (or placeholder / folder icon), title and subtitle of a list row (.row: gap 12, padding-right 44, no length column).
+#[allow(clippy::too_many_arguments)]
 fn row_draw(ui: &egui::Ui, rect: egui::Rect, thumb_x: f32, text_x: f32, title: &str, sub: &str, playing: bool, folder: bool, art: Option<&egui::TextureHandle>) {
     row_draw_p(ui, rect, thumb_x, text_x, title, sub, playing, folder, art, 44.0, &[], 0, 0);
 }
@@ -3476,7 +3477,7 @@ impl App {
                     if let Some(e) = &self.engine {
                         e.set_volume(v);
                     }
-                    self.put("volume", &v.to_string());
+                    self.put_volume(v);
                 }
                 // track 16 px, accent fill, rest #4d4d4d; thumb 6 x 36 with a 4 px ring in the pop-up colour
                 let track = egui::Rect::from_center_size(egui::pos2((sx0 + sx1) / 2.0, rect.center().y), egui::vec2(sx1 - sx0, 16.0));
@@ -3644,7 +3645,7 @@ impl App {
                 if let Some(e) = &self.engine {
                     e.set_volume(self.volume);
                 }
-                self.put("volume", &self.volume.to_string());
+                self.put_volume(self.volume);
             }
             // HTML #addpl (44 px button, gap 8, left of the speaker) and, to its left, "Show in Directory tab" (the exe's own button)
             let (pl_c, dir_c, q_c) = (egui::pos2(vr.left() - 64.0, top + 47.0), egui::pos2(vr.left() - 116.0, top + 47.0), egui::pos2(vr.left() - 168.0, top + 47.0));
@@ -3672,7 +3673,7 @@ impl App {
                 if let Some(e) = &self.engine {
                     e.set_volume(self.volume);
                 }
-                self.put("volume", &self.volume.to_string());
+                self.put_volume(self.volume);
                 self.vhud_t = now; // the pop-up also shows while the slider is dragged
             }
         });
@@ -3704,6 +3705,14 @@ impl App {
 
     fn put(&self, k: &str, v: &str) {
         db::set_setting(&self.db, k, v);
+    }
+
+    /// Saves the volume only when it differs from the last saved value (R136): a held press or a drag without movement writes nothing.
+    fn put_volume(&self, v: f32) {
+        static LAST: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(u32::MAX);
+        if LAST.swap(v.to_bits(), std::sync::atomic::Ordering::Relaxed) != v.to_bits() {
+            self.put("volume", &v.to_string());
+        }
     }
 }
 
@@ -5935,7 +5944,7 @@ impl eframe::App for App {
                     if let Some(e) = &self.engine {
                         e.set_volume(v);
                     }
-                    self.put("volume", &v.to_string());
+                    self.put_volume(v);
                     self.vhud_t = now_s;
                 }
             }

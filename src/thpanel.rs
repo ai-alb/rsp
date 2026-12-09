@@ -56,8 +56,7 @@ fn th_slider(ui: &mut egui::Ui, label: &str, v: &mut i32, lo: i32, hi: i32, st: 
 }
 
 /// <select>: chip box, 34 high, radius 4, 13.6 white text, chevron at the right; the list is the dark menu.
-fn th_select(ui: &mut egui::Ui, id: &str, label: &str, items: &[&str], sel: &mut usize) {
-    let _ = id;
+fn th_select(ui: &mut egui::Ui, label: &str, items: &[&str], sel: &mut usize) {
     th_select_w(ui, label, items, sel, TH_W);
 }
 
@@ -184,7 +183,7 @@ impl App {
                     th_colour(ui, "Shade colour", &mut t.shade);
                     th_sec(ui, "Colour from the cover", "");
                     let names: Vec<&str> = theme::ALGOS.iter().map(|a| a.1).collect();
-                    th_select(ui, "th_algo", "Algorithm", &names, &mut t.algo);
+                    th_select(ui, "Algorithm", &names, &mut t.algo);
                     if theme::ALGOS[t.algo].0 == "fixed" {
                         th_colour(ui, "Fixed colour", &mut t.fixed);
                     }
@@ -193,9 +192,9 @@ impl App {
                     th_slider(ui, "Brightness", &mut t.br, 50, 150, 5, true, ac);
                     th_slider(ui, "Bottom fade", &mut t.fade, 10, 100, 5, !flat, ac);
                     let dirs: Vec<&str> = theme::DIRS.iter().map(|a| a.1).collect();
-                    th_select(ui, "th_dir", "Gradient direction", &dirs, &mut t.dir);
+                    th_select(ui, "Gradient direction", &dirs, &mut t.dir);
                     let mut acc = if t.acc_cover { 0 } else { 1 };
-                    th_select(ui, "th_acc", "Accent colour", &["Follows the cover", "Spotify green"], &mut acc);
+                    th_select(ui, "Accent colour", &["Follows the cover", "Spotify green"], &mut acc);
                     t.acc_cover = acc == 0;
                     th_sec(ui, "Theme file", "");
                     ui.horizontal(|ui| {

@@ -303,7 +303,6 @@ impl ArtCache {
     }
 }
 
-/// Stores thumbnails: takes everything that is waiting (up to 64) and writes it in one transaction.
 fn msg() -> &'static Mutex<Option<String>> {
     static M: std::sync::OnceLock<Mutex<Option<String>>> = std::sync::OnceLock::new();
     M.get_or_init(|| Mutex::new(None))
@@ -314,6 +313,7 @@ pub fn take_msg() -> Option<String> {
     msg().lock().ok().and_then(|mut m| m.take())
 }
 
+/// Stores thumbnails: takes everything that is waiting (up to 64) and writes it in one transaction.
 fn writer(rx: Receiver<(String, Vec<u8>)>) {
     crate::prio::set(crate::prio::Prio::Low);
     let mut conn = match db::open() {
