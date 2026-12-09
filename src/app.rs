@@ -1768,7 +1768,6 @@ impl App {
         db::roman_clear(&app.db); // names looked up online by v1.5x builds: no longer used
         crate::roman::set_on(db::get_setting(&app.db, "rom").as_deref() == Some("1"));
         crate::trans::set_on(db::get_setting(&app.db, "trans").as_deref() == Some("1"));
-        crate::trans::set_replace(db::get_setting(&app.db, "transrep").as_deref() == Some("1"));
         crate::trans::seed(db::trans_load(&app.db));
         {
             let c = cc.egui_ctx.clone();
@@ -3988,9 +3987,6 @@ impl eframe::App for App {
                         if mitem(ui, Some("svg:img"), "English titles and albums", crate::trans::is_on()).tip("Show an English translation after Korean, Chinese and Japanese titles and albums (G). Online: the texts are sent to Microsoft Edge translate (or Google). Results are kept in the database").clicked() {
                             self.trans_toggle(&ctx);
                         }
-                        if mitem(ui, Some("svg:img"), "Replace titles and albums with English", crate::trans::replace_on()).tip("Show the English text INSTEAD of the original Korean, Chinese or Japanese title and album (Now Playing, player bar, lists). The files and their tags stay unchanged. To change the tags, use the English button in the tag editor").clicked() {
-                            self.trans_replace_toggle(&ctx);
-                        }
                         if mitem(ui, Some(ph::TRASH), "Clear translation cache", false).tip("Forget all translated titles and albums and turn them off").clicked() {
                             self.trans_clear_cache(&ctx);
                             ui.close();
@@ -4028,7 +4024,7 @@ impl eframe::App for App {
                         self.toggle_name_mode();
                     }
                     let on = crate::roman::is_on();
-                    let tip = if on { "Romanized artist names are on \u{2013} click to show the original text (O)" } else { "Original text \u{2013} click to show Korean, Chinese and Japanese artist names romanized (O)" };
+                    let tip = if on { "Romanized artist names and English titles and albums are on \u{2013} click to show the original text (O)" } else { "Original text \u{2013} click to show Korean, Chinese and Japanese artist names romanized and titles and albums in English (O). Online for titles and albums" };
                     if circ_toggle(ui, "svg:roman", on, ac, tip) {
                         self.rom_toggle(&ctx);
                     }

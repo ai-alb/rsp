@@ -21,8 +21,6 @@ const PAUSE: Duration = Duration::from_secs(120); // after both endpoints failed
 const BAD: Duration = Duration::from_secs(600); // an endpoint that failed is left alone this long
 
 static ON: AtomicBool = AtomicBool::new(false);
-/// Titles and albums are shown in English INSTEAD of the original (menu), not after it.
-static REPLACE: AtomicBool = AtomicBool::new(false);
 /// Set once `ask` was used: the worker then translates even while the display switch (`ON`) is off.
 static FORCE: AtomicBool = AtomicBool::new(false);
 
@@ -61,13 +59,6 @@ pub fn set_on(on: bool) {
     ON.store(on, Ordering::Relaxed);
 }
 
-pub fn replace_on() -> bool {
-    REPLACE.load(Ordering::Relaxed)
-}
-
-pub fn set_replace(on: bool) {
-    REPLACE.store(on, Ordering::Relaxed);
-}
 
 /// Called once with a closure that wakes the UI (a finished translation needs a redraw).
 pub fn set_repaint(f: Box<dyn Fn() + Send + Sync>) {
@@ -144,10 +135,11 @@ pub fn ask(s: &str) -> Option<String> {
     None
 }
 
-/// What to draw for a title or album: the English text when "replace" is on and it is known, else the original.
+/// What to draw for a title or album: with O on (romanized names) the English text when it is known, else the original.
+/// Works while the G switch is off; an unknown text is queued.
 pub fn shown(s: &str) -> Cow<'_, str> {
-    if replace_on() {
-        if let Some(en) = get(s) {
+    if crate::roman::is_on() {
+        if let Some(en) = ask(s) {
             return Cow::Owned(en);
         }
     }

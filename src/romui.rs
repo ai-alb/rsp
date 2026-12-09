@@ -5,7 +5,7 @@ impl App {
         let on = !crate::roman::is_on();
         self.rom_set(ctx, on);
         let hint = on && !crate::jadict::installed() && self.songs.iter().any(|s| crate::japanese::has(&s.artist));
-        self.say(if hint { "Romanized names on \u{b7} kanji need the Japanese dictionary (menu)" } else if on { "Romanized names on" } else { "Romanized names off" });
+        self.say(if hint { "Romanized names and English titles on \u{b7} kanji need the Japanese dictionary (menu)" } else if on { "Romanized names and English titles and albums on \u{b7} online (Google / Edge)" } else { "Original names, titles and albums" });
     }
 
     fn rom_set(&mut self, ctx: &egui::Context, on: bool) {
@@ -36,23 +36,9 @@ impl App {
         ctx.request_repaint();
     }
 
-    fn trans_replace_toggle(&mut self, ctx: &egui::Context) {
-        let on = !crate::trans::replace_on();
-        crate::trans::set_replace(on);
-        self.put("transrep", if on { "1" } else { "0" });
-        if on && !crate::trans::is_on() {
-            crate::trans::set_on(true);
-            self.put("trans", "1");
-        }
-        self.say(if on { "English replaces titles and albums \u{b7} online (Google / Edge) \u{b7} tags in the files unchanged" } else { "Original titles and albums shown" });
-        ctx.request_repaint();
-    }
-
     fn trans_clear_cache(&mut self, ctx: &egui::Context) {
         crate::trans::set_on(false);
-        crate::trans::set_replace(false);
         self.put("trans", "0");
-        self.put("transrep", "0");
         db::trans_clear(&self.db);
         crate::trans::clear();
         self.say("Translation cache cleared, English titles off");
