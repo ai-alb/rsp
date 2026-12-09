@@ -158,8 +158,32 @@ pub fn read_tl(song: &str, db: Option<String>) -> String {
     read_file(&Path::new(song).with_extension("tl.lrc"))
 }
 
+/// Most bytes read from one .lrc file (a real lyrics file is a few KB; a wrong file must not fill memory).
+const LRC_MAX: u64 = 4 << 20;
+
+/// Text of a file that is neither UTF-8 nor UTF-16: old CJK .lrc files are often GBK / Big5 / Shift-JIS / EUC-KR. `chardetng` judges the
+/// whole file; only a CJK multi-byte answer is used, otherwise Windows-1252. `None` when the bytes do not decode cleanly.
+fn legacy_text(b: &[u8]) -> Option<String> {
+    let mut det = chardetng::EncodingDetector::new(chardetng::Iso2022JpDetection::Deny);
+    det.feed(b, true);
+    let enc = det.guess(None, chardetng::Utf8Detection::Deny);
+    let cjk = [encoding_rs::GBK, encoding_rs::GB18030, encoding_rs::BIG5, encoding_rs::SHIFT_JIS, encoding_rs::EUC_JP, encoding_rs::EUC_KR];
+    let enc = if cjk.contains(&enc) { enc } else { encoding_rs::WINDOWS_1252 };
+    let (t, bad) = enc.decode_without_bom_handling(b);
+    if bad {
+        None
+    } else {
+        Some(t.into_owned())
+    }
+}
+
 fn read_file(p: &Path) -> String {
-    let Ok(b) = std::fs::read(p) else { return String::new() };
+    use std::io::Read;
+    let Ok(f) = std::fs::File::open(p) else { return String::new() };
+    let mut b = Vec::new();
+    if f.take(LRC_MAX).read_to_end(&mut b).is_err() {
+        return String::new();
+    }
     let utf16 = |le: bool| {
         let u: Vec<u16> = b[2..].chunks_exact(2).map(|c| if le { u16::from_le_bytes([c[0], c[1]]) } else { u16::from_be_bytes([c[0], c[1]]) }).collect();
         String::from_utf16_lossy(&u)
@@ -169,7 +193,11 @@ fn read_file(p: &Path) -> String {
     } else if b.starts_with(&[0xfe, 0xff]) {
         utf16(false)
     } else {
-        String::from_utf8_lossy(&b).into_owned()
+        let b = b.strip_prefix(&[0xef, 0xbb, 0xbf]).unwrap_or(&b);
+        match std::str::from_utf8(b) {
+            Ok(t) => t.to_string(),
+            Err(_) => legacy_text(b).unwrap_or_else(|| String::from_utf8_lossy(b).into_owned()),
+        }
     }
 }
 
