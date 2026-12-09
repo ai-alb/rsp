@@ -47,6 +47,16 @@ impl App {
         let on = !crate::trans::netease_on();
         crate::trans::set_netease(on);
         self.put("nete", if on { "1" } else { "0" });
+        if !on {
+            // the online translator takes over: translate this song's lines again, whatever an older run kept for them
+            let lines: Vec<String> = if self.ly.doc.synced.is_empty() { self.ly.doc.plain.clone() } else { self.ly.doc.synced.iter().map(|l| l.1.clone()).collect() };
+            let mut keys: Vec<String> = lines.iter().flat_map(|l| [l.clone(), l.trim().to_string()]).collect();
+            keys.sort();
+            keys.dedup();
+            db::trans_del_many(&self.db, &keys);
+            let refs: Vec<&str> = lines.iter().map(String::as_str).collect();
+            crate::trans::forget(&refs);
+        }
         self.say(if on { "Lyrics: NetEase translation is used when a song has one" } else { "Lyrics: NetEase translation is not used, the online translator is" });
         ctx.request_repaint();
     }

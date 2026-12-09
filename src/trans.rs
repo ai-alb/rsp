@@ -92,6 +92,33 @@ pub fn clear() {
     }
 }
 
+/// Forgets the answers kept in memory for these lyric lines and the whole-song job of that text, so the song is translated again.
+pub fn forget(lines: &[&str]) {
+    let ls: Vec<String> = lines.iter().map(|l| l.trim()).filter(|l| !l.is_empty() && *l != "\u{266a}").map(str::to_string).collect();
+    if let Ok(mut d) = sh().done.write() {
+        for l in lines {
+            d.remove(*l);
+        }
+        for l in &ls {
+            d.remove(l.as_str());
+        }
+    }
+    if let Ok(mut f) = sh().fresh.lock() {
+        f.retain(|(k, _)| !ls.contains(k) && !lines.contains(&k.as_str()));
+    }
+    if let Ok(mut p) = sh().pending.lock() {
+        for l in &ls {
+            p.remove(l.as_str());
+        }
+    }
+    use std::hash::{Hash, Hasher};
+    let mut h = std::collections::hash_map::DefaultHasher::new();
+    ls.hash(&mut h);
+    if let Ok(mut m) = sh().songs.lock() {
+        m.remove(&h.finish());
+    }
+}
+
 /// New translations since the last call (for the database).
 pub fn take_fresh() -> Vec<(String, String)> {
     sh().fresh.lock().map(|mut f| std::mem::take(&mut *f)).unwrap_or_default()

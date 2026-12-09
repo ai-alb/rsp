@@ -464,6 +464,22 @@ impl App {
             self.ly.set_open = !self.ly.set_open;
         }
         self.ly.aa_btn = r;
+        // left of Aa: the source of the line translation, NetEase human translation or the online translator (same switch as the menu entry).
+        // Only with O on and when the song has a NetEase translation, else the switch would change nothing.
+        if has_song && crate::roman::is_on() && self.ly.doc.trans.iter().any(|s| !s.is_empty()) {
+            let ne = crate::trans::netease_on();
+            let tw = if compact { 34.0 } else { ly_word_w(&host, "NetEase") };
+            let word = match (compact, ne) {
+                (false, true) => "NetEase",
+                (false, false) => "Online",
+                (true, true) => "NE",
+                (true, false) => "Web",
+            };
+            let tr = egui::Rect::from_min_size(egui::pos2(aa_right - d - 8.0 - tw, top), egui::vec2(tw, d));
+            if ly_pill(&mut host, "lstr", tr, None, Some(word), egui::Color32::from_black_alpha(89), egui::Color32::WHITE, "Lyrics translation: click to switch between the NetEase human translation and the online translator").clicked() {
+                self.trans_netease_toggle(&ctx);
+            }
+        }
         self.ly_panel(&ctx, area, ac);
         if let Some(e) = &mut self.lyed {
             e.area = area;

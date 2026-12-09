@@ -253,6 +253,14 @@ pub fn trans_put_many(c: &Connection, items: &[(String, String)]) {
     let _ = tx.commit();
 }
 
+pub fn trans_del_many(c: &Connection, srcs: &[String]) {
+    let Ok(tx) = c.unchecked_transaction() else { return };
+    for s in srcs {
+        let _ = tx.execute("DELETE FROM trans WHERE src=?1", params![s]);
+    }
+    let _ = tx.commit();
+}
+
 pub fn trans_clear(c: &Connection) {
     let _ = c.execute("DELETE FROM trans", []);
 }
