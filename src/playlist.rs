@@ -243,6 +243,15 @@ impl App {
         let Some(pi) = self.pl_find(id) else { return };
         let p = self.playlists.remove(pi);
         db::delete_playlist(&self.db, id);
+        // the pin of a deleted playlist goes too (a new playlist with the same name must not start pinned)
+        let pk = format!("p:{}", p.name);
+        if self.pins.contains(&pk) && !self.playlists.iter().any(|q| q.name == p.name) {
+            self.pins.remove(&pk);
+            db::set_pin(&self.db, &pk, false);
+            if self.tab == Tab::Pinned {
+                self.dirty = true;
+            }
+        }
         if self.tab == Tab::Playlists && self.group.as_deref() == Some(id.to_string().as_str()) {
             self.group = None;
             self.nav_gen = self.nav_gen.wrapping_add(1);

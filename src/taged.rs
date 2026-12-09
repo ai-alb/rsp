@@ -99,8 +99,9 @@ fn taged_edit(e: &TagEd) -> crate::tagedit::Edit {
                     set.push((x.key, vec![]));
                 }
             } else {
+                // both sides trimmed: an item stored with spaces or an empty value is not "changed" by a save the user never touched
                 let now = tag_clean(&x.vals);
-                if now != x.orig && !(now.is_empty() && x.orig.is_empty()) {
+                if now != tag_clean(&x.orig) {
                     set.push((x.key, now));
                 }
             }
