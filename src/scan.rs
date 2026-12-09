@@ -37,7 +37,10 @@ fn drop_stale_tmp(p: &Path) {
 }
 
 /// `fail` collects folders that could not be listed completely (with trailing separator): songs under them must not be treated as deleted.
-fn walk(dir: &Path, out: &mut Vec<Found>, bad: &mut Vec<String>, fail: &mut Vec<String>) {
+/// `chain` holds the real (canonical) path of the music folder being walked and of every symlink / junction target followed
+/// to get here: a link that leads back into one of them (or to a folder that contains one) is skipped, so a loop cannot run away
+/// and no song is listed twice. Empty = the folder's real path is unknown: links are not followed.
+fn walk(dir: &Path, out: &mut Vec<Found>, bad: &mut Vec<String>, fail: &mut Vec<String>, chain: &mut Vec<std::path::PathBuf>) {
     let rd = match std::fs::read_dir(dir) {
         Ok(rd) => rd,
         Err(e) => {
@@ -64,27 +67,69 @@ fn walk(dir: &Path, out: &mut Vec<Found>, bad: &mut Vec<String>, fail: &mut Vec<
             }
         };
         let name = e.file_name().to_string_lossy().into_owned();
-        if ft.is_dir() {
-            if !name.starts_with('.') && !is_system_dir(&name) {
-                walk(&e.path(), out, bad, fail);
+        let path = e.path();
+        // `file_type` does not follow links (symlinks, and junctions on Windows): resolve the target to learn what it is
+        let linked = ft.is_symlink();
+        let (is_dir, is_file) = if linked {
+            match std::fs::metadata(&path) {
+                Ok(m) => (m.is_dir(), m.is_file()),
+                Err(err) => {
+                    // dangling link or target not reachable (drive unplugged): its songs stay in the library
+                    if !name.starts_with('.') && !is_system_dir(&name) {
+                        bad.push(format!("skipped link {}: {err}", path.display()));
+                        fail.push(db::with_sep(&path.to_string_lossy()));
+                    }
+                    continue;
+                }
             }
-        } else if ft.is_file() {
+        } else {
+            (ft.is_dir(), ft.is_file())
+        };
+        if is_dir {
+            if name.starts_with('.') || is_system_dir(&name) {
+                continue;
+            }
+            if !linked {
+                walk(&path, out, bad, fail, chain);
+                continue;
+            }
+            let real = match std::fs::canonicalize(&path) {
+                Ok(r) if !chain.is_empty() => r,
+                Ok(_) => {
+                    bad.push(format!("skipped link {}: real path of the music folder unknown", path.display()));
+                    fail.push(db::with_sep(&path.to_string_lossy()));
+                    continue;
+                }
+                Err(err) => {
+                    bad.push(format!("skipped link {}: {err}", path.display()));
+                    fail.push(db::with_sep(&path.to_string_lossy()));
+                    continue;
+                }
+            };
+            if chain.iter().any(|c| real.starts_with(c) || c.starts_with(&real)) {
+                continue; // loops back into the library or repeats a folder already walked: those songs are listed once, by their own path
+            }
+            chain.push(real);
+            walk(&path, out, bad, fail, chain);
+            chain.pop();
+        } else if is_file {
             if name.ends_with(STALE_TMP) {
-                drop_stale_tmp(&e.path());
+                drop_stale_tmp(&path);
                 continue;
             }
             let ext = name.rsplit_once('.').map(|x| x.1.to_lowercase()).unwrap_or_default();
             if AUDIO.contains(&ext.as_str()) {
-                let md = match e.metadata() {
+                let md = if linked { std::fs::metadata(&path) } else { e.metadata() };
+                let md = match md {
                     Ok(md) => md,
                     Err(err) => {
-                        bad.push(format!("skipped {} (metadata): {err}", e.path().display()));
+                        bad.push(format!("skipped {} (metadata): {err}", path.display()));
                         fail.push(db::with_sep(&dir.to_string_lossy()));
                         continue;
                     }
                 };
                 let mtime = md.modified().ok().and_then(|t| t.duration_since(UNIX_EPOCH).ok()).map_or(0, |d| d.as_millis() as i64);
-                out.push(Found { path: e.path().to_string_lossy().into_owned(), size: md.len(), mtime });
+                out.push(Found { path: path.to_string_lossy().into_owned(), size: md.len(), mtime });
             }
         }
     }
@@ -194,7 +239,8 @@ pub fn run(folders: Vec<String>, force: bool, tx: Sender<Msg>) {
     let mut bad: Vec<String> = Vec::new();
     let mut failed: Vec<String> = Vec::new();
     for f in &folders {
-        walk(Path::new(f), &mut found, &mut bad, &mut failed);
+        let mut chain: Vec<std::path::PathBuf> = std::fs::canonicalize(f).into_iter().collect();
+        walk(Path::new(f), &mut found, &mut bad, &mut failed, &mut chain);
     }
     // nested music folders list the same file twice: read it once
     found.sort_unstable_by(|a, b| a.path.cmp(&b.path));

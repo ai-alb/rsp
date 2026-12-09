@@ -736,6 +736,12 @@ fn decoder_thread(rx: Receiver<Cmd>, mut prod: rtrb::Producer<Frame>, sh: Arc<Sh
                         tmp.push(if ch == 1 { [f[0], f[0]] } else { [f[0], f[1]] });
                     }
                 }
+                // a chained stream can change its rate mid-way: flush the old resampler, the next packets get one for the new rate
+                if a.rs.as_ref().is_some_and(|r| r.src() != rate) {
+                    if let Some(mut old) = a.rs.take() {
+                        old.finish(&mut pending);
+                    }
+                }
                 let rs = a.rs.get_or_insert_with(|| crate::resamp::Resampler::new(rate, out_rate));
                 rs.process(&tmp, &mut pending);
             }

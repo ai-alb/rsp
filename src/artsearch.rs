@@ -8,7 +8,7 @@ use std::sync::mpsc::Sender;
 use std::sync::{Arc, Mutex, OnceLock};
 
 // MusicBrainz asks for a User-Agent in the form `AppName/version ( contact URL or e-mail )`. Plain documented form since v1.4g.
-const UA_MB: &str = "rsmus/1.9b ( https://github.com/ai-alb/rsp )";
+const UA_MB: &str = "rsmus/1.9c ( https://github.com/ai-alb/rsp )";
 const NE: &str = "https://music.163.com/";
 const PER_SOURCE: usize = 8;
 /// A download larger than this is refused.
@@ -382,13 +382,63 @@ fn netease(artist: &str, album: &str) -> Result<Vec<ArtCand>, String> {
 }
 
 // ------------------------------------------------------------------ download
+/// Hosts a cover picture may come from: the search services and the CDNs they hand out (a search answer is not trusted to
+/// point at any other host, e.g. an address inside the local network).
+const ART_HOSTS: [&str; 8] = ["coverartarchive.org", "archive.org", "mzstatic.com", "apple.com", "dzcdn.net", "deezer.com", "126.net", "163.com"];
+
+/// Ok when `url` is https and its host is one of `ART_HOSTS` (or below one).
+fn art_host_ok(url: &str) -> Result<(), String> {
+    let rest = url.strip_prefix("https://").ok_or("address is not https")?;
+    let auth = rest.split(['/', '?', '#']).next().unwrap_or("");
+    if auth.contains('@') {
+        return Err("address has user info".into());
+    }
+    let host = auth.rsplit_once(':').map_or(auth, |x| x.0).to_ascii_lowercase();
+    if ART_HOSTS.iter().any(|h| host == *h || host.ends_with(&format!(".{h}"))) {
+        Ok(())
+    } else {
+        Err(format!("host {host} is not a cover source"))
+    }
+}
+
+/// Absolute address a `Location` header points to (relative to `base`).
+fn redirect_target(base: &str, loc: &str) -> Result<String, String> {
+    if loc.starts_with("https://") || loc.starts_with("http://") {
+        return Ok(loc.to_string());
+    }
+    if let Some(r) = loc.strip_prefix("//") {
+        return Ok(format!("https://{r}"));
+    }
+    if loc.starts_with('/') {
+        let rest = base.strip_prefix("https://").ok_or("address is not https")?;
+        let auth = rest.split(['/', '?', '#']).next().unwrap_or("");
+        return Ok(format!("https://{auth}{loc}"));
+    }
+    Err("relative redirect".into())
+}
+
+/// GET that follows redirects itself (at most 6) and checks the host of every address before it is requested.
+fn get_checked(url: &str) -> Result<ureq::http::Response<ureq::Body>, String> {
+    let mut cur = url.to_string();
+    for _ in 0..6 {
+        art_host_ok(&cur)?;
+        let resp = agent().get(&cur).config().max_redirects(0).build().header("User-Agent", UA_WEB).call().map_err(|e| format!("unreachable ({e})"))?;
+        if !matches!(resp.status().as_u16(), 301 | 302 | 303 | 307 | 308) {
+            return Ok(resp);
+        }
+        let loc = resp.headers().get("location").and_then(|v| v.to_str().ok()).ok_or("redirect without address")?.to_string();
+        cur = redirect_target(&cur, &loc)?;
+    }
+    Err("too many redirects".into())
+}
+
 fn looks_like_image(b: &[u8]) -> bool {
     b.starts_with(&[0xFF, 0xD8, 0xFF]) || b.starts_with(&[0x89, b'P', b'N', b'G']) || (b.len() > 12 && &b[..4] == b"RIFF" && &b[8..12] == b"WEBP")
 }
 
 /// Downloads one picture (at most 40 MB).
 pub fn fetch(url: &str) -> Result<Vec<u8>, String> {
-    let mut resp = agent().get(url).header("User-Agent", UA_WEB).call().map_err(|e| format!("unreachable ({e})"))?;
+    let mut resp = get_checked(url)?;
     let st = resp.status().as_u16();
     if !(200..300).contains(&st) {
         return Err(format!("HTTP {st}"));
@@ -417,7 +467,7 @@ pub fn fetch_first(urls: &[String]) -> Result<Vec<u8>, String> {
 pub fn probe_size(urls: &[String]) -> Option<(u32, u32)> {
     use std::io::Read;
     for u in urls {
-        let Ok(mut resp) = agent().get(u).header("User-Agent", UA_WEB).call() else { continue };
+        let Ok(mut resp) = get_checked(u) else { continue };
         if !(200..300).contains(&resp.status().as_u16()) {
             continue;
         }

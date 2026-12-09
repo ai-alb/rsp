@@ -26,6 +26,7 @@ const CHUNK: usize = 1024;
 
 pub struct Resampler {
     rs: Option<Async<f32>>, // None = pass-through
+    src: u32,               // input rate
     ratio: f64,             // output rate / input rate
     inp: Vec<Frame>,        // input waiting for a full chunk
     scratch: Vec<Frame>,    // rubato's output
@@ -40,7 +41,7 @@ pub struct Resampler {
 
 impl Resampler {
     pub fn new(src: u32, dst: u32) -> Self {
-        let mut r = Resampler { rs: None, ratio: 1.0, inp: Vec::new(), scratch: Vec::new(), pre: 0, skip0: 0, skip: 0, n_in: 0, emitted: 0, started: false, last: [0.0; 2] };
+        let mut r = Resampler { rs: None, src, ratio: 1.0, inp: Vec::new(), scratch: Vec::new(), pre: 0, skip0: 0, skip: 0, n_in: 0, emitted: 0, started: false, last: [0.0; 2] };
         if src == dst || src == 0 || dst == 0 {
             return r;
         }
@@ -65,6 +66,11 @@ impl Resampler {
             Err(e) => eprintln!("resampler: {e}"), // cannot happen for sane rates; the song then plays unconverted
         }
         r
+    }
+
+    /// Input rate this resampler was made for.
+    pub fn src(&self) -> u32 {
+        self.src
     }
 
     /// True when the file already has the output rate (nothing is processed).

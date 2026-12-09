@@ -4552,6 +4552,7 @@ impl eframe::App for App {
                 db::remove_folder(&self.db, &f);
                 self.folders = db::folders(&self.db);
                 self.reload_songs();
+                self.rebuild_view(); // `reload_songs` emptied `rows`: the list drawn below must not see zero rows (scroll offset would clamp to the top)
             }
             ui.add_space(6.0);
 
