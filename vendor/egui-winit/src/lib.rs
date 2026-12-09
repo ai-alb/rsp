@@ -15,9 +15,6 @@ pub static SYSTEM_MOVE: std::sync::atomic::AtomicBool = std::sync::atomic::Atomi
 /// rsmus patch: ms (see `now_ms`) of the last `Moved` event seen while `SYSTEM_MOVE` is set; 0 = none yet in this move.
 static MOVED_MS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 
-/// rsmus patch: number of redraws skipped since the last `take_skips` (move.log only).
-static SKIPS: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
-
 /// rsmus patch: no `Moved` event for this long = the pointer rests, drawing runs again until the window moves on.
 const MOVE_HOLD_MS: u64 = 120;
 
@@ -66,13 +63,7 @@ pub fn move_skip() -> Option<std::time::Instant> {
     if last == 0 || now_ms().saturating_sub(last) > MOVE_HOLD_MS {
         return None;
     }
-    SKIPS.fetch_add(1, Relaxed);
     Some(std::time::Instant::now() + MOVE_RETRY)
-}
-
-/// rsmus patch: redraws skipped since the last call (move.log only).
-pub fn take_skips() -> u32 {
-    SKIPS.swap(0, std::sync::atomic::Ordering::Relaxed)
 }
 
 #[cfg(target_os = "windows")]
