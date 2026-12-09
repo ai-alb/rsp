@@ -5,6 +5,7 @@
 //! The drawing code asks `get`; a text that is not known yet is queued for one background thread and shows up when done.
 //! Results are kept in memory and in the database (table `trans`, written by the app from `take_fresh`).
 use serde_json::Value;
+use std::borrow::Cow;
 use std::collections::{HashMap, HashSet};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{mpsc, Mutex, OnceLock, RwLock};
@@ -20,6 +21,10 @@ const PAUSE: Duration = Duration::from_secs(120); // after both endpoints failed
 const BAD: Duration = Duration::from_secs(600); // an endpoint that failed is left alone this long
 
 static ON: AtomicBool = AtomicBool::new(false);
+/// Titles and albums are shown in English INSTEAD of the original (menu), not after it.
+static REPLACE: AtomicBool = AtomicBool::new(false);
+/// Set once `ask` was used: the worker then translates even while the display switch (`ON`) is off.
+static FORCE: AtomicBool = AtomicBool::new(false);
 
 struct Shared {
     done: RwLock<HashMap<String, String>>,
@@ -54,6 +59,14 @@ pub fn is_on() -> bool {
 
 pub fn set_on(on: bool) {
     ON.store(on, Ordering::Relaxed);
+}
+
+pub fn replace_on() -> bool {
+    REPLACE.load(Ordering::Relaxed)
+}
+
+pub fn set_replace(on: bool) {
+    REPLACE.store(on, Ordering::Relaxed);
 }
 
 /// Called once with a closure that wakes the UI (a finished translation needs a redraw).
@@ -113,6 +126,34 @@ pub fn get(s: &str) -> Option<String> {
     None
 }
 
+/// True for text that can be translated (Korean, Chinese or Japanese, not an artist name).
+pub fn wants(s: &str) -> bool {
+    needs(s) && !crate::roman::is_artist(s)
+}
+
+/// Like `get`, but also while the display switch is off (tag editor, "English tags" list). Unknown text is queued.
+pub fn ask(s: &str) -> Option<String> {
+    if !wants(s) {
+        return None;
+    }
+    FORCE.store(true, Ordering::Relaxed);
+    if let Some(t) = sh().done.read().ok().and_then(|d| d.get(s).cloned()) {
+        return (!t.is_empty() && !t.eq_ignore_ascii_case(s)).then_some(t);
+    }
+    request(s);
+    None
+}
+
+/// What to draw for a title or album: the English text when "replace" is on and it is known, else the original.
+pub fn shown(s: &str) -> Cow<'_, str> {
+    if replace_on() {
+        if let Some(en) = get(s) {
+            return Cow::Owned(en);
+        }
+    }
+    Cow::Borrowed(s)
+}
+
 fn paused() -> bool {
     sh().paused_until.lock().ok().and_then(|p| *p).is_some_and(|t| Instant::now() < t)
 }
@@ -169,7 +210,7 @@ fn worker(rx: mpsc::Receiver<String>) {
                 }
             }
         };
-        if !is_on() || paused() {
+        if (!is_on() && !FORCE.load(Ordering::Relaxed)) || paused() {
             drop_all(&batch);
             continue;
         }

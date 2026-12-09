@@ -50,6 +50,7 @@ struct TagEd {
     add_filter: String,
     save: Option<Receiver<TagDone>>,
     msg: Option<String>,
+    en_wait: Vec<(usize, Instant)>, // basic fields (index) waiting for their English text (single song, English button)
 }
 
 /// "TrackTitle" -> "Track title".
@@ -236,6 +237,7 @@ impl App {
             add_filter: String::new(),
             save: None,
             msg: None,
+            en_wait: Vec::new(),
         };
         if single {
             let (tx, rx) = channel();
@@ -300,6 +302,26 @@ impl App {
                 format!("Saved {} of {} songs. {} failed, first problem: {first}", done.ok, done.total, done.errs.len())
             });
         }
+        // English button (single song): the translation arrives from the background thread, then fills the box
+        let mut k = 0;
+        while k < e.en_wait.len() {
+            let (idx, t0) = e.en_wait[k];
+            let orig = e.basic.get(idx).map(|f| f.orig.clone()).unwrap_or_default();
+            if let Some(en) = crate::trans::ask(&orig) {
+                if let Some(f) = e.basic.get_mut(idx) {
+                    f.text = en;
+                }
+                e.en_wait.remove(k);
+            } else if t0.elapsed() > Duration::from_secs(20) {
+                e.msg = Some("No English text came back. Offline, or the translator is paused.".into());
+                e.en_wait.remove(k);
+            } else {
+                k += 1;
+            }
+        }
+        if !e.en_wait.is_empty() {
+            ctx.request_repaint_after(Duration::from_millis(250));
+        }
         let single = e.paths.len() == 1;
         let n_songs = e.paths.len();
         let screen = ctx.content_rect();
@@ -308,6 +330,7 @@ impl App {
         let bx = egui::Rect::from_center_size(screen.center(), egui::vec2(bw, bh));
         let (mut close, mut do_save, mut back_picker) = (false, false, false);
         let mut open_picker = false;
+        let mut open_tlp = false;
         let mut picked: Option<(ItemKey, String)> = None;
         let saving = e.save.is_some();
         let busy = saving || e.loading.is_some();
@@ -334,7 +357,15 @@ impl App {
                 close = true;
             }
             let head = if single { format!("Tags of \u{201c}{}\u{201d}", e.title) } else { format!("Tags of {}", e.title) };
-            let tg = art_line(&b, &head, bold(16.8), egui::Color32::WHITE, bw - 18.0 - 8.0 - 32.0 - 8.0);
+            let enl = "English tags...";
+            let enw = if single { 0.0 } else { lyp_tw(&b, enl, 12.0) + 26.0 + 8.0 };
+            if !single {
+                let er = egui::Rect::from_min_size(egui::pos2(cr.left() - enw, bx.top() + 15.0), egui::vec2(enw - 8.0, 26.0));
+                if lyp_pill(&mut b, "taged_en_all", er, enl, false, 12.0, !busy).clicked() {
+                    open_tlp = true;
+                }
+            }
+            let tg = art_line(&b, &head, bold(16.8), egui::Color32::WHITE, bw - 18.0 - 8.0 - 32.0 - 8.0 - enw);
             b.painter().galley(egui::pos2(fl, bx.top() + 28.0 - tg.size().y / 2.0), tg, egui::Color32::WHITE);
 
             // footer: problem text (wrapped, above the buttons) and buttons
@@ -431,6 +462,7 @@ impl App {
             gb.set_clip_rect(gr);
             let mut toggle_extra: Option<usize> = None;
             let mut add_value: Option<usize> = None;
+            let mut want_en: Option<usize> = None;
             egui::ScrollArea::vertical().id_salt("taged_sc").auto_shrink([false, false]).show(&mut gb, |ui| {
                 let w = ui.available_width();
                 let lab_w = 116.0f32;
@@ -446,7 +478,7 @@ impl App {
                 }
                 let (area, _) = ui.allocate_exact_size(egui::vec2(w, total), egui::Sense::hover());
                 let mut y = 0.0f32;
-                let right_slot = if single { 0.0 } else { 72.0 };
+                let right_slot = 72.0f32;
                 for (i, f) in e.basic.iter_mut().enumerate() {
                     let top = area.top() + y;
                     let g = ui.painter().layout_no_wrap(f.name.to_string(), egui::FontId::proportional(13.0), MUTED);
@@ -468,6 +500,12 @@ impl App {
                         let pr = egui::Rect::from_min_size(egui::pos2(area.right() - right_slot, top + 3.0), egui::vec2(right_slot, 26.0));
                         if lyp_pill(ui, &format!("taged_clr{i}"), pr, "Clear", f.clear, 12.0, true).clicked() {
                             f.clear = !f.clear;
+                        }
+                    } else if i == 0 || i == 2 {
+                        // Title / Album: fill the box with the English text (nothing is written until Save tags)
+                        let pr = egui::Rect::from_min_size(egui::pos2(area.right() - right_slot, top + 3.0), egui::vec2(right_slot, 26.0));
+                        if lyp_pill(ui, &format!("taged_en{i}"), pr, "English", false, 12.0, crate::trans::wants(&f.orig)).clicked() {
+                            want_en = Some(i);
                         }
                     }
                     y += step;
@@ -557,7 +595,17 @@ impl App {
                     x.vals.push(String::new());
                 }
             }
+            if let Some(i) = want_en {
+                if !e.en_wait.iter().any(|w| w.0 == i) {
+                    e.en_wait.push((i, Instant::now()));
+                }
+            }
         });
+        if open_tlp && !saving {
+            let paths = e.paths.clone();
+            self.tlp_open(ctx, paths);
+            return; // the tag editor closes, the English list opens
+        }
         if open_picker {
             e.add_open = true;
             e.add_filter.clear();

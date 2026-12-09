@@ -277,6 +277,7 @@ pub struct App {
     details: Option<Details>,        // Song details dialog (Now Playing menu)
     arted: Option<ArtEd>,            // album art editor dialog
     taged: Option<TagEd>,            // tag editor dialog
+    tlp: Option<TlPick>,             // "English tags" list: approve translated titles / albums, then write them
     ly_ask: Option<LyAsk>,           // its consent / confirm box
     ly_sc: crate::scroll::Scroller,
     ed_sc: crate::scroll::Scroller, // wheel engine of the lyrics editor box (HTML wheelHandler(edt))
@@ -725,7 +726,7 @@ fn shown_title(s: &Song, file: bool) -> String {
     if file {
         file_stem(&s.path)
     } else {
-        s.title.clone()
+        crate::trans::shown(&s.title).into_owned()
     }
 }
 
@@ -1067,7 +1068,7 @@ fn tag_line(ui: &egui::Ui, id: &str, song: &Song, pos: egui::Pos2, font: egui::F
     }
     if !song.album.is_empty() {
         segs.push((" \u{b7} ".to_string(), None));
-        segs.push((song.album.clone(), Some((Tab::Albums, song.album.clone()))));
+        segs.push((crate::trans::shown(&song.album).into_owned(), Some((Tab::Albums, song.album.clone()))));
     }
     let mut x = pos.x;
     let mut out = None;
@@ -1141,7 +1142,7 @@ fn tag_flow(p: &egui::Painter, song: &Song, font: &egui::FontId, w: f32) -> (Vec
     }
     if !song.album.is_empty() {
         segs.push((" \u{b7} ".to_string(), None));
-        segs.push((song.album.clone(), Some((Tab::Albums, song.album.clone()))));
+        segs.push((crate::trans::shown(&song.album).into_owned(), Some((Tab::Albums, song.album.clone()))));
     }
     let w = w.max(40.0);
     let pitch = p.layout_no_wrap("Ag".to_string(), font.clone(), egui::Color32::WHITE).size().y;
@@ -1700,6 +1701,7 @@ impl App {
             details: None,
             arted: None,
             taged: None,
+            tlp: None,
             ly_ask: None,
             ly_sc: crate::scroll::Scroller::new(),
             ed_sc: crate::scroll::Scroller::new(),
@@ -1766,6 +1768,7 @@ impl App {
         db::roman_clear(&app.db); // names looked up online by v1.5x builds: no longer used
         crate::roman::set_on(db::get_setting(&app.db, "rom").as_deref() == Some("1"));
         crate::trans::set_on(db::get_setting(&app.db, "trans").as_deref() == Some("1"));
+        crate::trans::set_replace(db::get_setting(&app.db, "transrep").as_deref() == Some("1"));
         crate::trans::seed(db::trans_load(&app.db));
         {
             let c = cc.egui_ctx.clone();
@@ -3403,7 +3406,7 @@ impl App {
             let p = ui.painter().with_clip_rect(clip);
             match &cur_song {
                 Some(s) => {
-                    let g = lay_ell(&p, &s.title, &semibold(16.0), egui::Color32::WHITE, clip.width());
+                    let g = lay_ell(&p, &crate::trans::shown(&s.title), &semibold(16.0), egui::Color32::WHITE, clip.width());
                     p.galley(egui::pos2(tx, lr.center().y - 7.5 - g.size().y / 2.0), g, egui::Color32::WHITE);
                 }
                 None => {
@@ -3576,6 +3579,7 @@ include!("zoom.rs");
 include!("details.rs");
 include!("arted.rs");
 include!("taged.rs");
+include!("tlpick.rs");
 include!("romui.rs");
 include!("winmove.rs");
 include!("full.rs");
@@ -3599,7 +3603,7 @@ impl eframe::App for App {
             egui::Event::MouseWheel { unit, delta, modifiers, .. } if !modifiers.ctrl => {
                 let Some(p) = pos else { return true };
                 let top = ctx.layer_id_at(p);
-                if self.lyp.is_some() || self.ly_ask.is_some() || self.details.is_some() || self.arted.is_some() || self.taged.is_some() {
+                if self.lyp.is_some() || self.ly_ask.is_some() || self.details.is_some() || self.arted.is_some() || self.taged.is_some() || self.tlp.is_some() {
                     return true;
                 }
                 if self.ed_sc.wheel(p, top, *unit, delta.y) {
@@ -3721,7 +3725,7 @@ impl eframe::App for App {
         }
         self.kb_keys(ctx);
         // keys (not while typing in a box)
-        if !ctx.egui_wants_keyboard_input() && !self.help_open && self.lyp.is_none() && self.ly_ask.is_none() && self.details.is_none() && self.arted.is_none() && self.taged.is_none() {
+        if !ctx.egui_wants_keyboard_input() && !self.help_open && self.lyp.is_none() && self.ly_ask.is_none() && self.details.is_none() && self.arted.is_none() && self.taged.is_none() && self.tlp.is_none() {
             let pk = self.keymap.pressed(ctx);
             if Keymap::is(pk, Act::Play) {
                 self.toggle_play();
@@ -3900,6 +3904,7 @@ impl eframe::App for App {
         self.details_ui(&ctx);
         self.arted_ui(&ctx);
         self.taged_ui(&ctx);
+        self.tlp_ui(&ctx);
         window_buttons(&ctx);
         self.help_panel(&ctx);
         window_resize(&ctx);
@@ -3982,6 +3987,9 @@ impl eframe::App for App {
                         }
                         if mitem(ui, Some("svg:img"), "English titles and albums", crate::trans::is_on()).tip("Show an English translation after Korean, Chinese and Japanese titles and albums (G). Online: the texts are sent to Microsoft Edge translate (or Google). Results are kept in the database").clicked() {
                             self.trans_toggle(&ctx);
+                        }
+                        if mitem(ui, Some("svg:img"), "Replace titles and albums with English", crate::trans::replace_on()).tip("Show the English text INSTEAD of the original Korean, Chinese or Japanese title and album (Now Playing, player bar, lists). The files and their tags stay unchanged. To change the tags, use the English button in the tag editor").clicked() {
+                            self.trans_replace_toggle(&ctx);
                         }
                         if mitem(ui, Some(ph::TRASH), "Clear translation cache", false).tip("Forget all translated titles and albums and turn them off").clicked() {
                             self.trans_clear_cache(&ctx);
@@ -4518,7 +4526,13 @@ impl eframe::App for App {
                             let has_rb = !grouped_tab;
                             let pad = if has_rb { 78.0 } else { 44.0 };
                             // romanized names: the artist rows and the artist shown under an album
-                            let name = if grouped_tab && tab_now == Tab::Artists { crate::roman::show(&f.name).into_owned() } else { f.name.clone() };
+                            let name = if grouped_tab && tab_now == Tab::Artists {
+                                crate::roman::show(&f.name).into_owned()
+                            } else if grouped_tab && tab_now == Tab::Albums {
+                                crate::trans::shown(&f.name).into_owned()
+                            } else {
+                                f.name.clone()
+                            };
                             let sub = match f.sub.split_once(" \u{b7} ") {
                                 Some((a, rest)) if grouped_tab && tab_now == Tab::Albums => format!("{} \u{b7} {rest}", crate::roman::show(a)),
                                 _ => f.sub.clone(),
@@ -5504,7 +5518,7 @@ impl eframe::App for App {
             // portrait: full-width cover, but never taller than what leaves room for the (wrapped) title and the whole visualiser above the bar
             let side_for = |extra: f32| if portrait { total_w.min(avail_h - (14.0 + 51.0 + extra + 14.0 + cvh)).max(120.0) } else { aw.min(avail_w).min(avail_h - (14.0 + 51.0 + extra + 14.0 + cvh)).max(120.0) };
             let sub_font = egui::FontId::proportional(16.0);
-            let tl_extra = |w: f32| cur_song.as_ref().map_or(0.0, |s| np_title(ui.painter(), &s.title, w - 38.0).2 + tag_flow(ui.painter(), s, &sub_font, w).2);
+            let tl_extra = |w: f32| cur_song.as_ref().map_or(0.0, |s| np_title(ui.painter(), &crate::trans::shown(&s.title), w - 38.0).2 + tag_flow(ui.painter(), s, &sub_font, w).2);
             let side0 = side_for(tl_extra(if portrait { avail_w } else { side_for(0.0) }));
             let mw = if portrait { avail_w } else { side0 }; // title block and visualiser width
             let rest_h = 14.0 + 51.0 + tl_extra(mw) + 14.0 + cvh;
@@ -5589,7 +5603,7 @@ impl eframe::App for App {
                 }
                 ui.add_space(14.0);
                 // title and artist line start at the left edge of the cover
-                let tpack = cur_song.as_ref().map(|s| np_title(ui.painter(), &s.title, mw - 38.0));
+                let tpack = cur_song.as_ref().map(|s| np_title(ui.painter(), &crate::trans::shown(&s.title), mw - 38.0));
                 let textra = tpack.as_ref().map_or(0.0, |t| t.2);
                 let sub = cur_song.as_ref().map(|s| tag_flow(ui.painter(), s, &sub_font, mw)); // artist / album line wraps like the title
                 let sextra = sub.as_ref().map_or(0.0, |t| t.2);
@@ -5708,7 +5722,7 @@ impl eframe::App for App {
         // ---- wheel over the player bar (not the seek bar) and the player pane changes the volume (HTML volWheel); pop-up #vhud
         let (events, now_s, hover) = ui.input(|i| (i.events.clone(), i.time, i.pointer.hover_pos()));
         // not while a dialog (shortcuts list, lyrics pick / edit / ask) is open: its wheel belongs to the dialog
-        let modal = self.help_open || self.lyp.is_some() || self.lyed.is_some() || self.ly_ask.is_some() || self.details.is_some() || self.arted.is_some() || self.taged.is_some();
+        let modal = self.help_open || self.lyp.is_some() || self.lyed.is_some() || self.ly_ask.is_some() || self.details.is_some() || self.arted.is_some() || self.taged.is_some() || self.tlp.is_some();
         if let Some(pp) = hover.filter(|_| !modal) {
             if (self.bar_rect.contains(pp) && !self.seek_rect.contains(pp)) || self.np_rect.contains(pp) {
                 for ev in events {
