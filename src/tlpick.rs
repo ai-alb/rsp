@@ -1,4 +1,4 @@
-// "English tags": a list of songs with Korean / Chinese / Japanese titles or albums. Left: the original text, right: the English
+// "English tags": a list of songs with Korean / Chinese / Japanese titles, albums or artists. Left: the original text, right: the English
 // text (editable). The user checks what to write; nothing is written before "Write". Opened from the tag editor (several songs).
 // Writing uses `tagedit::write` per song (temp copy, read back, rename). Included in app.rs.
 
@@ -7,10 +7,13 @@ struct TlRow {
     name: String, // file name, for the error lines
     t: String,    // original title
     a: String,    // original album
+    ar: String,   // original artist
     et: String,   // English title (editable)
     ea: String,   // English album (editable)
+    ear: String,  // English artist (editable)
     ft: bool,     // title field is settled (filled, edited, or nothing to translate)
     fa: bool,
+    far: bool,
     on: bool,
 }
 
@@ -31,7 +34,16 @@ fn tlp_edit(r: &TlRow) -> Vec<(ItemKey, Vec<String>)> {
     if crate::trans::wants(&r.a) && !ea.is_empty() && ea != r.a.trim() {
         set.push((ItemKey::AlbumTitle, vec![ea.to_string()]));
     }
+    let ear = r.ear.trim();
+    if tlp_art(&r.ar) && !ear.is_empty() && ear != r.ar.trim() {
+        set.push((ItemKey::TrackArtist, vec![ear.to_string()]));
+    }
     set
+}
+
+/// True when the artist tag has a name that gets an English text (your name, official name or romanization).
+fn tlp_art(s: &str) -> bool {
+    crate::roman::english_artist(s).0.is_some()
 }
 
 impl App {
@@ -40,15 +52,15 @@ impl App {
         let mut rows = Vec::new();
         for p in &paths {
             let Some(s) = self.songs.iter().chain(self.queue.iter()).find(|s| &s.path == p) else { continue };
-            let (wt, wa) = (crate::trans::wants(&s.title), crate::trans::wants(&s.album));
-            if !wt && !wa {
+            let (wt, wa, wr) = (crate::trans::wants(&s.title), crate::trans::wants(&s.album), tlp_art(&s.artist));
+            if !wt && !wa && !wr {
                 continue;
             }
             let name = Path::new(p).file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
-            rows.push(TlRow { path: p.clone(), name, t: s.title.clone(), a: s.album.clone(), et: String::new(), ea: String::new(), ft: !wt, fa: !wa, on: true });
+            rows.push(TlRow { path: p.clone(), name, t: s.title.clone(), a: s.album.clone(), ar: s.artist.clone(), et: String::new(), ea: String::new(), ear: String::new(), ft: !wt, fa: !wa, far: !wr, on: true });
         }
         if rows.is_empty() {
-            self.say("No Korean, Chinese or Japanese titles or albums in these songs");
+            self.say("No Korean, Chinese or Japanese titles, albums or artists in these songs");
             return;
         }
         self.tlp = Some(TlPick { rows, save: None, msg: None });
@@ -100,6 +112,18 @@ impl App {
                 }
             }
         }
+        for r in p.rows.iter_mut() {
+            if !r.far {
+                // artist: your name, the official name (waits for the lookup), else the romanization
+                let (en, pend) = crate::roman::english_artist(&r.ar);
+                if pend {
+                    waiting = true;
+                } else {
+                    r.ear = en.unwrap_or_default();
+                    r.far = true;
+                }
+            }
+        }
         if waiting {
             ctx.request_repaint_after(Duration::from_millis(300));
         }
@@ -107,7 +131,7 @@ impl App {
         let saving = p.save.is_some();
         let n_write = p.rows.iter().filter(|r| r.on && !tlp_edit(r).is_empty()).count();
         let n_rows = p.rows.len();
-        let heights: Vec<f32> = p.rows.iter().map(|r| (crate::trans::wants(&r.t) as u8 + crate::trans::wants(&r.a) as u8) as f32 * 40.0 + 8.0).collect();
+        let heights: Vec<f32> = p.rows.iter().map(|r| (crate::trans::wants(&r.t) as u8 + crate::trans::wants(&r.a) as u8 + tlp_art(&r.ar) as u8) as f32 * 40.0 + 8.0).collect();
         let screen = ctx.content_rect();
         let bw = (screen.width() - 32.0).min(820.0).max(100.0);
         let bh = (screen.height() - 32.0).min(720.0).max(100.0);
@@ -193,18 +217,26 @@ impl App {
                     let cb = egui::Rect::from_min_size(egui::pos2(area.left(), top + 6.0), egui::vec2(24.0, 24.0));
                     ui.put(cb, egui::Checkbox::without_text(&mut r.on));
                     let mut line = 0.0f32;
-                    let (wt, wa) = (crate::trans::wants(&r.t), crate::trans::wants(&r.a));
-                    for field in 0..2 {
-                        let (want, orig, id) = if field == 0 { (wt, r.t.clone(), format!("tlp_t{i}")) } else { (wa, r.a.clone(), format!("tlp_a{i}")) };
+                    let wants3 = [crate::trans::wants(&r.t), crate::trans::wants(&r.a), tlp_art(&r.ar)];
+                    for field in 0..3 {
+                        let (want, orig, id) = match field {
+                            0 => (wants3[0], r.t.clone(), format!("tlp_t{i}")),
+                            1 => (wants3[1], r.a.clone(), format!("tlp_a{i}")),
+                            _ => (wants3[2], r.ar.clone(), format!("tlp_r{i}")),
+                        };
                         if !want {
                             continue;
                         }
                         let ry = top + 4.0 + line * 40.0;
-                        let tag = if field == 0 { "Title" } else { "Album" };
+                        let tag = ["Title", "Album", "Artist"][field];
                         let g = art_line(ui, &format!("{tag}: {orig}"), egui::FontId::proportional(13.0), MUTED, ow);
                         ui.painter().galley(egui::pos2(area.left() + 32.0, ry + 16.0 - g.size().y / 2.0), g, egui::Color32::WHITE);
                         let fr = egui::Rect::from_min_size(egui::pos2(area.left() + 32.0 + ow + 8.0, ry), egui::vec2((w - 32.0 - ow - 8.0).max(60.0), 32.0));
-                        let (text, settled) = if field == 0 { (&mut r.et, &mut r.ft) } else { (&mut r.ea, &mut r.fa) };
+                        let (text, settled) = match field {
+                            0 => (&mut r.et, &mut r.ft),
+                            1 => (&mut r.ea, &mut r.fa),
+                            _ => (&mut r.ear, &mut r.far),
+                        };
                         let before = text.clone();
                         art_field(ui, fr, &id, text, if *settled { "" } else { "waiting for the translator..." });
                         if *text != before {

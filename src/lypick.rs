@@ -153,11 +153,19 @@ fn lyp_item(ui: &mut egui::Ui, c: &crate::lysearch::Cand, sel: bool, dur: u32, t
     let mut x = rect.left() + 10.0;
     let kind = c.kind();
     let (tbg, tfg) = if kind == "Synced" { (egui::Color32::from_rgba_unmultiplied(30, 215, 96, 46), ACCENT) } else { (LYP_LINE, MUTED) };
-    let tg = p.layout_no_wrap(kind.to_string(), ft, tfg.gamma_multiply(k));
+    let tg = p.layout_no_wrap(kind.to_string(), ft.clone(), tfg.gamma_multiply(k));
     let tr = egui::Rect::from_min_size(egui::pos2(x, y2), egui::vec2(tg.size().x + 14.0, tag_h));
     p.rect_filled(tr, tag_h / 2.0, tbg.gamma_multiply(k));
     p.galley(egui::pos2(tr.left() + 7.0, tr.center().y - tg.size().y / 2.0), tg, tfg.gamma_multiply(k));
     x = tr.right() + 7.0;
+    if kind == "Synced" && !c.trans.trim().is_empty() {
+        // NetEase human translation (timed like the lyrics): shown under the lyric lines when O is on
+        let g2 = p.layout_no_wrap("Translation".to_string(), ft.clone(), ACCENT.gamma_multiply(k));
+        let r2 = egui::Rect::from_min_size(egui::pos2(x, y2), egui::vec2(g2.size().x + 14.0, tag_h));
+        p.rect_filled(r2, tag_h / 2.0, egui::Color32::from_rgba_unmultiplied(30, 215, 96, 46).gamma_multiply(k));
+        p.galley(egui::pos2(r2.left() + 7.0, r2.center().y - g2.size().y / 2.0), g2, ACCENT.gamma_multiply(k));
+        x = r2.right() + 7.0;
+    }
     let mut s = format!("{} \u{b7} ", c.src);
     if !c.album.is_empty() {
         s.push_str(&format!("{} \u{b7} ", c.album));
@@ -425,6 +433,9 @@ impl App {
                     let mut t = ty.to_string();
                     if n > 0 {
                         t.push_str(&format!(" \u{b7} {n} lines"));
+                    }
+                    if n > 0 && !c.trans.trim().is_empty() {
+                        t.push_str(" \u{b7} with translation");
                     }
                     t.push_str(" \u{b7} ");
                     t.push_str(if n > 0 {
