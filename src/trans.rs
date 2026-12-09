@@ -1,7 +1,7 @@
 //! English translation of song titles and album names (online, no key, no card). Two unofficial web endpoints, tried in
-//! this order: Google (`translate.googleapis.com`, client gtx) and Microsoft Edge (`api-edge.cognitive.microsofttranslator.com`
-//! with the token of `edge.microsoft.com/translate/auth`). Both may break or block at any time; then translation pauses for a
-//! while and says so. The text of the titles goes to Google / Microsoft. Only Korean, Chinese and Japanese text is sent.
+//! this order: Microsoft Edge (`edge.microsoft.com/translate/translatetext`, no token, a list of texts in and a list back, so
+//! one request translates a whole batch) and Google (`translate.googleapis.com`, client gtx, one text per request, fallback
+//! only). Both may break or block at any time; then translation pauses for a while and says so. The text of the titles goes to Google / Microsoft. Only Korean, Chinese and Japanese text is sent.
 //! The drawing code asks `get`; a text that is not known yet is queued for one background thread and shows up when done.
 //! Results are kept in memory and in the database (table `trans`, written by the app from `take_fresh`).
 use serde_json::Value;
@@ -13,9 +13,11 @@ use std::time::{Duration, Instant};
 const UA: &str = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36 Edg/120.0.0.0";
 const MAX_CHARS: usize = 300;
 const GAP: Duration = Duration::from_millis(300); // between two requests
+const COLLECT: Duration = Duration::from_millis(150); // after the first queued text: wait a moment so more can join the batch
+const BATCH_MAX: usize = 40; // texts per Edge request
+const BATCH_CHARS: usize = 4000; // characters per Edge request
 const PAUSE: Duration = Duration::from_secs(120); // after both endpoints failed
 const BAD: Duration = Duration::from_secs(600); // an endpoint that failed is left alone this long
-const TOKEN_LIFE: Duration = Duration::from_secs(480);
 
 static ON: AtomicBool = AtomicBool::new(false);
 
@@ -29,7 +31,6 @@ struct Shared {
     paused_until: Mutex<Option<Instant>>,
     google_bad: Mutex<Option<Instant>>,
     edge_bad: Mutex<Option<Instant>>,
-    token: Mutex<Option<(String, Instant)>>,
 }
 
 fn sh() -> &'static Shared {
@@ -44,7 +45,6 @@ fn sh() -> &'static Shared {
         paused_until: Default::default(),
         google_bad: Default::default(),
         edge_bad: Default::default(),
-        token: Default::default(),
     })
 }
 
@@ -146,40 +146,62 @@ fn wake() {
 
 fn worker(rx: mpsc::Receiver<String>) {
     let mut failing = false;
-    while let Ok(text) = rx.recv() {
-        let drop_it = |text: &str| {
+    while let Ok(first) = rx.recv() {
+        std::thread::sleep(COLLECT);
+        let mut batch = vec![first];
+        let mut chars = batch[0].chars().count();
+        while batch.len() < BATCH_MAX {
+            match rx.try_recv() {
+                Ok(t) => {
+                    chars += t.chars().count();
+                    batch.push(t);
+                    if chars >= BATCH_CHARS {
+                        break;
+                    }
+                }
+                Err(_) => break,
+            }
+        }
+        let drop_all = |texts: &[String]| {
             if let Ok(mut p) = sh().pending.lock() {
-                p.remove(text);
+                for t in texts {
+                    p.remove(t);
+                }
             }
         };
         if !is_on() || paused() {
-            drop_it(&text);
+            drop_all(&batch);
             continue;
         }
-        match translate(&text) {
-            Ok(t) => {
+        let (done, err) = translate_batch(&batch);
+        if !done.is_empty() {
+            if let Ok(mut d) = sh().done.write() {
+                for (k, v) in &done {
+                    d.insert(k.clone(), v.clone());
+                }
+            }
+            if let Ok(mut f) = sh().fresh.lock() {
+                f.extend(done);
+            }
+        }
+        match err {
+            None => {
                 if failing {
                     failing = false;
                     say("Translation works again".to_string());
                 }
-                if let Ok(mut d) = sh().done.write() {
-                    d.insert(text.clone(), t.clone());
-                }
-                if let Ok(mut f) = sh().fresh.lock() {
-                    f.push((text.clone(), t));
-                }
-                drop_it(&text);
-                wake();
             }
-            Err(e) => {
+            Some(e) => {
                 failing = true;
                 if let Ok(mut p) = sh().paused_until.lock() {
                     *p = Some(Instant::now() + PAUSE);
                 }
                 say(format!("Translation paused for 2 minutes: {e}"));
-                drop_it(&text);
             }
         }
+        // texts without an answer are asked for again by the drawing code once the pause is over
+        drop_all(&batch);
+        wake();
         std::thread::sleep(GAP);
     }
 }
@@ -194,35 +216,47 @@ fn mark_bad(slot: &Mutex<Option<Instant>>) {
     }
 }
 
-/// Google first, then Edge. An endpoint that failed is skipped for ten minutes.
-fn translate(text: &str) -> Result<String, String> {
+/// Edge first (the whole batch in one request), then Google (one request per text). An endpoint that failed is skipped for
+/// ten minutes. Returns what was translated and, when something failed, the reason.
+fn translate_batch(texts: &[String]) -> (Vec<(String, String)>, Option<String>) {
     let mut errs: Vec<String> = vec![];
-    if usable(&sh().google_bad) {
-        match google(text) {
-            Ok(t) => return Ok(t),
-            Err(e) => {
-                mark_bad(&sh().google_bad);
-                errs.push(format!("Google: {e}"));
-            }
-        }
-    }
     if usable(&sh().edge_bad) {
-        match edge(text) {
-            Ok(t) => return Ok(t),
+        match edge(texts) {
+            Ok(v) => return (texts.iter().cloned().zip(v).collect(), None),
             Err(e) => {
                 mark_bad(&sh().edge_bad);
                 errs.push(format!("Edge: {e}"));
             }
         }
     }
+    if usable(&sh().google_bad) {
+        let mut out: Vec<(String, String)> = vec![];
+        let mut g_err: Option<String> = None;
+        for t in texts {
+            match google(t) {
+                Ok(o) => out.push((t.clone(), o)),
+                Err(e) => {
+                    mark_bad(&sh().google_bad);
+                    g_err = Some(format!("Google: {e}"));
+                    break;
+                }
+            }
+            std::thread::sleep(GAP);
+        }
+        match g_err {
+            None => return (out, None), // Google worked, whatever Edge did
+            Some(e) if !out.is_empty() => return (out, Some(e)),
+            Some(e) => errs.push(e),
+        }
+    }
     if errs.is_empty() {
-        // both were left alone because they failed lately: try Google again rather than give up for good
-        if let Ok(mut b) = sh().google_bad.lock() {
+        // both were left alone because they failed lately: try Edge again rather than give up for good
+        if let Ok(mut b) = sh().edge_bad.lock() {
             *b = None;
         }
         errs.push("both endpoints failed a short while ago".to_string());
     }
-    Err(errs.join("; "))
+    (vec![], Some(errs.join("; ")))
 }
 
 fn google(text: &str) -> Result<String, String> {
@@ -247,50 +281,41 @@ fn parse_google(body: &str) -> Result<String, String> {
     }
 }
 
-fn edge_token() -> Result<String, String> {
-    if let Some((t, at)) = sh().token.lock().ok().and_then(|t| t.clone()) {
-        if at.elapsed() < TOKEN_LIFE {
-            return Ok(t);
-        }
-    }
-    let (st, body) = crate::lysearch::http("https://edge.microsoft.com/translate/auth", None, &[], UA)?;
-    let t = body.trim().to_string();
-    if !(200..300).contains(&st) || t.len() < 40 {
-        return Err(format!("no token (HTTP {st})"));
-    }
-    if let Ok(mut s) = sh().token.lock() {
-        *s = Some((t.clone(), Instant::now()));
-    }
-    Ok(t)
-}
-
-fn edge(text: &str) -> Result<String, String> {
-    let token = edge_token()?;
-    let auth = format!("Bearer {token}");
-    let body = Value::Array(vec![serde_json::json!({ "Text": text })]).to_string();
-    let hdr = [("Authorization", auth.as_str()), ("Content-Type", "application/json"), ("Accept", "application/json")];
-    let (st, answer) = crate::lysearch::http("https://api-edge.cognitive.microsofttranslator.com/translate?api-version=3.0&to=en", Some(&body), &hdr, UA)?;
+/// One request for the whole batch: `["텍스트", ...]` in, one answer per text out, same order.
+fn edge(texts: &[String]) -> Result<Vec<String>, String> {
+    let body = Value::Array(texts.iter().map(|t| Value::String(t.clone())).collect()).to_string();
+    let hdr = [("Content-Type", "application/json"), ("Accept", "application/json")];
+    let (st, answer) = crate::lysearch::http("https://edge.microsoft.com/translate/translatetext?to=en", Some(&body), &hdr, UA)?;
     if !(200..300).contains(&st) {
-        if st == 401 || st == 403 {
-            if let Ok(mut s) = sh().token.lock() {
-                *s = None;
-            }
-        }
         return Err(format!("HTTP {st}"));
     }
-    parse_edge(&answer)
+    let out = parse_edge(&answer)?;
+    if out.len() != texts.len() {
+        return Err(format!("answer has {} items for {} texts", out.len(), texts.len()));
+    }
+    Ok(out)
 }
 
-/// `[{"detectedLanguage":{...},"translations":[{"text":"Hello","to":"en"}]}]`
-fn parse_edge(body: &str) -> Result<String, String> {
+/// A list with one item per text. An item is a plain string, or an object holding the text: `{"translations":[{"text":..}]}`,
+/// `{"text":..}` or `{"translation":..}`. Anything else (an error object, an HTML page) is an error. An empty text is kept
+/// as empty, so the app does not ask for it again.
+fn parse_edge(body: &str) -> Result<Vec<String>, String> {
     let v: Value = serde_json::from_str(body).map_err(|e| format!("bad answer ({e})"))?;
-    let out = v.get(0).and_then(|x| x.get("translations")).and_then(|t| t.get(0)).and_then(|t| t.get("text")).and_then(Value::as_str).ok_or("empty answer")?;
-    let out = out.trim().to_string();
-    if out.is_empty() {
-        Err("empty answer".to_string())
-    } else {
-        Ok(out)
+    let list = v.as_array().ok_or("answer is not a list")?;
+    if list.is_empty() {
+        return Err("empty answer".to_string());
     }
+    let mut out = Vec::with_capacity(list.len());
+    for item in list {
+        let t = item
+            .as_str()
+            .or_else(|| item.get("translations").and_then(|t| t.get(0)).and_then(|t| t.get("text")).and_then(Value::as_str))
+            .or_else(|| item.get("text").and_then(Value::as_str))
+            .or_else(|| item.get("translation").and_then(Value::as_str))
+            .ok_or("unknown answer item")?;
+        out.push(t.trim().to_string());
+    }
+    Ok(out)
 }
 
 #[cfg(test)]
@@ -309,9 +334,14 @@ mod tests {
 
     #[test]
     fn edge_answer() {
-        let a = r#"[{"detectedLanguage":{"language":"ko","score":1.0},"translations":[{"text":"Spring day","to":"en"}]}]"#;
-        assert_eq!(parse_edge(a).unwrap(), "Spring day");
+        assert_eq!(parse_edge(r#"["Spring day","Hello"]"#).unwrap(), vec!["Spring day", "Hello"]);
+        let a = r#"[{"detectedLanguage":{"language":"ko","score":1.0},"translations":[{"text":"Spring day","to":"en"}]},{"translations":[{"text":" Hello ","to":"en"}]}]"#;
+        assert_eq!(parse_edge(a).unwrap(), vec!["Spring day", "Hello"]);
+        assert_eq!(parse_edge(r#"[{"text":"A"},{"translation":"B"}]"#).unwrap(), vec!["A", "B"]);
+        assert_eq!(parse_edge(r#"["",""]"#).unwrap(), vec!["", ""]);
         assert!(parse_edge("[]").is_err());
         assert!(parse_edge(r#"{"error":{"code":401000}}"#).is_err());
+        assert!(parse_edge(r#"[1,2]"#).is_err());
+        assert!(parse_edge("<html>captcha</html>").is_err());
     }
 }

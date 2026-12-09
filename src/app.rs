@@ -3964,7 +3964,7 @@ impl eframe::App for App {
                             self.rom_clear_cache(&ctx);
                             ui.close();
                         }
-                        if mitem(ui, Some("svg:img"), "English titles and albums", crate::trans::is_on()).tip("Show an English translation after Korean, Chinese and Japanese titles and albums (G). Online: the texts are sent to Google (or Microsoft Edge translate). Results are kept in the database").clicked() {
+                        if mitem(ui, Some("svg:img"), "English titles and albums", crate::trans::is_on()).tip("Show an English translation after Korean, Chinese and Japanese titles and albums (G). Online: the texts are sent to Microsoft Edge translate (or Google). Results are kept in the database").clicked() {
                             self.trans_toggle(&ctx);
                         }
                         if mitem(ui, Some(ph::TRASH), "Clear translation cache", false).tip("Forget all translated titles and albums and turn them off").clicked() {
