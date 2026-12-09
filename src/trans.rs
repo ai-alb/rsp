@@ -229,7 +229,7 @@ fn song_job(ls: &[String]) -> Result<(), String> {
     // A line that came back unchanged was not translated (the translator took an English-heavy song for English): it is not
     // kept, so it is asked again on its own and the translator sees only its Korean / Chinese / Japanese text.
     let pairs: Vec<(String, String)> =
-        ls.iter().zip(got).filter(|(l, g)| wants(l) && !g.is_empty() && !g.eq_ignore_ascii_case(l)).map(|(l, g)| (l.clone(), g)).collect();
+        ls.iter().zip(got).filter(|(l, g)| wants(l) && !g.is_empty() && !g.eq_ignore_ascii_case(l) && !too_short(l, g)).map(|(l, g)| (l.clone(), g)).collect();
     if let Ok(mut d) = sh().done.write() {
         for (k, v) in &pairs {
             d.insert(k.clone(), v.clone());
@@ -386,7 +386,7 @@ fn translate_batch(texts: &[String]) -> (Vec<(String, String)>, Option<String>) 
 /// many lines and is left alone: `song_job` asks the unchanged lines again one by one.
 fn fix_unchanged(done: &mut [(String, String)]) {
     for (k, v) in done.iter_mut() {
-        if k.contains('\n') || !(v.is_empty() || v.eq_ignore_ascii_case(k)) {
+        if k.contains('\n') || !(v.is_empty() || v.eq_ignore_ascii_case(k) || too_short(k, v)) {
             continue;
         }
         let Some(sl) = src_lang(k) else { continue };
@@ -394,7 +394,7 @@ fn fix_unchanged(done: &mut [(String, String)]) {
             break;
         }
         match google_from(k, sl) {
-            Ok(o) if !o.eq_ignore_ascii_case(k) => *v = o,
+            Ok(o) if !o.eq_ignore_ascii_case(k) && (v.is_empty() || v.eq_ignore_ascii_case(k) || words(&o) > words(v)) => *v = o,
             Ok(_) => {}
             Err(_) => mark_bad(&sh().google_bad),
         }
@@ -444,6 +444,18 @@ fn translate_auto(texts: &[String]) -> (Vec<(String, String)>, Option<String>) {
 }
 
 /// Source language from the script of `s`: Hangul = Korean, kana = Japanese, Han only = Chinese. `None` when `s` has none of them.
+/// Words of an answer: parts with a letter or a digit.
+fn words(s: &str) -> usize {
+    s.split_whitespace().filter(|w| w.chars().any(char::is_alphanumeric)).count()
+}
+
+/// The answer has fewer words than the source has Korean / Japanese / Chinese words: the translator dropped something
+/// (`옜다, 눈물` came back as `Tears`). Such an answer is asked again on its own.
+fn too_short(src: &str, out: &str) -> bool {
+    let n = src.split_whitespace().filter(|w| needs(w)).count();
+    n >= 2 && words(out) < n
+}
+
 fn src_lang(s: &str) -> Option<&'static str> {
     if crate::hangul::has(s) {
         Some("ko")
@@ -532,6 +544,15 @@ mod tests {
         assert_eq!(parse_google(two).unwrap(), "Hello world");
         assert!(parse_google("[]").is_err());
         assert!(parse_google("<html>").is_err());
+    }
+
+    #[test]
+    fn short_answer() {
+        use super::too_short;
+        assert!(too_short("옜다, 눈물", "Tears"));
+        assert!(!too_short("옜다, 눈물", "Here, tears"));
+        assert!(!too_short("눈물", "Tears"));
+        assert!(!too_short("사랑해 너무", "I love you so much"));
     }
 
     #[test]
