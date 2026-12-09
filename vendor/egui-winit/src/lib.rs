@@ -36,6 +36,13 @@ pub fn begin_move() {
     SYSTEM_MOVE.store(true, std::sync::atomic::Ordering::Relaxed);
 }
 
+/// rsmus patch: forget an earlier move (flag left set until the 1.2 s timer ends): frames drawn before the next `begin_move` are
+/// never held back by the old move.
+pub fn end_move() {
+    MOVED_MS.store(0, std::sync::atomic::Ordering::Relaxed);
+    SYSTEM_MOVE.store(false, std::sync::atomic::Ordering::Relaxed);
+}
+
 /// rsmus patch: `true` while the window is being moved: `SYSTEM_MOVE` is set and either no `Moved` was seen yet in this move
 /// or the last one is at most `MOVE_HOLD_MS` old. Frames, raw mouse motion and our own repaint calls stay quiet then.
 pub fn move_active() -> bool {

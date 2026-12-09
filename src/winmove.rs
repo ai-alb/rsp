@@ -95,6 +95,7 @@ impl App {
         if maxed {
             ctx.send_viewport_cmd(egui::ViewportCommand::Maximized(false));
         }
+        egui_winit::end_move(); // the un-maximise + OuterPosition frames must not wait for an earlier move's skip hold
         self.wd_stage = 1;
         self.wd_frames = 0;
         ctx.request_repaint();
