@@ -73,8 +73,10 @@ pub fn set_repaint(f: Box<dyn Fn() + Send + Sync>) {
 
 /// Fills the table with what the database kept.
 pub fn seed(items: HashMap<String, String>) {
+    // An answer equal to its text (older versions kept these when the translator took an English-heavy song for English) is
+    // dropped, so the text is asked again.
     if let Ok(mut d) = sh().done.write() {
-        d.extend(items);
+        d.extend(items.into_iter().filter(|(src, out)| out.is_empty() || !needs(src) || !out.trim().eq_ignore_ascii_case(src.trim())));
     }
 }
 
@@ -187,7 +189,10 @@ fn song_job(ls: &[String]) -> Result<(), String> {
     if got.len() != ls.len() {
         return Err(format!("{} lines came back for {}", got.len(), ls.len()));
     }
-    let pairs: Vec<(String, String)> = ls.iter().zip(got).filter(|(l, g)| wants(l) && !g.is_empty()).map(|(l, g)| (l.clone(), g)).collect();
+    // A line that came back unchanged was not translated (the translator took an English-heavy song for English): it is not
+    // kept, so it is asked again on its own and the translator sees only its Korean / Chinese / Japanese text.
+    let pairs: Vec<(String, String)> =
+        ls.iter().zip(got).filter(|(l, g)| wants(l) && !g.is_empty() && !g.eq_ignore_ascii_case(l)).map(|(l, g)| (l.clone(), g)).collect();
     if let Ok(mut d) = sh().done.write() {
         for (k, v) in &pairs {
             d.insert(k.clone(), v.clone());
