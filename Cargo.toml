@@ -31,8 +31,6 @@ ureq = { version = "3", default-features = false, features = ["native-tls"] }
 musixmatch-inofficial = { version = "0.5", default-features = false, features = ["native-tls"] }
 pinyin = { version = "0.11", default-features = false, features = ["plain"] } # offline Chinese romanization (chinese.rs)
 lindera = { version = "7.3", default-features = false, features = ["mmap"] } # Japanese word split + kanji readings (japanese.rs); dictionary downloaded at run time (jadict.rs)
-zip = { version = "9", default-features = false, features = ["deflate-flate2"] } # unpacks the Japanese dictionary
-sha2 = "0.10" # checks the Japanese dictionary download
 tokio = { version = "1", default-features = false, features = ["rt", "rt-multi-thread", "net", "time", "sync"] }
 
 [target.'cfg(windows)'.dependencies]
