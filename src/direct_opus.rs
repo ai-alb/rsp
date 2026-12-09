@@ -1,6 +1,6 @@
 // Surgical cover write for Opus (Ogg). Builds a temporary copy of the song in which only the tag pages (the OpusTags packet) are replaced:
 // the front cover picture comment (METADATA_BLOCK_PICTURE, type 3 and 0) is swapped, every other comment is copied byte for byte, and the
-// audio pages are copied unchanged. When the new tag needs a different number of pages, the later pages get a new sequence number and CRC
+// audio pages are copied unchanged. The file is read page by page and the copy is written page by page: no whole-file buffer (R40). When the new tag needs a different number of pages, the later pages get a new sequence number and CRC
 // (the audio data inside is not touched). The caller (`artedit`) reads the copy back, checks it and swaps it in.
 // Anything this code does not understand returns Err and the caller falls back to the lofty write. Blocking: call from a thread.
 use crate::artedit::Prepared;
@@ -71,7 +71,6 @@ fn crc(t: &[u32; 256], data: &[u8]) -> u32 {
 }
 
 struct Page {
-    start: usize,
     body: usize,
     end: usize,
     flags: u8,
@@ -100,7 +99,6 @@ fn parse_pages(d: &[u8]) -> Result<Vec<Page>, String> {
             return Err("the file ends inside a page".into());
         }
         v.push(Page {
-            start: pos,
             body: tbl_end,
             end,
             flags: d[pos + 5],
@@ -112,6 +110,48 @@ fn parse_pages(d: &[u8]) -> Result<Vec<Page>, String> {
         pos = end;
     }
     Ok(v)
+}
+
+/// Reads the page at byte `pos` of `r` (which must sit there). Returns the page (positions are relative to the raw bytes) and its raw bytes,
+/// or None at the end of the file.
+fn read_page(r: &mut impl std::io::Read, pos: u64, flen: u64) -> Result<Option<(Page, Vec<u8>)>, String> {
+    if pos >= flen {
+        return Ok(None);
+    }
+    let ioerr = |e: std::io::Error| format!("cannot read the file ({e})");
+    let mut h = [0u8; 27];
+    if flen < pos + 27 {
+        return Err(format!("not a plain Ogg page at byte {pos}"));
+    }
+    r.read_exact(&mut h).map_err(ioerr)?;
+    if &h[..4] != b"OggS" || h[4] != 0 {
+        return Err(format!("not a plain Ogg page at byte {pos}"));
+    }
+    let nseg = h[26] as usize;
+    if flen < pos + 27 + nseg as u64 {
+        return Err("the file ends inside a page header".into());
+    }
+    let mut segs = vec![0u8; nseg];
+    r.read_exact(&mut segs).map_err(ioerr)?;
+    let blen: usize = segs.iter().map(|&s| s as usize).sum();
+    if flen < pos + 27 + nseg as u64 + blen as u64 {
+        return Err("the file ends inside a page".into());
+    }
+    let mut raw = Vec::with_capacity(27 + nseg + blen);
+    raw.extend_from_slice(&h);
+    raw.extend_from_slice(&segs);
+    raw.resize(27 + nseg + blen, 0);
+    r.read_exact(&mut raw[27 + nseg..]).map_err(ioerr)?;
+    let page = Page {
+        body: 27 + nseg,
+        end: raw.len(),
+        flags: h[5],
+        granule: u64::from_le_bytes(h[6..14].try_into().unwrap()),
+        serial: u32::from_le_bytes(h[14..18].try_into().unwrap()),
+        seq: u32::from_le_bytes(h[18..22].try_into().unwrap()),
+        segs,
+    };
+    Ok(Some((page, raw)))
 }
 
 fn rd32(d: &[u8], pos: usize) -> Result<usize, String> {
@@ -222,37 +262,49 @@ fn make_pages(t: &[u32; 256], packet: &[u8], serial: u32, first_seq: u32, last_g
 }
 
 /// Writes the song `path` with the new front cover to `tmp`. `path` is only read. `tmp` may be left behind on Err (the caller removes it).
+/// Reads and writes one page at a time (a page is at most about 65 KB), so memory use does not depend on the file size.
 pub fn write_opus(path: &Path, tmp: &Path, cover: &Prepared) -> Result<(), String> {
-    let d = std::fs::read(path).map_err(|e| format!("cannot read the file ({e})"))?;
-    let pages = parse_pages(&d)?;
-    if pages.len() < 3 {
-        return Err("too few Ogg pages".into());
-    }
-    let p0 = &pages[0];
-    if p0.flags & 0x02 == 0 || !d[p0.body..p0.end].starts_with(b"OpusHead") {
+    use std::io::{BufReader, BufWriter, Write};
+    let f = std::fs::File::open(path).map_err(|e| format!("cannot read the file ({e})"))?;
+    let flen = f.metadata().map_err(|e| format!("cannot read the file ({e})"))?.len();
+    let mut r = BufReader::with_capacity(1 << 20, f);
+    let mut pos = 0u64;
+    let (p0, raw0) = read_page(&mut r, pos, flen)?.ok_or("too few Ogg pages")?;
+    pos += raw0.len() as u64;
+    if p0.flags & 0x02 == 0 || !raw0[p0.body..p0.end].starts_with(b"OpusHead") {
         return Err("not an Opus stream".into());
     }
     if p0.segs.last().is_none_or(|&s| s == 255) {
         return Err("the Opus header page is not a whole packet".into());
     }
-    for p in &pages[1..] {
+    // one stream only: every later page has the serial of the first and no start flag
+    let same = |p: &Page| -> Result<(), String> {
         if p.serial != p0.serial || p.flags & 0x02 != 0 {
             return Err("the file holds more than one stream (chained or multiplexed)".into());
         }
-    }
+        Ok(())
+    };
     // the tag packet: pages 1.. until a packet ends; it must end at the end of its last page (no audio on a tag page)
     let mut old: Vec<u8> = Vec::new();
     let mut n_old = 0usize;
+    let mut first_seq = 0u32;
+    let mut last_granule: u64;
     loop {
-        let p = pages.get(1 + n_old).ok_or("the tag packet never ends")?;
+        let (p, raw) = read_page(&mut r, pos, flen)?.ok_or("the tag packet never ends")?;
+        pos += raw.len() as u64;
+        same(&p)?;
         if n_old == 0 && p.flags & 0x01 != 0 {
             return Err("the tag packet starts as a continued packet".into());
         }
         if n_old > 0 && p.flags & 0x01 == 0 {
             return Err("the tag packet is broken".into());
         }
-        old.extend_from_slice(&d[p.body..p.end]);
+        if n_old == 0 {
+            first_seq = p.seq;
+        }
+        old.extend_from_slice(&raw[p.body..p.end]);
         n_old += 1;
+        last_granule = p.granule;
         if let Some(i) = p.segs.iter().position(|&s| s < 255) {
             if i + 1 != p.segs.len() {
                 return Err("audio shares a page with the tags".into());
@@ -260,36 +312,43 @@ pub fn write_opus(path: &Path, tmp: &Path, cover: &Prepared) -> Result<(), Strin
             break;
         }
     }
-    let after = 1 + n_old;
-    match pages.get(after) {
-        Some(p) if p.flags & 0x01 != 0 => return Err("the first audio page continues the tag packet".into()),
-        Some(_) => {}
+    // the first audio page must not continue the tag packet
+    let (a0, araw0) = match read_page(&mut r, pos, flen)? {
+        Some(x) => x,
         None => return Err("no audio pages after the tags".into()),
+    };
+    pos += araw0.len() as u64;
+    if a0.flags & 0x01 != 0 {
+        return Err("the first audio page continues the tag packet".into());
     }
+    same(&a0)?;
     let packet = new_packet(&old, cover)?;
     let t = crc_table();
-    let first = &pages[1];
-    let last_granule = pages[after - 1].granule;
-    let tag_pages = make_pages(&t, &packet, p0.serial, first.seq, last_granule);
+    let tag_pages = make_pages(&t, &packet, p0.serial, first_seq, last_granule);
     let new_count = parse_pages(&tag_pages)?.len();
-    let mut out: Vec<u8> = Vec::with_capacity(d.len() + packet.len());
-    out.extend_from_slice(&d[p0.start..p0.end]);
-    out.extend_from_slice(&tag_pages);
-    if new_count == n_old {
-        out.extend_from_slice(&d[pages[after].start..]);
-    } else {
-        // page count changed: later pages get a new sequence number and CRC, the audio bytes stay as they are
-        let delta = new_count as i64 - n_old as i64;
-        for p in &pages[after..] {
-            let mut b = d[p.start..p.end].to_vec();
+    let werr = |e: std::io::Error| format!("cannot write the copy ({e})");
+    let tf = std::fs::File::create(tmp).map_err(werr)?;
+    let mut w = BufWriter::with_capacity(1 << 20, tf);
+    w.write_all(&raw0).map_err(werr)?;
+    w.write_all(&tag_pages).map_err(werr)?;
+    // audio pages: unchanged when the tag page count stays, else a new sequence number and CRC (the audio bytes stay as they are)
+    let delta = new_count as i64 - n_old as i64;
+    let mut cur = Some((a0, araw0));
+    while let Some((p, mut b)) = cur {
+        same(&p)?;
+        if delta != 0 {
             let seq = (p.seq as i64 + delta) as u32;
             b[18..22].copy_from_slice(&seq.to_le_bytes());
             b[22..26].copy_from_slice(&[0, 0, 0, 0]);
             let c = crc(&t, &b);
             b[22..26].copy_from_slice(&c.to_le_bytes());
-            out.extend_from_slice(&b);
+        }
+        w.write_all(&b).map_err(werr)?;
+        cur = read_page(&mut r, pos, flen)?;
+        if let Some((_, rb)) = &cur {
+            pos += rb.len() as u64;
         }
     }
-    std::fs::write(tmp, &out).map_err(|e| format!("cannot write the copy ({e})"))?;
+    w.flush().map_err(werr)?;
     Ok(())
 }

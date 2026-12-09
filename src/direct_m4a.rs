@@ -3,6 +3,7 @@
 // (else goes to the end of `ilst`), everything else is copied byte for byte. The sizes of `ilst`, `meta`, `udta` and `moov` are fixed.
 // When `moov` grows or shrinks and sits before the audio data, every chunk offset in `stco` / `co64` that points behind `moov` is
 // shifted by the same amount, and each shifted offset is checked against the original bytes before anything is written.
+// Only `moov` is held in memory; the rest of the file is streamed from the song to the copy (R40).
 // The caller (`artedit`) reads the copy back, checks it and swaps it in. Anything this code does not understand (fragmented MP4,
 // 64-bit box sizes on the path, no `ilst`, ...) returns Err and the caller falls back to the lofty write. Blocking: call from a thread.
 use crate::artedit::Prepared;
@@ -39,6 +40,41 @@ fn children(d: &[u8], s: usize, e: usize) -> Result<Vec<Bx>, String> {
         }
         v.push(Bx { ty, s: p, hdr, e: p + size as usize });
         p += size as usize;
+    }
+    Ok(v)
+}
+
+/// The top-level boxes of the file, read by seeking over the bodies (nothing but 16 header bytes per box is read).
+fn top_level(f: &mut std::fs::File, flen: u64) -> Result<Vec<Bx>, String> {
+    use std::io::{Read, Seek, SeekFrom};
+    let ioerr = |e: std::io::Error| format!("cannot read the file ({e})");
+    let mut v = Vec::new();
+    let mut p = 0u64;
+    while p < flen {
+        let avail = (flen - p).min(16) as usize;
+        if avail < 8 {
+            return Err("a box header is cut off".into());
+        }
+        f.seek(SeekFrom::Start(p)).map_err(ioerr)?;
+        let mut h = [0u8; 16];
+        f.read_exact(&mut h[..avail]).map_err(ioerr)?;
+        let size32 = u32::from_be_bytes([h[0], h[1], h[2], h[3]]) as u64;
+        let ty = [h[4], h[5], h[6], h[7]];
+        let (hdr, size) = match size32 {
+            0 => (8usize, flen - p),
+            1 => {
+                if avail < 16 {
+                    return Err("a box header is cut off".into());
+                }
+                (16usize, u64::from_be_bytes([h[8], h[9], h[10], h[11], h[12], h[13], h[14], h[15]]))
+            }
+            n => (8usize, n),
+        };
+        if size < hdr as u64 || p + size > flen {
+            return Err("a box runs past its parent".into());
+        }
+        v.push(Bx { ty, s: p as usize, hdr, e: (p + size) as usize });
+        p += size;
     }
     Ok(v)
 }
@@ -159,10 +195,25 @@ fn shift_offsets(moov: &mut [u8], delta: i64, old_end: u64) -> Result<Vec<(u64, 
     Ok(pairs)
 }
 
+/// Copies `len` bytes of `src` starting at `from` to `w`; Err when fewer bytes came.
+fn copy_range(src: &mut std::fs::File, from: u64, len: u64, w: &mut impl std::io::Write) -> Result<(), String> {
+    use std::io::{Read, Seek, SeekFrom};
+    src.seek(SeekFrom::Start(from)).map_err(|e| format!("cannot read the file ({e})"))?;
+    let n = std::io::copy(&mut src.by_ref().take(len), w).map_err(|e| format!("cannot write the temporary copy ({e})"))?;
+    if n != len {
+        return Err("the file was cut off while copying".into());
+    }
+    Ok(())
+}
+
 /// Writes the song `path` with the new cover to `tmp`. `path` is only read. `tmp` may be left behind on Err (the caller removes it).
 pub fn write_m4a(path: &Path, tmp: &Path, cover: &Prepared) -> Result<(), String> {
-    let d = std::fs::read(path).map_err(|e| format!("cannot read the file ({e})"))?;
-    let top = children(&d, 0, d.len())?;
+    use std::io::{BufWriter, Read, Seek, SeekFrom, Write};
+    let ioerr = |e: std::io::Error| format!("cannot read the file ({e})");
+    let werr = |e: std::io::Error| format!("cannot write the temporary copy ({e})");
+    let mut src = std::fs::File::open(path).map_err(ioerr)?;
+    let flen = src.metadata().map_err(ioerr)?.len();
+    let top = top_level(&mut src, flen)?;
     if !top.iter().any(|b| &b.ty == b"ftyp") {
         return Err("not a plain MP4 file (no ftyp box)".into());
     }
@@ -173,7 +224,12 @@ pub fn write_m4a(path: &Path, tmp: &Path, cover: &Prepared) -> Result<(), String
     if moovs.len() != 1 || moovs[0].hdr != 8 {
         return Err("no single moov box with a plain header".into());
     }
-    let moov = *moovs[0];
+    let moov_abs = *moovs[0];
+    // only moov is read into memory; `d` holds it alone, so inside it positions start at 0
+    let mut d = vec![0u8; moov_abs.e - moov_abs.s];
+    src.seek(SeekFrom::Start(moov_abs.s as u64)).map_err(ioerr)?;
+    src.read_exact(&mut d).map_err(ioerr)?;
+    let moov = Bx { ty: *b"moov", s: 0, hdr: 8, e: d.len() };
     let (ms, me) = (moov.s + 8, moov.e);
     let udta = plain_child(&d, ms, me, b"udta")?.ok_or("no udta box (the file has no tags yet)")?;
     let meta = plain_child(&d, udta.s + 8, udta.e, b"meta")?.ok_or("no meta box")?;
@@ -212,21 +268,44 @@ pub fn write_m4a(path: &Path, tmp: &Path, cover: &Prepared) -> Result<(), String
     let new_udta = wrap(b"udta", &swap_child(&d, udta.s + 8, udta.e, b"meta", &new_meta)?)?;
     let mut new_moov = wrap(b"moov", &swap_child(&d, ms, me, b"udta", &new_udta)?)?;
 
-    let delta = new_moov.len() as i64 - (moov.e - moov.s) as i64;
-    let pairs = if delta != 0 { shift_offsets(&mut new_moov, delta, moov.e as u64)? } else { Vec::new() };
+    let delta = new_moov.len() as i64 - (moov_abs.e - moov_abs.s) as i64;
+    // chunk offsets are absolute file offsets: the shift limit is the end of moov in the file
+    let pairs = if delta != 0 { shift_offsets(&mut new_moov, delta, moov_abs.e as u64)? } else { Vec::new() };
+    let out_len = (flen as i64 + delta) as u64;
 
-    let mut out = Vec::with_capacity((d.len() as i64 + delta) as usize);
-    out.extend_from_slice(&d[..moov.s]);
-    out.extend_from_slice(&new_moov);
-    out.extend_from_slice(&d[moov.e..]);
+    // copy: everything before moov, the new moov, everything behind it (streamed, never held in memory)
+    {
+        let tf = std::fs::File::create(tmp).map_err(werr)?;
+        let mut w = BufWriter::with_capacity(1 << 20, tf);
+        copy_range(&mut src, 0, moov_abs.s as u64, &mut w)?;
+        w.write_all(&new_moov).map_err(werr)?;
+        copy_range(&mut src, moov_abs.e as u64, flen - moov_abs.e as u64, &mut w)?;
+        w.flush().map_err(werr)?;
+    }
 
     // the audio must not have moved: the bytes at every shifted chunk offset equal the bytes at the old offset
-    for (old, new) in pairs {
-        let (o, n) = (old as usize, new as usize);
-        let len = 16.min(d.len().saturating_sub(o));
-        if o > d.len() || n + len > out.len() || d[o..o + len] != out[n..n + len] {
-            return Err("check failed: a shifted chunk offset does not point at the same audio bytes".into());
+    if !pairs.is_empty() {
+        let mut copy = std::fs::File::open(tmp).map_err(|e| format!("cannot read the temporary copy ({e})"))?;
+        if copy.metadata().map_err(ioerr)?.len() != out_len {
+            return Err("check failed: the temporary copy has the wrong size".into());
+        }
+        for (old, new) in pairs {
+            if old > flen {
+                return Err("check failed: a shifted chunk offset does not point at the same audio bytes".into());
+            }
+            let len = 16.min(flen - old) as usize;
+            if new + len as u64 > out_len {
+                return Err("check failed: a shifted chunk offset does not point at the same audio bytes".into());
+            }
+            let (mut a, mut b) = ([0u8; 16], [0u8; 16]);
+            src.seek(SeekFrom::Start(old)).map_err(ioerr)?;
+            src.read_exact(&mut a[..len]).map_err(ioerr)?;
+            copy.seek(SeekFrom::Start(new)).map_err(ioerr)?;
+            copy.read_exact(&mut b[..len]).map_err(ioerr)?;
+            if a[..len] != b[..len] {
+                return Err("check failed: a shifted chunk offset does not point at the same audio bytes".into());
+            }
         }
     }
-    std::fs::write(tmp, &out).map_err(|e| format!("cannot write the temporary copy ({e})"))
+    Ok(())
 }

@@ -41,21 +41,27 @@ fn picture_block(cover: &Prepared) -> Result<Vec<u8>, String> {
 }
 
 /// Writes the song `path` with the new front cover to `tmp`. `path` is only read. `tmp` may be left behind on Err (the caller removes it).
+/// Only the metadata blocks are held in memory; the audio frames are streamed from the song to `tmp` (R30).
 pub fn write_flac(path: &Path, tmp: &Path, cover: &Prepared) -> Result<(), String> {
-    let d = std::fs::read(path).map_err(|e| format!("cannot read the file ({e})"))?;
-    if d.len() < 8 || &d[..4] != b"fLaC" {
+    use std::io::{BufReader, BufWriter, Read, Write};
+    let f = std::fs::File::open(path).map_err(|e| format!("cannot read the file ({e})"))?;
+    let flen = f.metadata().map_err(|e| format!("cannot read the file ({e})"))?.len();
+    let mut r = BufReader::with_capacity(1 << 20, f);
+    let mut marker = [0u8; 4];
+    if flen < 8 || r.read_exact(&mut marker).is_err() || &marker != b"fLaC" {
         return Err("not a plain FLAC file (no fLaC marker at the start)".into());
     }
-    // metadata blocks: (type, body start, body end)
-    let mut blocks: Vec<(u8, usize, usize)> = Vec::new();
-    let mut pos = 4usize;
+    // metadata blocks: (type, body)
+    let mut blocks: Vec<(u8, Vec<u8>)> = Vec::new();
+    let mut pos = 4u64;
     loop {
-        let h = d.get(pos..pos + 4).ok_or("the metadata blocks are cut off")?;
+        let mut h = [0u8; 4];
+        r.read_exact(&mut h).map_err(|_| "the metadata blocks are cut off".to_string())?;
         let last = h[0] & 0x80 != 0;
         let ty = h[0] & 0x7F;
-        let len = ((h[1] as usize) << 16) | ((h[2] as usize) << 8) | h[3] as usize;
-        let (s, e) = (pos + 4, pos + 4 + len);
-        if e > d.len() {
+        let len = (((h[1] as usize) << 16) | ((h[2] as usize) << 8) | h[3] as usize) as u64;
+        let end = pos + 4 + len;
+        if end > flen {
             return Err("a metadata block runs past the end of the file".into());
         }
         if blocks.is_empty() && ty != 0 {
@@ -64,14 +70,16 @@ pub fn write_flac(path: &Path, tmp: &Path, cover: &Prepared) -> Result<(), Strin
         if ty == 127 {
             return Err("invalid block type".into());
         }
-        blocks.push((ty, s, e));
-        pos = e;
+        let mut body = vec![0u8; len as usize];
+        r.read_exact(&mut body).map_err(|e| format!("cannot read the file ({e})"))?;
+        blocks.push((ty, body));
+        pos = end;
         if last {
             break;
         }
     }
-    let audio = &d[pos..];
-    if audio.len() < 2 {
+    let audio_len = flen - pos;
+    if audio_len < 2 {
         return Err("no audio frames after the metadata".into());
     }
     // the new block takes the place of the first dropped front cover, else it goes to the end
@@ -81,9 +89,8 @@ pub fn write_flac(path: &Path, tmp: &Path, cover: &Prepared) -> Result<(), Strin
     }
     let mut out_blocks: Vec<(u8, &[u8])> = Vec::new();
     let mut placed = false;
-    for &(ty, s, e) in &blocks {
-        let body = &d[s..e];
-        let drop = ty == T_PICTURE && body.len() >= 4 && matches!(be32(body), 0 | 3);
+    for (ty, body) in &blocks {
+        let drop = *ty == T_PICTURE && body.len() >= 4 && matches!(be32(body), 0 | 3);
         if drop {
             if !placed {
                 out_blocks.push((T_PICTURE, new_body.as_slice()));
@@ -91,20 +98,25 @@ pub fn write_flac(path: &Path, tmp: &Path, cover: &Prepared) -> Result<(), Strin
             }
             continue;
         }
-        out_blocks.push((ty, body));
+        out_blocks.push((*ty, body.as_slice()));
     }
     if !placed {
         out_blocks.push((T_PICTURE, new_body.as_slice()));
     }
-    let total: usize = 4 + out_blocks.iter().map(|b| 4 + b.1.len()).sum::<usize>() + audio.len();
-    let mut out = Vec::with_capacity(total);
-    out.extend_from_slice(b"fLaC");
+    let tf = std::fs::File::create(tmp).map_err(|e| format!("cannot write the temporary copy ({e})"))?;
+    let mut w = BufWriter::with_capacity(1 << 20, tf);
+    let werr = |e: std::io::Error| format!("cannot write the temporary copy ({e})");
+    w.write_all(b"fLaC").map_err(werr)?;
     let n = out_blocks.len();
     for (i, (ty, body)) in out_blocks.iter().enumerate() {
-        out.push(*ty | if i + 1 == n { 0x80 } else { 0 });
-        out.extend_from_slice(&(body.len() as u32).to_be_bytes()[1..]);
-        out.extend_from_slice(body);
+        w.write_all(&[*ty | if i + 1 == n { 0x80 } else { 0 }]).map_err(werr)?;
+        w.write_all(&(body.len() as u32).to_be_bytes()[1..]).map_err(werr)?;
+        w.write_all(body).map_err(werr)?;
     }
-    out.extend_from_slice(audio);
-    std::fs::write(tmp, &out).map_err(|e| format!("cannot write the temporary copy ({e})"))
+    // audio frames, streamed unchanged; the count must match what the header scan found
+    let copied = std::io::copy(&mut r.take(audio_len), &mut w).map_err(werr)?;
+    if copied != audio_len {
+        return Err("the audio frames were cut off while copying".into());
+    }
+    w.flush().map_err(werr)
 }
