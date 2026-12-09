@@ -238,7 +238,7 @@ pub struct App {
     flash_ms: u64,
     tab_wheel: TabWheel,
     q_search: String,
-    q_hits: Vec<usize>,        // queue rows that match q_search, best first
+    q_hits: Arc<Vec<usize>>,   // queue rows that match q_search, best first
     q_hits_key: (String, u64), // what q_hits was made from
     q_sort: Option<QSort>,     // last chosen queue sort (check mark)
     q_sort_desc: bool,
@@ -1670,7 +1670,7 @@ impl App {
             flash_ms: 3500,
             tab_wheel: TabWheel::default(),
             q_search: String::new(),
-            q_hits: vec![],
+            q_hits: Arc::new(vec![]),
             q_hits_key: (String::new(), 0),
             q_sort: None,
             q_sort_desc: false,
@@ -5197,12 +5197,12 @@ impl eframe::App for App {
             if filtering {
                 let sig = self.queue.iter().fold(qn as u64, |h, s| h.wrapping_mul(1099511628211) ^ Arc::as_ptr(s) as u64);
                 if self.q_hits_key.1 != sig || self.q_hits_key.0 != self.q_search {
-                    self.q_hits = qsort::search(&self.queue, &self.q_search);
+                    self.q_hits = Arc::new(qsort::search(&self.queue, &self.q_search));
                     self.q_hits_key = (self.q_search.clone(), sig);
                 }
                 self.q_drag = None;
             }
-            let hits = filtering.then(|| self.q_hits.clone());
+            let hits = filtering.then(|| Arc::clone(&self.q_hits));
             let rows = hits.as_ref().map_or(qn, |h| h.len());
             if q_changed && !filtering {
                 self.q_center = true; // back to the playing song
