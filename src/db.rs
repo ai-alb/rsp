@@ -207,14 +207,6 @@ pub fn roman_load(c: &Connection) -> HashMap<String, String> {
     st.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?))).map(|it| it.flatten().collect()).unwrap_or_default()
 }
 
-pub fn roman_put_many(c: &Connection, items: &[(String, String)]) {
-    let Ok(tx) = c.unchecked_transaction() else { return };
-    for (src, out) in items {
-        let _ = tx.execute("INSERT OR REPLACE INTO roman(src,out) VALUES(?1,?2)", params![src, out]);
-    }
-    let _ = tx.commit();
-}
-
 pub fn roman_del_many(c: &Connection, keys: &[String]) {
     let Ok(tx) = c.unchecked_transaction() else { return };
     for k in keys {

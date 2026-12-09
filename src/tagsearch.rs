@@ -10,7 +10,6 @@ const NE: &str = "https://music.163.com/";
 /// One song found on the web. An empty text = the source does not tell.
 #[derive(Clone, Debug, Default)]
 pub struct TagCand {
-    pub src: &'static str,
     pub artist: String,
     pub album: String,
     pub title: String,
@@ -90,7 +89,7 @@ fn musicbrainz(artist: &str, title: &str) -> Result<Vec<TagCand>, String> {
         let mut add = |album: String, year: String, track: String| {
             let key = format!("{title}\u{1}{who}\u{1}{album}\u{1}{year}");
             if seen.insert(key) {
-                out.push(TagCand { src: "MusicBrainz", artist: who.clone(), album, title: title.clone(), year, track });
+                out.push(TagCand { artist: who.clone(), album, title: title.clone(), year, track });
             }
         };
         if rels.is_empty() {
@@ -139,7 +138,7 @@ fn netease(artist: &str, title: &str) -> Result<Vec<TagCand>, String> {
         let al = if s["al"].is_object() { &s["al"] } else { &s["album"] };
         let ms = s["publishTime"].as_i64().filter(|m| *m > 0).or_else(|| al["publishTime"].as_i64().filter(|m| *m > 0));
         let year = ms.map(|m| (1970 + m / 31_556_952_000).to_string()).unwrap_or_default();
-        out.push(TagCand { src: "NetEase", artist: who.join("; "), album: text(&al["name"]), title, year, track: num(&s["no"]) });
+        out.push(TagCand { artist: who.join("; "), album: text(&al["name"]), title, year, track: num(&s["no"]) });
     }
     Ok(out)
 }
@@ -155,7 +154,6 @@ fn itunes(artist: &str, title: &str) -> Result<Vec<TagCand>, String> {
             continue;
         }
         out.push(TagCand {
-            src: "iTunes",
             artist: text(&r["artistName"]),
             album: text(&r["collectionName"]),
             title,
@@ -186,7 +184,7 @@ fn deezer(artist: &str, title: &str) -> Result<Vec<TagCand>, String> {
         if title.is_empty() {
             continue;
         }
-        out.push(TagCand { src: "Deezer", artist: text(&r["artist"]["name"]), album: text(&r["album"]["title"]), title, year: String::new(), track: String::new() });
+        out.push(TagCand { artist: text(&r["artist"]["name"]), album: text(&r["album"]["title"]), title, year: String::new(), track: String::new() });
     }
     Ok(out)
 }

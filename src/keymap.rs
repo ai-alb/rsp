@@ -18,9 +18,6 @@ impl Bind {
     const fn ctrl(key: Key) -> Bind {
         Bind { key, ctrl: true, alt: false, shift: false }
     }
-    const fn shift(key: Key) -> Bind {
-        Bind { key, ctrl: false, alt: false, shift: true }
-    }
     const fn alt(key: Key) -> Bind {
         Bind { key, ctrl: false, alt: true, shift: false }
     }
