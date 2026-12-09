@@ -288,7 +288,7 @@ pub fn verdict(r: &Report, declared: Option<u32>) -> Verdict {
     };
     let cut = format!("Sharp lowpass at {}.", khz(edge));
     if r.rate > 50_000 && (20_000.0..24_500.0).contains(&edge) {
-        return out("Looks upsampled".into(), format!("{cut} A {} Hz file with CD / 48 kHz content.", r.rate), true);
+        return out("May be upsampled".into(), format!("{cut} A {} Hz file with CD / 48 kHz content. Some real hi-res masters look the same.", r.rate), true);
     }
     // Opus always stops at 20 kHz: that is the codec, not an older source
     if r.codec == "opus" && edge >= 19_000.0 {
@@ -298,7 +298,7 @@ pub fn verdict(r: &Report, declared: Option<u32>) -> Verdict {
         return out(if lossless { "Looks like true lossless".into() } else { "Full range".into() }, cut, false);
     };
     if lossless {
-        return out(format!("Probably not lossless: looks like a {name} source"), cut, true);
+        return out(format!("May not be lossless: looks like a {name} source"), format!("{cut} Old tape or vinyl masters can roll off like this."), true);
     }
     if r.codec != "mp3" {
         return out(format!("Cut like a {name} MP3"), format!("{cut} {} encoders cut differently from MP3.", r.codec.to_uppercase()), false);
