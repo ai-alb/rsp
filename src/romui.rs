@@ -66,6 +66,25 @@ impl App {
         }
     }
 
+    /// Opens `names.txt` (made with a short help text when missing) in the text editor.
+    fn names_edit(&mut self) {
+        let p = crate::roman::over_path();
+        if !p.exists() {
+            let _ = std::fs::write(&p, "# One name per line: original name = English name\n# Example: \u{c544}\u{c774}\u{c720} = IU\n# Used with O on. Save the file, then use Reload name overrides in the menu.\n");
+        }
+        #[cfg(windows)]
+        let _ = std::process::Command::new("notepad").arg(&p).spawn();
+        #[cfg(not(windows))]
+        let _ = std::process::Command::new("xdg-open").arg(&p).spawn();
+        self.say("Name overrides: edit, save, then Reload name overrides");
+    }
+
+    fn names_reload(&mut self, ctx: &egui::Context) {
+        let n = crate::roman::over_load();
+        self.say(&format!("Name overrides loaded: {n}"));
+        ctx.request_repaint();
+    }
+
     fn rom_clear_cache(&mut self, ctx: &egui::Context) {
         self.rom_set(ctx, false);
         db::roman_clear(&self.db);

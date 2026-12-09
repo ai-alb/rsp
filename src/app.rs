@@ -1774,6 +1774,7 @@ impl App {
             let c = cc.egui_ctx.clone();
             crate::trans::set_repaint(Box::new(move || c.request_repaint())); // a finished translation needs a redraw
         }
+        crate::roman::over_load();
         crate::official::set_on(db::get_setting(&app.db, "official").as_deref() == Some("1"));
         crate::official::seed(db::official_load(&app.db));
         {
@@ -3984,6 +3985,14 @@ impl eframe::App for App {
                         }
                         if mitem(ui, Some("svg:img"), "Official artist names", crate::official::is_on()).tip("Look up the official English name of Korean, Chinese and Japanese artists on MusicBrainz and show it with romanized names (O). Online: the names are sent to musicbrainz.org, one per second. Results are kept in the database. Names MusicBrainz does not know keep the romanization").clicked() {
                             self.official_toggle(&ctx);
+                        }
+                        if mitem(ui, Some("svg:img"), "Edit name overrides", false).tip("Open names.txt in the text editor: one line per artist, original name = English name. Your names win over official names and romanization (needs O on)").clicked() {
+                            self.names_edit();
+                            ui.close();
+                        }
+                        if mitem(ui, Some("svg:img"), "Reload name overrides", false).tip("Read names.txt again after saving it").clicked() {
+                            self.names_reload(&ctx);
+                            ui.close();
                         }
                         if mitem(ui, Some("svg:img"), "English titles and albums", crate::trans::is_on()).tip("Show an English translation after Korean, Chinese and Japanese titles and albums (G). Online: the texts are sent to Microsoft Edge translate (or Google). Results are kept in the database").clicked() {
                             self.trans_toggle(&ctx);

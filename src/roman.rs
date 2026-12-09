@@ -29,7 +29,45 @@ pub fn clear() {
     }
 }
 
+/// The user's own English names (file `names.txt` in the data folder, one `original = English` per line).
+fn over() -> &'static RwLock<HashMap<String, String>> {
+    static O: OnceLock<RwLock<HashMap<String, String>>> = OnceLock::new();
+    O.get_or_init(Default::default)
+}
+
+pub fn over_path() -> std::path::PathBuf {
+    crate::db::data_dir().join("names.txt")
+}
+
+/// Reads `names.txt` again; returns the number of names. Lines that start with # and lines without a name on both sides of `=` are skipped.
+pub fn over_load() -> usize {
+    let mut m = HashMap::new();
+    if let Ok(t) = std::fs::read_to_string(over_path()) {
+        for l in t.lines() {
+            let l = l.trim().trim_start_matches('\u{feff}');
+            if l.starts_with('#') {
+                continue;
+            }
+            if let Some((a, b)) = l.split_once('=') {
+                let (a, b) = (a.trim(), b.trim());
+                if !a.is_empty() && !b.is_empty() {
+                    m.insert(a.to_string(), b.to_string());
+                }
+            }
+        }
+    }
+    let n = m.len();
+    if let Ok(mut o) = over().write() {
+        *o = m;
+    }
+    n
+}
+
 fn get(s: &str) -> Option<String> {
+    // the user's own name comes first of all
+    if let Some(o) = over().read().ok().and_then(|m| m.get(s).cloned()) {
+        return Some(o);
+    }
     // the official English name (MusicBrainz) comes before the rules; it is never kept in the table below
     if let Some(o) = crate::official::get(s) {
         return Some(o);
