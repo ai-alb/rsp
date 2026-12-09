@@ -81,9 +81,14 @@ pub fn parse(text: &str) -> Doc {
                     if c == '[' {
                         if let Some(t) = stamp(inner) {
                             times.push(t);
+                            rest = &rest[end + 1..];
+                            continue;
                         }
-                        rest = &rest[end + 1..];
-                        continue;
+                        // metadata tag (`ar:`, `ti:`, `offset:` ...) is dropped; other brackets (`[Chorus]`, `[yeah]`) are lyric text
+                        if is_meta_tag(inner) {
+                            rest = &rest[end + 1..];
+                            continue;
+                        }
                     } else if is_word_stamp(inner) {
                         rest = &rest[end + 1..];
                         continue;
@@ -101,6 +106,14 @@ pub fn parse(text: &str) -> Doc {
     synced.sort_by(|a, b| a.0.total_cmp(&b.0));
     let plain = if synced.is_empty() && !text.trim().is_empty() { text.lines().map(str::to_string).collect() } else { vec![] };
     Doc { synced, plain, trans: vec![] }
+}
+
+/// `ar:`, `ti:`, `offset:` ... : a bracket that holds LRC metadata, not lyric text.
+fn is_meta_tag(inner: &str) -> bool {
+    match inner.find(':') {
+        Some(i) if (1..=10).contains(&i) => inner.as_bytes()[..i].iter().all(|b| b.is_ascii_alphabetic()),
+        _ => false,
+    }
 }
 
 /// Lines of a translation file (`parse` format) matched to the synced lines of `doc` by time (nearest within 0.6 s).

@@ -51,6 +51,12 @@ impl App {
     }
 
     fn ly_miss_load(&self) -> HashMap<String, i64> {
+        // v1.7j: misses saved before the CJK match fix are wrong (every CJK song was a miss): forget them once
+        if db::get_setting(&self.db, "lrcMissV").as_deref() != Some("2") {
+            db::set_setting(&self.db, "lrcMiss", "{}");
+            db::set_setting(&self.db, "lrcMissV", "2");
+            return HashMap::new();
+        }
         db::get_setting(&self.db, "lrcMiss").and_then(|v| serde_json::from_str(&v).ok()).unwrap_or_default()
     }
 

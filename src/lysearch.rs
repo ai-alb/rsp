@@ -58,7 +58,8 @@ pub struct Query {
 }
 
 pub fn query_of(title: &str, artist: &str) -> Query {
-    let mut title = re!(r"^\s*\d{1,3}\s*[-._)]\s*").replace(title.trim(), "").into_owned();
+    // track number prefix: "01 - ", "02.", "7. "; not "2-Step" or "7-Eleven" (one digit, no space after the separator)
+    let mut title = re!(r"^\s*(?:\d{2,3}\s*[-._)]\s*|\d{1,3}\s*[-._)]\s+)").replace(title.trim(), "").into_owned();
     let mut artist = artist.trim().to_string();
     if artist.is_empty() {
         let m = re!(r"^(.+?)\s+-\s+(.+)$").captures(&title).map(|c| (c[1].trim().to_string(), c[2].trim().to_string()));
@@ -189,7 +190,8 @@ fn ly_norm(s: &str) -> String {
     let d: String = l.nfkd().filter(|c| !('\u{300}'..='\u{36f}').contains(c)).collect();
     let d = re!(r"\(.*?\)|\[.*?\]").replace_all(&d, " ").into_owned();
     let d = re!(r"\b(?:feat|ft|featuring)\b.*$").replace(&d, " ").into_owned();
-    re!(r"[^a-z0-9]+").replace_all(&d, " ").trim().to_string()
+    // letters and digits of every script (CJK titles must not normalise to an empty string)
+    re!(r"[^\p{L}\p{M}\p{N}]+").replace_all(&d, " ").trim().to_string()
 }
 
 /// HTML lyScore: ranking only, nothing is dropped.
