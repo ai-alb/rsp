@@ -22,6 +22,10 @@ pub fn has(s: &str) -> bool {
 /// Common single-character surnames (simplified and traditional).
 const SURNAMES: &str = "王李张張刘劉陈陳杨楊黄黃赵趙吴吳周徐孙孫马馬朱胡郭何高林罗羅郑鄭梁谢謝宋唐许許韩韓冯馮邓鄧曹彭曾肖萧蕭田董袁潘于蒋蔣蔡余杜叶葉程苏蘇魏吕呂丁任沈姚卢盧姜崔钟鍾谭譚陆陸汪范金石廖贾賈夏韦韋付方白邹鄒孟熊秦邱江尹薛闫閆段雷侯龙龍史陶黎贺賀顾顧毛郝龚龔邵万萬钱錢严嚴覃武戴莫孔向汤湯";
 
+/// Surnames that also start many common two-character words (`高原`, `金属`, `白色`, `石头`, `方法`). A two-character run that starts
+/// with one of them is read as a word, not as `Surname Given`. Runs of three or more characters are not affected.
+const WORDY_SURNAMES: &str = "高金白石方黄黃马馬田于於何万萬张張夏毛段雷龙龍黎范範任程付余许許周史江";
+
 /// Compound surnames.
 const SURNAMES2: &[&str] = &[
     "欧阳", "歐陽", "司马", "司馬", "上官", "诸葛", "諸葛", "东方", "東方", "慕容", "令狐", "皇甫", "尉迟", "尉遲", "公孙", "公孫", "长孙", "長孫",
@@ -49,13 +53,13 @@ fn word(chars: &[char]) -> Option<String> {
 }
 
 /// One run of Han characters. A person's name (surname from the list, then a 1-2 character given name) becomes
-/// `Surname Given` (`周杰伦` -> `Zhou Jielun`, `李白` -> `Li Bai`). Anything else is joined into words of two
+/// `Surname Given` (`周杰伦` -> `Zhou Jielun`, `李白` -> `Li Bai`; not `白色`, see `WORDY_SURNAMES`). Anything else is joined into words of two
 /// characters (`五月天` -> `Wuyuetian`).
 fn run(chars: &[char]) -> Option<String> {
     let n = chars.len();
     let sur_len = if n >= 3 && n <= 4 && SURNAMES2.contains(&chars[..2].iter().collect::<String>().as_str()) {
         2
-    } else if (2..=3).contains(&n) && SURNAMES.contains(chars[0]) {
+    } else if (2..=3).contains(&n) && SURNAMES.contains(chars[0]) && !(n == 2 && WORDY_SURNAMES.contains(chars[0])) {
         1
     } else {
         0

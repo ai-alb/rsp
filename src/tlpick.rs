@@ -55,9 +55,9 @@ fn tlp_show(r: &TlRow) -> [bool; 3] {
     }
 }
 
-/// Lines of the LLM answer: `number | artist | album | title`, a trailing ` ?` = the LLM was not sure. Returns (number, [artist, album,
-/// title], unsure) per line, and how many lines with a `|` could not be used (chatter without a `|` is ignored).
-fn tlp_parse_llm(text: &str) -> (Vec<(usize, [String; 3], bool)>, usize) {
+/// Lines of the LLM answer: `number | artist | album | title`, a trailing ` ?` (the LLM was not sure) is dropped. Returns (number,
+/// [artist, album, title]) per line, and how many lines with a `|` could not be used (chatter without a `|` is ignored).
+fn tlp_parse_llm(text: &str) -> (Vec<(usize, [String; 3])>, usize) {
     let mut out = Vec::new();
     let mut bad = 0;
     for line in text.lines() {
@@ -65,14 +65,13 @@ fn tlp_parse_llm(text: &str) -> (Vec<(usize, [String; 3], bool)>, usize) {
         if l.is_empty() || l.starts_with("```") || !l.contains('|') {
             continue;
         }
-        let unsure = l.ends_with(" ?");
-        if unsure {
+        if l.ends_with(" ?") {
             l = l[..l.len() - 2].trim_end();
         }
         let parts: Vec<&str> = l.splitn(4, '|').collect();
         let num = parts[0].trim().trim_start_matches('#').trim_end_matches(|c: char| c == '.' || c == ')').trim().parse::<usize>().ok();
         match (num, parts.len()) {
-            (Some(n), 4) => out.push((n, [parts[1].trim().to_string(), parts[2].trim().to_string(), parts[3].trim().to_string()], unsure)),
+            (Some(n), 4) => out.push((n, [parts[1].trim().to_string(), parts[2].trim().to_string(), parts[3].trim().to_string()])),
             _ => bad += 1,
         }
     }
@@ -131,7 +130,7 @@ impl App {
         let cur = self.tlp_current(paths);
         let mut seen = std::collections::HashSet::new();
         let mut rows = Vec::new();
-        for (n, f, unsure) in items {
+        for (n, f) in items {
             if n == 0 || n > paths.len() || cur[n - 1].is_none() || !seen.insert(n) {
                 bad += 1;
                 continue;
@@ -144,7 +143,7 @@ impl App {
             }
             let p = &paths[n - 1];
             let name = Path::new(p).file_name().map(|x| x.to_string_lossy().into_owned()).unwrap_or_default();
-            rows.push((n, TlRow { path: p.clone(), name, t: ct, a: cb, ar: ca, et, ea, ear, ft: true, fa: true, far: true, st: [4; 2], on: !unsure, llm: true, lshow }));
+            rows.push((n, TlRow { path: p.clone(), name, t: ct, a: cb, ar: ca, et, ea, ear, ft: true, fa: true, far: true, st: [4; 2], on: false, llm: true, lshow }));
         }
         let skipped = if bad > 0 { format!(", {bad} line{} skipped", if bad == 1 { "" } else { "s" }) } else { String::new() };
         if rows.is_empty() {
@@ -155,7 +154,7 @@ impl App {
         if bad > 0 {
             self.say(&format!("{} song{} to change{skipped}", rows.len(), if rows.len() == 1 { "" } else { "s" }));
         }
-        self.tlp = Some(TlPick { rows, save: None, msg: None, touched: true });
+        self.tlp = Some(TlPick { rows, save: None, msg: Some("Pasted text is not checked. Check the rows you trust, then write.".to_string()), touched: true });
         ctx.request_repaint();
         Ok(())
     }
