@@ -376,6 +376,33 @@ fn mark_bad(slot: &Mutex<Option<Instant>>) {
 /// Edge first (the whole batch in one request), then Google (one request per text). An endpoint that failed is skipped for
 /// ten minutes. Returns what was translated and, when something failed, the reason.
 fn translate_batch(texts: &[String]) -> (Vec<(String, String)>, Option<String>) {
+    let (mut done, err) = translate_auto(texts);
+    fix_unchanged(&mut done);
+    (done, err)
+}
+
+/// A single-line text that came back unchanged was not translated: the translator took the mixed line (English + Korean /
+/// Japanese / Chinese) for English. Ask Google again with the source language known from the script. A whole-song block has
+/// many lines and is left alone: `song_job` asks the unchanged lines again one by one.
+fn fix_unchanged(done: &mut [(String, String)]) {
+    for (k, v) in done.iter_mut() {
+        if k.contains('\n') || !(v.is_empty() || v.eq_ignore_ascii_case(k)) {
+            continue;
+        }
+        let Some(sl) = src_lang(k) else { continue };
+        if !usable(&sh().google_bad) {
+            break;
+        }
+        match google_from(k, sl) {
+            Ok(o) if !o.eq_ignore_ascii_case(k) => *v = o,
+            Ok(_) => {}
+            Err(_) => mark_bad(&sh().google_bad),
+        }
+        std::thread::sleep(GAP);
+    }
+}
+
+fn translate_auto(texts: &[String]) -> (Vec<(String, String)>, Option<String>) {
     let mut errs: Vec<String> = vec![];
     if usable(&sh().edge_bad) {
         match edge(texts) {
@@ -416,8 +443,26 @@ fn translate_batch(texts: &[String]) -> (Vec<(String, String)>, Option<String>) 
     (vec![], Some(errs.join("; ")))
 }
 
+/// Source language from the script of `s`: Hangul = Korean, kana = Japanese, Han only = Chinese. `None` when `s` has none of them.
+fn src_lang(s: &str) -> Option<&'static str> {
+    if crate::hangul::has(s) {
+        Some("ko")
+    } else if crate::japanese::has(s) {
+        Some("ja")
+    } else if crate::chinese::has(s) {
+        Some("zh-CN")
+    } else {
+        None
+    }
+}
+
 fn google(text: &str) -> Result<String, String> {
-    let url = format!("https://translate.googleapis.com/translate_a/single?client=gtx&sl=auto&tl=en&dt=t&q={}", crate::lysearch::uenc(text));
+    google_from(text, "auto")
+}
+
+/// Google with a fixed source language (`sl`). With `auto` an English-heavy mixed line is taken for English and comes back unchanged.
+fn google_from(text: &str, sl: &str) -> Result<String, String> {
+    let url = format!("https://translate.googleapis.com/translate_a/single?client=gtx&sl={}&tl=en&dt=t&q={}", sl, crate::lysearch::uenc(text));
     let (st, body) = crate::lysearch::http(&url, None, &[], UA)?;
     if !(200..300).contains(&st) {
         return Err(format!("HTTP {st}"));
