@@ -39,6 +39,7 @@ struct LyPick {
     sel: usize,
     note: String,
     rx: Option<std::sync::mpsc::Receiver<Result<crate::lysearch::Found, String>>>,
+    again: Option<String>, // Search pressed while one runs: started when that one ends (one search thread at a time)
     preview: crate::lyrics::Doc,
     act: Option<usize>,
     fade: Vec<[crate::lyrics::Tween; 2]>, // opacity, green amount (.15 s)
@@ -52,6 +53,11 @@ struct LyPick {
 
 /// Starts (or restarts) the search on a thread; `free` empty = by the song's tags.
 fn lyp_start(p: &mut LyPick, free: &str) {
+    if p.rx.is_some() {
+        p.again = Some(free.to_string());
+        return;
+    }
+    p.again = None;
     let (tx, rx) = std::sync::mpsc::channel();
     let q = crate::lysearch::query_of(&p.title, &p.artist);
     let (album, dur, free) = (p.album.clone(), p.dur, free.to_string());
@@ -221,6 +227,7 @@ impl App {
             sel: 0,
             note: String::new(),
             rx: None,
+            again: None,
             preview: Default::default(),
             act: None,
             fade: vec![],
@@ -299,6 +306,11 @@ impl App {
                     p.rx = None;
                     p.body = LyBody::Msg("The search stopped unexpectedly".into());
                 }
+            }
+        }
+        if p.rx.is_none() {
+            if let Some(f) = p.again.take() {
+                lyp_start(&mut p, &f);
             }
         }
         let same = self.ly_song().as_deref() == Some(p.path.as_str());

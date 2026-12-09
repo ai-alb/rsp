@@ -3778,6 +3778,9 @@ impl eframe::App for App {
             }
             self.say(&m);
         }
+        if let Some(m) = crate::art::take_msg() {
+            self.say(&m);
+        }
         let fresh = crate::trans::take_fresh();
         if !fresh.is_empty() {
             db::trans_put_many(&self.db, &fresh);

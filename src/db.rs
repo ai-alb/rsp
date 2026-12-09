@@ -81,6 +81,10 @@ pub fn open() -> rusqlite::Result<Connection> {
     if c.execute("ALTER TABLE songs ADD COLUMN lrc INTEGER NOT NULL DEFAULT 0", []).is_ok() {
         let _ = c.execute("UPDATE songs SET mtime=-1", []);
     }
+    // older databases have no answer date on official names: add it, stamp the old answers with today (an empty answer is asked again after 90 days)
+    if c.execute("ALTER TABLE official ADD COLUMN asked INTEGER NOT NULL DEFAULT 0", []).is_ok() {
+        let _ = c.execute("UPDATE official SET asked=CAST(strftime('%s','now') AS INTEGER)", []);
+    }
     Ok(c)
 }
 
@@ -247,7 +251,7 @@ pub fn roman_clear(c: &Connection) {
 
 /// Official English artist names from MusicBrainz: artist tag text -> name (empty = MusicBrainz has none).
 pub fn official_load(c: &Connection) -> HashMap<String, String> {
-    let Ok(mut st) = c.prepare("SELECT src,out FROM official") else { return HashMap::new() };
+    let Ok(mut st) = c.prepare("SELECT src,out FROM official WHERE out<>'' OR asked > CAST(strftime('%s','now') AS INTEGER) - 7776000") else { return HashMap::new() };
     st.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?))).map(|it| it.flatten().collect()).unwrap_or_default()
 }
 
@@ -255,7 +259,7 @@ pub fn official_load(c: &Connection) -> HashMap<String, String> {
 pub fn official_put_many(c: &Connection, items: &[(String, String, String)]) {
     let Ok(tx) = c.unchecked_transaction() else { return };
     for (src, out, id) in items {
-        let _ = tx.execute("INSERT OR REPLACE INTO official(src,out,mbid) VALUES(?1,?2,?3)", params![src, out, id]);
+        let _ = tx.execute("INSERT OR REPLACE INTO official(src,out,mbid,asked) VALUES(?1,?2,?3,CAST(strftime('%s','now') AS INTEGER))", params![src, out, id]);
     }
     let _ = tx.commit();
 }

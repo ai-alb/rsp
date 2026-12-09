@@ -304,9 +304,28 @@ impl ArtCache {
 }
 
 /// Stores thumbnails: takes everything that is waiting (up to 64) and writes it in one transaction.
+fn msg() -> &'static Mutex<Option<String>> {
+    static M: std::sync::OnceLock<Mutex<Option<String>>> = std::sync::OnceLock::new();
+    M.get_or_init(|| Mutex::new(None))
+}
+
+/// A problem of the background thumbnail writer, once.
+pub fn take_msg() -> Option<String> {
+    msg().lock().ok().and_then(|mut m| m.take())
+}
+
 fn writer(rx: Receiver<(String, Vec<u8>)>) {
     crate::prio::set(crate::prio::Prio::Low);
-    let Ok(mut conn) = db::open() else { return };
+    let mut conn = match db::open() {
+        Ok(c) => c,
+        Err(e) => {
+            // nothing can be stored: tell the user once (shown by `take_msg`), the senders see a closed channel
+            if let Ok(mut m) = msg().lock() {
+                *m = Some(format!("Cover thumbnails cannot be saved (database: {e}). Covers are read again at every start."));
+            }
+            return;
+        }
+    };
     let _ = conn.busy_timeout(std::time::Duration::from_secs(5));
     while let Ok(first) = rx.recv() {
         let mut batch = vec![first];
