@@ -385,8 +385,23 @@ fn latin(s: &str) -> bool {
     s.chars().any(|c| c.is_ascii_alphabetic()) && !crate::hangul::has(s) && !crate::chinese::has(s) && !crate::japanese::has(s)
 }
 
+/// The artist of a web answer is the library artist: equal letters / digits (case ignored) of the tagged name, or of its English
+/// text (your name, official name, romanization), for any name of a credit. Short names (under 3 characters) must be equal.
+fn same_artist(lib: &str, cand: &str) -> bool {
+    let norm = |s: &str| -> String { s.chars().filter(|c| c.is_alphanumeric()).flat_map(char::to_lowercase).collect() };
+    let c = norm(cand);
+    if c.is_empty() {
+        return false;
+    }
+    let mut names = vec![lib.to_string()];
+    if let Some(e) = crate::roman::english_artist(lib).0 {
+        names.push(e);
+    }
+    names.iter().flat_map(|n| n.split([';', '/', ',', '&'])).map(norm).filter(|n| !n.is_empty()).any(|n| n == c || (n.chars().count() >= 3 && c.contains(&n)) || (c.chars().count() >= 3 && n.contains(&c)))
+}
+
 /// The official English text of a library title / album: the sources of the tag finder in this order, the first answer of a
-/// source counts when its text is English and not the original. Pauses keep the sources' rate limits (iTunes about 20 / minute,
+/// source counts when its text is English, not the original, and its artist is the library artist (`same_artist`). Pauses keep the sources' rate limits (iTunes about 20 / minute,
 /// MusicBrainz 1 / second). `None` = nothing found (or the switch went off).
 fn official_lookup(text: &str) -> Option<String> {
     let (artist, album) = sh().ctx.read().ok()?.get(text).cloned()?;
@@ -397,11 +412,14 @@ fn official_lookup(text: &str) -> Option<String> {
         let found = crate::tagsearch::search(src, &artist, text);
         std::thread::sleep(pause);
         if let Ok(c) = found {
-            if let Some(f) = c.first() {
+            // strict (user decision 2026-12-09): only an answer whose artist is the library artist counts
+            let hit = c.iter().find(|f| {
                 let t = if album { &f.album } else { &f.title };
-                if latin(t) && !t.trim().eq_ignore_ascii_case(text.trim()) {
-                    return Some(t.trim().to_string());
-                }
+                latin(t) && !t.trim().eq_ignore_ascii_case(text.trim()) && same_artist(&artist, &f.artist)
+            });
+            if let Some(f) = hit {
+                let t = if album { &f.album } else { &f.title };
+                return Some(t.trim().to_string());
             }
         }
     }
