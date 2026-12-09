@@ -1,6 +1,6 @@
 // Drag the window from anywhere (user, 2026-12-06; included in app.rs). A left press that no widget takes (no slider, scrollbar, splitter,
 // text box, dialog or queue grip under it) and that then moves 10 px starts a native window move. In the small (phone) layout the window
-// just moves. In the wide layout it first becomes phone size (phone_size) under the pointer, then the move goes on.
+// just moves. In the wide layout it first becomes phone size (phone_size), centred on the pointer, then the move goes on.
 const WD_EDGE: f32 = 6.0; // the resize edges keep their own handling
 const WD_MOVE: f32 = 10.0; // egui decides "dragging a widget" after ~6 px; stay beyond that so a widget always wins
 
@@ -77,18 +77,21 @@ impl App {
             start_drag(ctx);
             return;
         }
-        // wide layout -> phone size, window placed so the pointer keeps its relative spot
-        let r = ctx.content_rect();
-        let frac = ((p0.x - r.left()) / r.width().max(1.0)).clamp(0.05, 0.95);
-        let off_y = p0.y.min(60.0);
+        // wide layout -> phone size, window centred on the pointer (kept inside the old window area)
+        let ps = crate::phone_size(ctx);
         self.wd_to = match inner {
             Some(ir) => {
                 let cur = ir.min + now.to_vec2();
-                egui::pos2(cur.x - frac * crate::phone_size(ctx).x, cur.y - off_y)
+                let x = (cur.x - ps.x / 2.0).clamp(ir.min.x, (ir.max.x - ps.x).max(ir.min.x));
+                let y = (cur.y - ps.y / 2.0).clamp(ir.min.y, (ir.max.y - ps.y).max(ir.min.y));
+                self.wd_rel = egui::vec2(cur.x - x, cur.y - y);
+                egui::pos2(x, y)
             }
-            None => egui::Pos2::ZERO,
+            None => {
+                self.wd_rel = ps / 2.0;
+                egui::Pos2::ZERO
+            }
         };
-        self.wd_rel = egui::vec2(frac * crate::phone_size(ctx).x, off_y);
         if maxed {
             ctx.send_viewport_cmd(egui::ViewportCommand::Maximized(false));
         }
