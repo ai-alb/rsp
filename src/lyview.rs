@@ -290,7 +290,7 @@ impl App {
                 let mut h = g.size().y + 0.7 * size;
                 // O on: NetEase human translation when there is one, else the line itself translated (only lines with Korean / Chinese / Japanese text)
                 let tg = if crate::roman::is_on() {
-                    let human = if synced { self.ly.doc.trans.get(i).filter(|s| !s.is_empty()) } else { None };
+                    let human = if synced && crate::trans::wants(t) { self.ly.doc.trans.get(i).filter(|s| !s.is_empty()) } else { None }; // English lines get no translation
                     let en = match human {
                         Some(s) => Some(crate::trans::ask(s).unwrap_or_else(|| s.clone())),
                         None if ctx_wait => None,
