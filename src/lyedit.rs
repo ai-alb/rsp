@@ -97,29 +97,32 @@ impl App {
     }
 
     /// Writes `<song>.tl.lrc` (the app database when the folder is read-only). Empty text removes the translation.
-    fn ly_store_tl(&mut self, path: &str, tl: &str) {
+    /// Returns false when the file of a translation to remove could not be deleted (it comes back on the next load).
+    fn ly_store_tl(&mut self, path: &str, tl: &str) -> bool {
         let file = std::path::Path::new(path).with_extension("tl.lrc");
         let key = format!("tlrc:{path}");
         if tl.is_empty() {
-            if file.exists() {
-                let _ = std::fs::remove_file(&file);
-            }
+            let gone = !file.exists() || std::fs::remove_file(&file).is_ok();
             self.put(&key, "");
-            return;
+            return gone;
         }
         let filed = std::fs::write(&file, tl).is_ok();
         self.put(&key, if filed { "" } else { tl });
+        true
     }
 
     /// Blank text in the editor = no lyrics any more (HTML saveEd): the .lrc file and the database copy go.
     fn ly_remove(&mut self, path: &str) {
-        self.ly_store_tl(path, "");
+        let tl_gone = self.ly_store_tl(path, "");
         let file = std::path::Path::new(path).with_extension("lrc");
         let gone = !file.exists() || std::fs::remove_file(&file).is_ok();
         self.put(&format!("lrc:{path}"), "");
-        self.ly_flag(path, false);
+        // a file that could not be deleted is read again on the next load: the song still has lyrics
+        if gone {
+            self.ly_flag(path, false);
+        }
         self.ly_refresh(path);
-        self.say(if gone { "Lyrics removed" } else { "Could not delete the .lrc file (read-only folder?)" });
+        self.say(if gone && tl_gone { "Lyrics removed" } else { "Could not delete a lyrics file (read-only folder?)" });
     }
 
     /// The song's lyrics flag (library rows, " \u{b7} lyrics" in the second line) in the database and in memory.
