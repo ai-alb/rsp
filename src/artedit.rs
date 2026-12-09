@@ -260,7 +260,7 @@ pub fn embed(path: &Path, cover: &Prepared) -> Result<(), String> {
     })
 }
 
-/// MP3 (`direct.rs`), Opus (`direct_opus.rs`) and FLAC (`direct_flac.rs`) only: replaces just the cover and copies everything else byte for byte. Ok(false) = another
+/// MP3 (`direct.rs`), Opus (`direct_opus.rs`), FLAC (`direct_flac.rs`) and M4A (`direct_m4a.rs`) only: replaces just the cover and copies everything else byte for byte. Ok(false) = another
 /// format, nothing tried. Err = tried or skipped (unusual tag), the song is unchanged and the caller falls back to the lofty write.
 fn embed_direct(path: &Path, cover: &Prepared) -> Result<bool, String> {
     let ext = path.extension().and_then(|e| e.to_str()).map(|e| e.to_ascii_lowercase()).unwrap_or_default();
@@ -268,6 +268,7 @@ fn embed_direct(path: &Path, cover: &Prepared) -> Result<bool, String> {
         "mp3" => 0,
         "opus" => 1,
         "flac" => 2,
+        "m4a" => 3,
         _ => return Ok(false),
     };
     let before = fingerprint(&open(path)?);
@@ -276,6 +277,7 @@ fn embed_direct(path: &Path, cover: &Prepared) -> Result<bool, String> {
     let written = match kind {
         1 => crate::direct_opus::write_opus(path, &tmp, cover),
         2 => crate::direct_flac::write_flac(path, &tmp, cover),
+        3 => crate::direct_m4a::write_m4a(path, &tmp, cover),
         _ => crate::direct::write_mp3(path, &tmp, cover),
     };
     let result = written.and_then(|()| check_and_swap(path, &tmp, &before, &cover.bytes));

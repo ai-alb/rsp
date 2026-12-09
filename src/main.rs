@@ -19,6 +19,7 @@ mod audio;
 mod db;
 mod direct;
 mod direct_flac;
+mod direct_m4a;
 mod direct_opus;
 mod eq;
 mod fx;
