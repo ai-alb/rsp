@@ -1779,6 +1779,7 @@ impl App {
         crate::trans::set_lyrics(db::get_setting(&app.db, "lytr").as_deref() != Some("0"));
         crate::trans::set_official_tags(db::get_setting(&app.db, "offt").as_deref() != Some("0"));
         crate::trans::seed(db::trans_load(&app.db));
+        crate::trans::seed_official(db::off_load(&app.db));
         {
             let c = cc.egui_ctx.clone();
             crate::trans::set_repaint(Box::new(move || c.request_repaint())); // a finished translation needs a redraw
@@ -3698,6 +3699,10 @@ impl eframe::App for App {
         let fresh = crate::trans::take_fresh();
         if !fresh.is_empty() {
             db::trans_put_many(&self.db, &fresh);
+        }
+        let off = crate::trans::take_fresh_official();
+        if !off.is_empty() {
+            db::off_put_many(&self.db, &off);
         }
         if let Some(m) = crate::trans::take_msg() {
             self.say(&m);

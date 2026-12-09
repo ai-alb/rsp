@@ -63,6 +63,7 @@ pub fn open() -> rusqlite::Result<Connection> {
          CREATE TABLE IF NOT EXISTS quality(path TEXT PRIMARY KEY, size INTEGER, mtime INTEGER, headline TEXT, detail TEXT, flag INTEGER);
          CREATE TABLE IF NOT EXISTS roman(src TEXT PRIMARY KEY, out TEXT NOT NULL);
          CREATE TABLE IF NOT EXISTS trans(src TEXT PRIMARY KEY, out TEXT NOT NULL);
+         CREATE TABLE IF NOT EXISTS offsrc(src TEXT PRIMARY KEY);
          CREATE TABLE IF NOT EXISTS names_miss(src TEXT PRIMARY KEY);
          CREATE TABLE IF NOT EXISTS official(src TEXT PRIMARY KEY, out TEXT NOT NULL, mbid TEXT NOT NULL DEFAULT '');",
     )?;
@@ -263,6 +264,21 @@ pub fn trans_del_many(c: &Connection, srcs: &[String]) {
 
 pub fn trans_clear(c: &Connection) {
     let _ = c.execute("DELETE FROM trans", []);
+    let _ = c.execute("DELETE FROM offsrc", []);
+}
+
+/// Texts whose English answer in `trans` is an official one from the web (iTunes, MusicBrainz, ...). Any other answer is machine translation.
+pub fn off_load(c: &Connection) -> std::collections::HashSet<String> {
+    let Ok(mut st) = c.prepare("SELECT src FROM offsrc") else { return Default::default() };
+    st.query_map([], |r| r.get::<_, String>(0)).map(|it| it.flatten().collect()).unwrap_or_default()
+}
+
+pub fn off_put_many(c: &Connection, items: &[String]) {
+    let Ok(tx) = c.unchecked_transaction() else { return };
+    for s in items {
+        let _ = tx.execute("INSERT OR IGNORE INTO offsrc(src) VALUES(?1)", params![s]);
+    }
+    let _ = tx.commit();
 }
 
 /// Pins ("t:<song path>", "d:<folder path>") and favourites (song paths).

@@ -43,6 +43,8 @@ struct Shared {
     google_bad: Mutex<Option<Instant>>,
     edge_bad: Mutex<Option<Instant>>,
     ctx: RwLock<HashMap<String, (String, bool)>>, // library title / album text -> (artist, is album): what the official lookup searches for
+    off: RwLock<HashSet<String>>,   // texts whose answer is official (web), not machine translation
+    off_fresh: Mutex<Vec<String>>,  // official answers not yet written to the database
     otx: Mutex<Option<mpsc::Sender<String>>>,     // queue of the official-name thread
     songs: Mutex<HashMap<u64, u8>>, // whole-song jobs by text hash: 0 working, 1 done, 2 failed (lines are then asked one by one)
 }
@@ -60,6 +62,8 @@ fn sh() -> &'static Shared {
         google_bad: Default::default(),
         edge_bad: Default::default(),
         ctx: Default::default(),
+        off: Default::default(),
+        off_fresh: Default::default(),
         otx: Default::default(),
         songs: Default::default(),
     })
@@ -94,6 +98,9 @@ pub fn seed(items: HashMap<String, String>) {
 pub fn clear() {
     if let Ok(mut d) = sh().done.write() {
         d.clear();
+    }
+    if let Ok(mut o) = sh().off.write() {
+        o.clear();
     }
     if let Ok(mut f) = sh().fresh.lock() {
         f.clear();
@@ -154,7 +161,7 @@ pub fn get(s: &str) -> Option<String> {
         return None;
     }
     if let Some(t) = sh().done.read().ok().and_then(|d| d.get(s).cloned()) {
-        return (!t.is_empty() && !t.eq_ignore_ascii_case(s)).then_some(t);
+        return (!t.is_empty() && !t.eq_ignore_ascii_case(s)).then(|| marked(s, t));
     }
     request(s);
     None
@@ -166,6 +173,27 @@ pub fn context_on() -> bool {
 
 pub fn set_context(on: bool) {
     CONTEXT.store(on, Ordering::Relaxed);
+}
+
+/// Fills the set of texts with an official answer (from the database).
+pub fn seed_official(items: HashSet<String>) {
+    if let Ok(mut o) = sh().off.write() {
+        o.extend(items);
+    }
+}
+
+/// Texts that got an official answer since the last call (the app writes them to the database).
+pub fn take_fresh_official() -> Vec<String> {
+    sh().off_fresh.lock().map(|mut f| std::mem::take(&mut *f)).unwrap_or_default()
+}
+
+/// A machine answer gets a small raised `ML` behind it, an official one none.
+fn marked(src: &str, en: String) -> String {
+    if sh().off.read().is_ok_and(|o| o.contains(src)) {
+        en
+    } else {
+        format!("{en} \u{1d39}\u{1d38}")
+    }
 }
 
 pub fn official_tags_on() -> bool {
@@ -302,7 +330,7 @@ pub fn ask(s: &str) -> Option<String> {
 pub fn shown(s: &str) -> Cow<'_, str> {
     if crate::roman::is_on() {
         if let Some(en) = ask(s) {
-            return Cow::Owned(en);
+            return Cow::Owned(marked(s, en));
         }
     }
     Cow::Borrowed(s)
@@ -400,7 +428,15 @@ fn official_worker(rx: mpsc::Receiver<String>) {
             continue;
         }
         match official_lookup(&text) {
-            Some(en) => store(vec![(text.clone(), en)]),
+            Some(en) => {
+                if let Ok(mut o) = sh().off.write() {
+                    o.insert(text.clone());
+                }
+                if let Ok(mut f) = sh().off_fresh.lock() {
+                    f.push(text.clone());
+                }
+                store(vec![(text.clone(), en)]);
+            }
             None => {
                 // nothing official: the machine translation, as before
                 let (done, err) = translate_batch(std::slice::from_ref(&text));
