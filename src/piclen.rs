@@ -602,10 +602,11 @@ fn ogg(r: &mut Reader, res: &mut Tags) -> Result<(), Fail> {
         if p + l > lo {
             break;
         }
-        let s = utf8(&rd(r, p, l.min(64))?);
-        if let Some(q) = s.find('=').filter(|&q| q > 0) {
+        let raw = rd(r, p, l.min(64))?;
+        // the `=` is looked up in the bytes: in the lossy text an invalid byte before it grows to 3 bytes and shifts the offset
+        if let Some(q) = raw.iter().position(|&b| b == b'=').filter(|&q| q > 0) {
             let skip = q as u64 + 1;
-            let key = s[..q].to_uppercase();
+            let key = utf8(&raw[..q]).to_uppercase();
             if key == "METADATA_BLOCK_PICTURE" {
                 if pic.is_none() {
                     pic = Some((p + skip, l.saturating_sub(skip)));

@@ -51,6 +51,7 @@ struct Shared {
     cv: Condvar,
     left: AtomicUsize, // covers still to make in the warm-up
     hold: AtomicBool, // a forced scan is reading the tags: cover workers wait (only the Now Playing cover is made)
+    epoch: AtomicUsize, // raised by `forget` / `clear`: workers drop their folder-cover memory when it changes
     full_busy: AtomicUsize, // Now Playing covers being made right now: other workers start no new disk read meanwhile
 }
 
@@ -286,6 +287,7 @@ impl ArtCache {
 
     /// Forget the pictures of one album key (`base_key`): after a cover was written into a song, the next draw loads it again.
     pub fn forget(&self, base: &str) {
+        self.shared.epoch.fetch_add(1, Ordering::Relaxed);
         self.map.borrow_mut().retain(|k, _| k.get(1..) != Some(base));
         let mut q = self.shared.q.lock().unwrap_or_else(|e| e.into_inner());
         if q.hover.as_ref().is_some_and(|r| r.base == base) {
@@ -296,6 +298,7 @@ impl ArtCache {
 
     /// Forget everything (after a database rebuild).
     pub fn clear(&self) {
+        self.shared.epoch.fetch_add(1, Ordering::Relaxed);
         self.map.borrow_mut().retain(|_, (s, _)| matches!(s, Slot::Pending));
     }
 }
@@ -334,6 +337,7 @@ fn worker(shared: Arc<Shared>, tx: std::sync::mpsc::Sender<Done>, wtx: Sender<(S
         let _ = c.busy_timeout(std::time::Duration::from_secs(5));
     }
     let mut covers: HashMap<PathBuf, Option<PathBuf>> = HashMap::new();
+    let mut epoch = 0usize;
     loop {
         let req = {
             let mut q = shared.q.lock().unwrap_or_else(|e| e.into_inner());
@@ -374,6 +378,11 @@ fn worker(shared: Arc<Shared>, tx: std::sync::mpsc::Sender<Done>, wtx: Sender<(S
                 q = shared.cv.wait(q).unwrap_or_else(|e| e.into_inner());
             }
         };
+        let g = shared.epoch.load(Ordering::Relaxed);
+        if g != epoch {
+            covers.clear(); // a cover file added or changed later is found again
+            epoch = g;
+        }
         if req.warm {
             let _ = load_safe(conn.as_ref(), &wtx, &mut covers, &req);
             shared.left.fetch_sub(1, Ordering::Relaxed);
