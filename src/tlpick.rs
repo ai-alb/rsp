@@ -162,8 +162,13 @@ impl App {
     /// Opens the list for these songs (only those with a title or album that can be translated).
     fn tlp_open(&mut self, ctx: &egui::Context, paths: Vec<String>) {
         let mut rows = Vec::new();
+        // path -> first song in library, then queue (one pass, not one scan per path)
+        let mut by_path = std::collections::HashMap::new();
+        for s in self.songs.iter().chain(self.queue.iter()) {
+            by_path.entry(s.path.as_str()).or_insert(s);
+        }
         for p in &paths {
-            let Some(s) = self.songs.iter().chain(self.queue.iter()).find(|s| &s.path == p) else { continue };
+            let Some(s) = by_path.get(p.as_str()).copied() else { continue };
             let (wt, wa, wr) = (crate::trans::wants(&s.title), crate::trans::wants(&s.album), tlp_art(&s.artist));
             if !wt && !wa && !wr {
                 continue;

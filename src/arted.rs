@@ -307,16 +307,27 @@ impl App {
     /// so the new picture shows in the lists, the player and the queue. A song without album tag has one key = its path: its stored thumbnail goes too.
     fn art_saved_many(&mut self, ctx: &egui::Context, paths: &[String]) {
         let mut dirs: Vec<String> = Vec::new();
-        for path in paths {
+        let mut seen: std::collections::HashSet<String> = std::collections::HashSet::new();
+        // one pass over library + queue instead of one scan per saved path
+        let want: std::collections::HashMap<&str, usize> = paths.iter().enumerate().map(|(i, p)| (p.as_str(), i)).collect();
+        let mut found = vec![None; paths.len()];
+        for s in self.songs.iter().chain(self.queue.iter()) {
+            if let Some(&i) = want.get(s.path.as_str()) {
+                if found[i].is_none() {
+                    found[i] = Some(s.clone());
+                }
+            }
+        }
+        for (path, hit) in paths.iter().zip(found) {
             let dir = Path::new(path).parent().map(|p| p.to_string_lossy().into_owned()).unwrap_or_default();
-            if let Some(s) = self.songs.iter().chain(self.queue.iter()).find(|s| s.path == *path).cloned() {
+            if let Some(s) = hit {
                 let base = crate::art::base_key(path, &dir, &s.album, s.piclen);
                 self.art.forget(&base);
                 if s.album.is_empty() {
                     db::art_del(&self.db, &base);
                 }
             }
-            if !dir.is_empty() && !dirs.contains(&dir) {
+            if !dir.is_empty() && seen.insert(dir.clone()) {
                 dirs.push(dir);
             }
         }
