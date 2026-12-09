@@ -1777,6 +1777,7 @@ impl App {
         crate::trans::set_context(db::get_setting(&app.db, "transctx").as_deref() != Some("0"));
         crate::trans::set_netease(db::get_setting(&app.db, "nete").as_deref() != Some("0"));
         crate::trans::set_lyrics(db::get_setting(&app.db, "lytr").as_deref() != Some("0"));
+        crate::trans::set_official_tags(db::get_setting(&app.db, "offt").as_deref() != Some("0"));
         crate::trans::seed(db::trans_load(&app.db));
         {
             let c = cc.egui_ctx.clone();
@@ -1844,6 +1845,10 @@ impl App {
 
     fn reload_songs(&mut self) {
         self.songs = db::all_songs(&self.db).into_iter().map(Arc::new).collect();
+        {
+            let names: Vec<(String, String, bool)> = self.songs.iter().flat_map(|s| [(s.title.clone(), s.artist.clone(), false), (s.album.clone(), s.artist.clone(), true)]).collect();
+            crate::trans::set_artists(&names);
+        }
         // the queue keeps its own Arc<Song> copies (restored at start, before the scan filled in piclen etc.): point them at the fresh rows
         {
             let by_path: HashMap<&str, &Arc<Song>> = self.songs.iter().map(|s| (s.path.as_str(), s)).collect();
@@ -4028,6 +4033,9 @@ impl eframe::App for App {
                         }
                         if mitem(ui, Some("svg:img"), "English titles and albums", crate::trans::is_on()).tip("Show an English translation after Korean, Chinese and Japanese titles and albums (G). Online: the texts are sent to Microsoft Edge translate (or Google). Results are kept in the database").clicked() {
                             self.trans_toggle(&ctx);
+                        }
+                        if mitem(ui, Some("svg:img"), "Official English titles and albums (web)", crate::trans::official_tags_on()).tip("On: an English title or album is looked up on the web first: iTunes, then MusicBrainz, NetEase, Deezer (the sources of Find tags online). The first source with an English answer wins. Nothing found: the machine translation. Slow (a few seconds per text), in the background. Files are not changed: write them in the English tags list after you check them. Already translated texts stay: use Clear translation cache to look them up again").clicked() {
+                            self.trans_official_toggle(&ctx);
                         }
                         if mitem(ui, Some("svg:img"), "Lyrics: English translation", crate::trans::lyrics_on()).tip("Show a small English line under each lyric line that has Korean, Chinese or Japanese text. Works with O and G off. Online: the lines are sent to Microsoft Edge translate (or Google)").clicked() {
                             self.trans_lyrics_toggle(&ctx);

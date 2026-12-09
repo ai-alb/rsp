@@ -35,6 +35,14 @@ impl App {
         ctx.request_repaint();
     }
 
+    fn trans_official_toggle(&mut self, ctx: &egui::Context) {
+        let on = !crate::trans::official_tags_on();
+        crate::trans::set_official_tags(on);
+        self.put("offt", if on { "1" } else { "0" });
+        self.say(if on { "Official English titles and albums on \u{b7} iTunes first, then the machine translation" } else { "Official English titles and albums off \u{b7} machine translation only" });
+        ctx.request_repaint();
+    }
+
     fn trans_lyrics_toggle(&mut self, ctx: &egui::Context) {
         let on = !crate::trans::lyrics_on();
         crate::trans::set_lyrics(on);
