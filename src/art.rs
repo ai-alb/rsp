@@ -84,6 +84,26 @@ pub fn base_key(path: &str, dir: &str, album: &str, pic: i64) -> String {
     }
 }
 
+/// `format!("{pre}{base_key(..)}")` written into a reused buffer: the per-frame lookup of a cover needs no new String.
+fn key_into(buf: &mut String, pre: char, path: &str, dir: &str, album: &str, pic: i64) {
+    use std::fmt::Write;
+    buf.clear();
+    buf.push(pre);
+    if album.is_empty() {
+        buf.push_str(path);
+    } else if pic > 0 {
+        let _ = write!(buf, "{dir}\0{album}\0{pic}");
+    } else if pic == 0 {
+        let _ = write!(buf, "{dir}\0{album}");
+    } else {
+        let _ = write!(buf, "{dir}\0{album}\0u");
+    }
+}
+
+thread_local! {
+    static KEY_BUF: RefCell<String> = const { RefCell::new(String::new()) };
+}
+
 impl ArtCache {
     pub fn new(ctx: &egui::Context) -> ArtCache {
         let shared = Arc::new(Shared::default());
@@ -166,27 +186,31 @@ impl ArtCache {
 
     #[allow(clippy::too_many_arguments)]
     fn get_k(&self, path: &str, dir: &str, album: &str, pic: i64, full: bool, hi: bool, ask: bool) -> Option<egui::TextureHandle> {
-        let base = base_key(path, dir, album, pic);
-        let key = format!("{}{}", if hi { 'H' } else if full { 'F' } else { 'T' }, base);
-        {
+        let pre = if hi { 'H' } else if full { 'F' } else { 'T' };
+        // look-up with a reused key buffer: allocation only on a miss
+        let seen = KEY_BUF.with(|kb| {
+            let mut kb = kb.borrow_mut();
+            key_into(&mut kb, pre, path, dir, album, pic);
             let m = self.map.borrow();
-            if let Some((slot, last)) = m.get(&key) {
-                last.set(self.frame.get());
-                return match slot {
-                    Slot::Ready(t) => Some(t.clone()),
-                    Slot::Pending => {
-                        if full && !hi {
-                            self.promote(&key); // a hover request still waiting: it is wanted now, ahead of everything else
-                        }
-                        None
-                    }
-                    Slot::Missing => None,
-                };
+            let (slot, last) = m.get(kb.as_str())?;
+            last.set(self.frame.get());
+            Some(match slot {
+                Slot::Ready(t) => (Some(t.clone()), false),
+                Slot::Pending => (None, full && !hi),
+                Slot::Missing => (None, false),
+            })
+        });
+        if let Some((tex, wanted)) = seen {
+            if wanted {
+                self.promote(&format!("{pre}{}", base_key(path, dir, album, pic))); // a hover request still waiting: it is wanted now, ahead of everything else
             }
+            return tex;
         }
         if !ask {
             return None;
         }
+        let base = base_key(path, dir, album, pic);
+        let key = format!("{pre}{base}");
         let mut m = self.map.borrow_mut();
         m.insert(key.clone(), (Slot::Pending, Cell::new(self.frame.get())));
         let mut q = self.shared.q.lock().unwrap_or_else(|e| e.into_inner());
@@ -241,14 +265,15 @@ impl ArtCache {
 
     /// 32x32 pixels of a song's thumbnail: Some(Some(px)) ready, Some(None) the song has no cover, None still loading.
     pub fn pixels32(&self, path: &str, dir: &str, album: &str, pic: i64) -> Option<Option<Vec<u8>>> {
-        let key = format!("T{}", base_key(path, dir, album, pic));
-        if let Some(p) = self.px32.borrow().get(&key) {
-            return Some(Some(p.clone()));
-        }
-        match self.map.borrow().get(&key) {
-            Some((Slot::Missing, _)) => Some(None),
-            _ => None,
-        }
+        KEY_BUF.with(|kb| {
+            let mut kb = kb.borrow_mut();
+            key_into(&mut kb, 'T', path, dir, album, pic);
+            if let Some(p) = self.px32.borrow().get(kb.as_str()) {
+                return Some(Some(p.clone()));
+            }
+            let missing = matches!(self.map.borrow().get(kb.as_str()), Some((Slot::Missing, _)));
+            if missing { Some(None) } else { None }
+        })
     }
 
     /// Background warm-up: makes the thumbnails of all albums that are not stored yet (items = album key, a song of it).
