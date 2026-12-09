@@ -959,9 +959,9 @@ fn hl_ranges(text: &str, terms: &[String]) -> Vec<(usize, usize)> {
 }
 
 /// Paints `text` with the typed words (only inside its first `hl_len` bytes) in `mark` colour (HTML `mark{color:var(--g)}`).
-/// `pos` = left, vertical centre, like `Painter::text` with LEFT_CENTER.
+/// `pos` = left, vertical centre, like `Painter::text` with LEFT_CENTER. Returns the width of the painted (cut) text.
 #[allow(clippy::too_many_arguments)]
-fn hl_text(p: &egui::Painter, pos: egui::Pos2, text: &str, hl_from: usize, hl_len: usize, terms: &[String], font: egui::FontId, col: egui::Color32, mark: egui::Color32, max_w: f32) {
+fn hl_text(p: &egui::Painter, pos: egui::Pos2, text: &str, hl_from: usize, hl_len: usize, terms: &[String], font: egui::FontId, col: egui::Color32, mark: egui::Color32, max_w: f32) -> f32 {
     let hl_len = hl_len.min(text.len());
     let ranges: Vec<(usize, usize)> = if hl_len > hl_from && text.is_char_boundary(hl_len) && text.is_char_boundary(hl_from) { hl_ranges(&text[hl_from..hl_len], terms).into_iter().map(|(a, b)| (a + hl_from, b + hl_from)).collect() } else { vec![] };
     // one line, cut with an ellipsis at max_w (CSS text-overflow:ellipsis); the typed words keep their colour inside the one layout
@@ -980,8 +980,9 @@ fn hl_text(p: &egui::Painter, pos: egui::Pos2, text: &str, hl_from: usize, hl_le
     }
     job.wrap = egui::text::TextWrapping::truncate_at_width(max_w.max(1.0));
     let g = p.layout_job(job);
-    let h = g.size().y;
+    let (w, h) = (g.size().x, g.size().y);
     p.galley(egui::pos2(pos.x, pos.y - h / 2.0), g, col);
+    w
 }
 
 /// HTML subHTML(): second line of a library song row = artist, then (while searching) the field that matched when it is not
@@ -1042,11 +1043,10 @@ fn row_draw_p(ui: &egui::Ui, rect: egui::Rect, thumb_x: f32, text_x: f32, title:
     let tc = if playing { ACCENT } else { egui::Color32::WHITE };
     // typed words are green (HTML mark{color:var(--g)}); in the playing (green) title they are white (li.on .rt mark)
     let mt = if playing { egui::Color32::WHITE } else { ACCENT };
-    hl_text(&p, egui::pos2(rect.left() + text_x, rect.center().y - 10.0), title, 0, title.len(), terms, egui::FontId::proportional(16.0), tc, mt, clip.width());
+    let tw = hl_text(&p, egui::pos2(rect.left() + text_x, rect.center().y - 10.0), title, 0, title.len(), terms, egui::FontId::proportional(16.0), tc, mt, clip.width());
     // English translation (menu / G): after the title, small and grey, only when there is room for it
     if !folder {
         if let Some(en) = crate::trans::get(title) {
-            let tw = p.layout_no_wrap(title.to_string(), egui::FontId::proportional(16.0), tc).size().x;
             let x = rect.left() + text_x + tw + 10.0;
             if x + 24.0 < clip.right() {
                 let g = lay_ell(&p, &en, &egui::FontId::proportional(13.5), weak, clip.right() - x);
