@@ -52,6 +52,7 @@ struct Shared {
     finished: AtomicBool, // ring drained after eof (set once)
     rate: AtomicU32,
     err: Mutex<Option<String>>,
+    dead: AtomicBool, // the output stream reported an error (device unplugged / changed): the UI builds a new Engine
     wave: Vec<AtomicU32>, // last WMASK+1 mono output samples (f32 bits), for the visualiser
     wpos: AtomicUsize,    // total samples written to `wave`
 }
@@ -165,6 +166,10 @@ impl Engine {
     pub fn take_finished(&self) -> bool {
         self.sh.finished.swap(false, AcqRel)
     }
+    /// True once the output stream has failed; this Engine is then useless.
+    pub fn is_dead(&self) -> bool {
+        self.sh.dead.load(Acquire)
+    }
     pub fn take_error(&self) -> Option<String> {
         self.sh.err.lock().ok().and_then(|mut e| e.take())
     }
@@ -175,6 +180,7 @@ where
     T: SizedSample + FromSample<f32>,
 {
     let ch = config.channels as usize;
+    let sh_err = sh.clone();
     device
         .build_output_stream(
             config,
@@ -214,7 +220,13 @@ where
                     }
                 }
             },
-            |e| eprintln!("audio stream error: {e}"),
+            move |e| {
+                eprintln!("audio stream error: {e}");
+                if let Ok(mut g) = sh_err.err.lock() {
+                    *g = Some(format!("Audio device error: {e}"));
+                }
+                sh_err.dead.store(true, Release);
+            },
             None,
         )
         .map_err(|e| e.to_string())

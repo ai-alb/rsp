@@ -189,6 +189,8 @@ pub struct App {
     db: Connection,
     engine: Option<Engine>,
     engine_err: String,
+    engine_lost: Option<(f64, bool)>, // output device failed: position and playing state to resume with on the new Engine
+    engine_retry: Instant,
     folders: Vec<String>,
     songs: Vec<Arc<Song>>,
     hay: Vec<String>, // lowercase search text per song
@@ -1618,6 +1620,8 @@ impl App {
             db,
             engine,
             engine_err,
+            engine_lost: None,
+            engine_retry: Instant::now(),
             songs: vec![],
             hay: vec![],
             sdir: vec![],
@@ -1909,7 +1913,14 @@ impl App {
                 ctx.request_repaint();
             }
         });
-        std::thread::spawn(move || scan::run(folders, force, tx2));
+        std::thread::spawn(move || {
+            // whatever happens inside the scan, the UI must get `Done` (else the status sticks on `Scanning...` and no new scan can start)
+            let tx3 = tx2.clone();
+            if std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| scan::run(folders, force, tx2))).is_err() {
+                let _ = tx3.send(scan::Msg::Status("scan stopped by an internal error".into()));
+                let _ = tx3.send(scan::Msg::Done { added: 0, removed: 0, note: "scan failed".into() });
+            }
+        });
         self.scan_rx = Some(rx);
         self.status = if force { "Rebuilding...".into() } else { "Scanning...".into() };
     }
@@ -2501,6 +2512,26 @@ impl App {
         self.rng ^= self.rng >> 7;
         self.rng ^= self.rng << 17;
         self.rng
+    }
+
+    /// Opens a new audio Engine after the old one died (`engine_lost` holds where to resume). Keeps `engine_lost` when no device is there yet.
+    fn rebuild_engine(&mut self) {
+        let Some((pos, playing)) = self.engine_lost else { return };
+        match Engine::new() {
+            Ok(e) => {
+                e.set_volume(self.volume);
+                if let Some(s) = self.cur.and_then(|i| self.queue.get(i)) {
+                    e.load(&s.path, pos, playing);
+                }
+                self.engine = Some(e);
+                self.engine_err.clear();
+                self.engine_lost = None;
+                self.status = "Audio device reconnected".into();
+            }
+            Err(err) => {
+                self.engine_err = err;
+            }
+        }
     }
 
     fn play_index(&mut self, i: usize) {
@@ -3718,6 +3749,25 @@ impl eframe::App for App {
         if let Some(e) = &self.engine {
             if let Some(err) = e.take_error() {
                 self.status = err;
+            }
+        }
+        // output device unplugged or changed: drop the dead Engine, open a new one on the default device, resume the song
+        if let Some(e) = &self.engine {
+            if e.is_dead() && self.engine_lost.is_none() {
+                self.engine_lost = Some((e.position(), e.is_playing()));
+                self.engine = None;
+                self.pre_sent = None;
+                self.status = "Audio device lost, reconnecting...".into();
+                self.engine_retry = Instant::now().checked_sub(Duration::from_secs(5)).unwrap_or_else(Instant::now);
+            }
+        }
+        if self.engine_lost.is_some() {
+            if self.engine_retry.elapsed() >= Duration::from_secs(2) {
+                self.engine_retry = Instant::now();
+                self.rebuild_engine();
+            }
+            if self.engine_lost.is_some() {
+                ctx.request_repaint_after(Duration::from_secs(2));
             }
         }
         if let Some(p) = self.engine.as_ref().and_then(|e| e.take_advanced()) {

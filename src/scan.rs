@@ -20,11 +20,13 @@ struct Found {
     mtime: i64,
 }
 
-fn walk(dir: &Path, out: &mut Vec<Found>, bad: &mut Vec<String>) {
+/// `fail` collects folders that could not be listed completely (with trailing separator): songs under them must not be treated as deleted.
+fn walk(dir: &Path, out: &mut Vec<Found>, bad: &mut Vec<String>, fail: &mut Vec<String>) {
     let rd = match std::fs::read_dir(dir) {
         Ok(rd) => rd,
         Err(e) => {
             bad.push(format!("cannot read folder {}: {e}", dir.display()));
+            fail.push(db::with_sep(&dir.to_string_lossy()));
             return;
         }
     };
@@ -33,6 +35,7 @@ fn walk(dir: &Path, out: &mut Vec<Found>, bad: &mut Vec<String>) {
             Ok(e) => e,
             Err(err) => {
                 bad.push(format!("skipped entry in {}: {err}", dir.display()));
+                fail.push(db::with_sep(&dir.to_string_lossy()));
                 continue;
             }
         };
@@ -40,13 +43,14 @@ fn walk(dir: &Path, out: &mut Vec<Found>, bad: &mut Vec<String>) {
             Ok(ft) => ft,
             Err(err) => {
                 bad.push(format!("skipped {} (file type): {err}", e.path().display()));
+                fail.push(db::with_sep(&dir.to_string_lossy()));
                 continue;
             }
         };
         let name = e.file_name().to_string_lossy().into_owned();
         if ft.is_dir() {
             if !name.starts_with('.') {
-                walk(&e.path(), out, bad);
+                walk(&e.path(), out, bad, fail);
             }
         } else if ft.is_file() {
             let ext = name.rsplit_once('.').map(|x| x.1.to_lowercase()).unwrap_or_default();
@@ -55,6 +59,7 @@ fn walk(dir: &Path, out: &mut Vec<Found>, bad: &mut Vec<String>) {
                     Ok(md) => md,
                     Err(err) => {
                         bad.push(format!("skipped {} (metadata): {err}", e.path().display()));
+                        fail.push(db::with_sep(&dir.to_string_lossy()));
                         continue;
                     }
                 };
@@ -96,6 +101,12 @@ fn lofty_read(path: &str) -> Option<crate::tagread::Info> {
         o.year = t.date().map(|d| d.year).filter(|y| *y > 0).map(|y| y.to_string()).unwrap_or_default();
     }
     Some(o)
+}
+
+/// Row for a file whose read panicked: file name as title, no tags.
+fn fallback_song(f: &Found) -> Song {
+    let stem = Path::new(&f.path).file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
+    Song { path: f.path.clone(), title: stem, size: f.size, mtime: f.mtime, piclen: -1, ..Default::default() }
 }
 
 /// Reads one file. The second result is a cover thumbnail (album key, JPEG) when this file is the first of its album key
@@ -161,15 +172,19 @@ pub fn run(folders: Vec<String>, force: bool, tx: Sender<Msg>) {
     let _ = tx.send(Msg::Status("Listing files...".into()));
     let mut found = Vec::new();
     let mut bad: Vec<String> = Vec::new();
+    let mut failed: Vec<String> = Vec::new();
     for f in &folders {
-        walk(Path::new(f), &mut found, &mut bad);
+        walk(Path::new(f), &mut found, &mut bad, &mut failed);
     }
     let known = db::known(&c);
     let present: HashSet<&str> = found.iter().map(|f| f.path.as_str()).collect();
     let roots: Vec<String> = folders.iter().map(|f| db::with_sep(f)).collect();
-    // songs in the DB under a scanned folder that are no longer on disk
-    let gone: Vec<String> =
-        known.keys().filter(|p| roots.iter().any(|r| p.starts_with(r.as_str())) && !present.contains(p.as_str())).cloned().collect();
+    // songs in the DB under a scanned folder that are no longer on disk; a folder that could not be listed (drive unplugged, no access) keeps its songs
+    let gone: Vec<String> = known
+        .keys()
+        .filter(|p| roots.iter().any(|r| p.starts_with(r.as_str())) && !present.contains(p.as_str()) && !failed.iter().any(|d| p.starts_with(d.as_str())))
+        .cloned()
+        .collect();
     let todo: Vec<&Found> = found.iter().filter(|f| force || known.get(&f.path) != Some(&(f.size, f.mtime))).collect();
     let total = todo.len();
     let _ = tx.send(Msg::Status(format!("Reading tags of {total} new or changed files...")));
@@ -206,7 +221,8 @@ pub fn run(folders: Vec<String>, force: bool, tx: Sender<Msg>) {
                         let _ = std::thread::Builder::new().name(format!("scan-w{n}")).spawn_scoped(inner, move || loop {
                             let i = next.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
                             let Some(f) = todo.get(i) else { break };
-                            let (s, th) = read_song(f, claimed);
+                            // a parser panic on one damaged file must not end the scan: that file keeps its file name as title
+                            let (s, th) = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| read_song(f, claimed))).unwrap_or_else(|_| (fallback_song(f), None));
                             if stx.send((s, th)).is_err() {
                                 break;
                             }
