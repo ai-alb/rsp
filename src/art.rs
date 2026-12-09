@@ -503,7 +503,19 @@ fn decode(bytes: &[u8], side: u32) -> Option<DynamicImage> {
             }
         }
     }
-    image::load_from_memory(bytes).ok()
+    decode_limited(bytes).ok()
+}
+
+/// `image::load_from_memory` with limits: a picture over 8000 px a side, or one that needs over 384 MiB to decode, is refused
+/// (a cover made to eat memory; the crate default is no size limit and 512 MiB).
+pub fn decode_limited(bytes: &[u8]) -> image::ImageResult<DynamicImage> {
+    let mut r = image::ImageReader::new(std::io::Cursor::new(bytes)).with_guessed_format()?;
+    let mut lim = image::Limits::default();
+    lim.max_image_width = Some(8000);
+    lim.max_image_height = Some(8000);
+    lim.max_alloc = Some(384 << 20);
+    r.limits(lim);
+    r.decode()
 }
 
 fn square(img: DynamicImage) -> DynamicImage {

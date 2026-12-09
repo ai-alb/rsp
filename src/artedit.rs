@@ -28,7 +28,7 @@ pub fn prepare(src: &[u8]) -> Result<Prepared, String> {
     if src.len() > MAX_SOURCE {
         return Err("the picture is too large (over 40 MB)".into());
     }
-    let img = image::load_from_memory(src).map_err(|e| format!("not a picture the player can read ({e})"))?;
+    let img = crate::art::decode_limited(src).map_err(|e| format!("not a picture the player can read ({e})"))?;
     let (w, h) = (img.width(), img.height());
     if w == 0 || h == 0 {
         return Err("the picture is empty".into());
