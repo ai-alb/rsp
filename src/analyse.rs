@@ -68,7 +68,10 @@ struct Acc {
     im: Vec<f32>,
     hist: Vec<u32>,      // HALF x HIST: how often each bin reached each level (loud frames only)
     loud: u32,           // frames counted in `hist`
-    frames: Vec<[u8; ROWS]>,
+    frames: Vec<[u8; ROWS]>, // at most 4 x COLS columns: pairs are merged (max) when full, `group` frames per column
+    group: usize,
+    pend: [u8; ROWS],
+    pend_n: usize,
 }
 
 impl Acc {
@@ -83,6 +86,9 @@ impl Acc {
             hist: vec![0; HALF * HIST],
             loud: 0,
             frames: Vec::new(),
+            group: 1,
+            pend: [0; ROWS],
+            pend_n: 0,
         }
     }
 
@@ -120,7 +126,40 @@ impl Acc {
         if loud {
             self.loud += 1;
         }
-        self.frames.push(col);
+        for (p, c) in self.pend.iter_mut().zip(col) {
+            *p = (*p).max(c);
+        }
+        self.pend_n += 1;
+        if self.pend_n >= self.group {
+            self.flush_col();
+        }
+    }
+
+    /// Moves the column being built into `frames`; a full list is halved (neighbours merged by max) and `group` doubles.
+    fn flush_col(&mut self) {
+        if self.pend_n == 0 {
+            return;
+        }
+        self.frames.push(self.pend);
+        self.pend = [0; ROWS];
+        self.pend_n = 0;
+        if self.frames.len() >= 4 * COLS {
+            let merged: Vec<[u8; ROWS]> = self
+                .frames
+                .chunks(2)
+                .map(|c| {
+                    let mut m = c[0];
+                    if let Some(d) = c.get(1) {
+                        for (a, b) in m.iter_mut().zip(d) {
+                            *a = (*a).max(*b);
+                        }
+                    }
+                    m
+                })
+                .collect();
+            self.frames = merged;
+            self.group *= 2;
+        }
     }
 
     /// Per bin, the level that the loudest 5 % of the frames reach, lightly smoothed.
@@ -187,6 +226,7 @@ pub fn analyse(path: &Path, secs: f32, cancel: &AtomicBool, progress: &AtomicU32
         }
     })?;
     let Some(codec) = codec else { return Ok(None) };
+    acc.flush_col(); // the last, shorter column
     if rate == 0 || acc.frames.is_empty() {
         return Err("no audio to analyse".into());
     }
