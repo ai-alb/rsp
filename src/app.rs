@@ -304,6 +304,9 @@ pub struct App {
     wd_stage: u8,                // winmove.rs: 0 idle, 1 un-maximising, 2 resized (then StartDrag)
     wd_frames: u8,
     wd_to: egui::Pos2,           // winmove.rs: where the phone-size window goes
+    mv_last: Option<Instant>,    // movelog: start of the previous frame
+    mv_pos: Option<egui::Pos2>,  // movelog: window position in the previous frame
+    mv_buf: Vec<String>,         // movelog: frame lines of the current window move
     is_phone: bool, // small layout in use this frame (width < 860 px or the three panes do not fit; keys.rs reads it)
     was_phone: Option<bool>, // layout of the previous frame: crossing the 860 px line resets the view (user 2026-12-06)
     full_search: bool,
@@ -1735,6 +1738,9 @@ impl App {
             wd_stage: 0,
             wd_frames: 0,
             wd_to: egui::Pos2::ZERO,
+            mv_last: None,
+            mv_pos: None,
+            mv_buf: Vec::new(),
             is_phone: false,
             was_phone: None,
             full_search: false,
@@ -3662,6 +3668,7 @@ include!("tlpick.rs");
 include!("tagfind.rs");
 include!("romui.rs");
 include!("winmove.rs");
+include!("movelog.rs");
 include!("full.rs");
 include!("thpanel.rs");
 include!("azstrip.rs");
@@ -3700,6 +3707,7 @@ impl eframe::App for App {
     }
 
     fn logic(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+        self.move_log(ctx);
         self.art.poll(ctx);
         if self.art.warm_left() > 0 {
             ctx.request_repaint_after(Duration::from_millis(500));
@@ -3855,6 +3863,7 @@ impl eframe::App for App {
     }
 
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
+        let _ut = UiTime(Instant::now());
         let zctx = ui.ctx().clone();
         self.zoom_keys(&zctx);
         zctx.data_mut(|d| d.insert_temp(egui::Id::new("ly_shown"), if self.is_phone { self.pview == 2 && self.ly.shown } else { self.ly.shown })); // true = the menu offers "Show queue" (phone: only while its lyrics view is open)
