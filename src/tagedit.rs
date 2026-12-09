@@ -190,6 +190,7 @@ pub fn write(path: &Path, edit: &Edit) -> Result<(), String> {
     if set.is_empty() {
         return Ok(());
     }
+    let _lock = crate::artedit::lock_path(path)?; // R28
     let mut tf = open(path)?;
     if let Some(tag) = tf.primary_tag_mut() {
         crate::artedit::merge_duplicates(tag)?;
@@ -253,6 +254,7 @@ fn write_and_swap(tf: &TaggedFile, path: &Path, tmp: &Path, before: &Fp, pics: &
     if others(&back, set) != other {
         return Err("check failed: other tag items changed; the song was not changed".into());
     }
+    crate::artedit::id3_check(path, tmp)?; // R27
     let after = fingerprint(&back);
     if before.ms.abs_diff(after.ms) > 50 || before.rate != after.rate || before.ch != after.ch {
         return Err(format!("check failed: the written file differs from the original ({before:?} vs {after:?}); the song was not changed"));

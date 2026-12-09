@@ -238,6 +238,73 @@ fn fingerprint(tf: &lofty::file::TaggedFile) -> Fingerprint {
     Fingerprint { ms: p.duration().as_millis(), rate: p.sample_rate(), ch: p.channels(), items: keys.len(), keys }
 }
 
+/// Paths with a write running (R28): art save, tag editor, `English tags` and Find all share one temp name per song, so two
+/// writers on one song would break each other. The second one gets an error and the song stays as it is.
+static BUSY: std::sync::Mutex<Vec<std::path::PathBuf>> = std::sync::Mutex::new(Vec::new());
+
+pub struct PathLock(std::path::PathBuf);
+
+impl Drop for PathLock {
+    fn drop(&mut self) {
+        let mut g = BUSY.lock().unwrap_or_else(|e| e.into_inner());
+        g.retain(|p| p != &self.0);
+    }
+}
+
+pub fn lock_path(path: &Path) -> Result<PathLock, String> {
+    let mut g = BUSY.lock().unwrap_or_else(|e| e.into_inner());
+    if g.iter().any(|p| p == path) {
+        return Err("another write on this song is still running; try again in a moment".into());
+    }
+    g.push(path.to_path_buf());
+    Ok(PathLock(path.to_path_buf()))
+}
+
+/// ID3v2 frame ids of a file (R27). None when the file has no ID3v2.3 / 2.4 tag or the tag is unusual (unsynchronised v2.3, extended header).
+fn id3_frames(path: &Path) -> Option<Vec<[u8; 4]>> {
+    use std::io::Read;
+    let mut f = std::fs::File::open(path).ok()?;
+    let mut h = [0u8; 10];
+    f.read_exact(&mut h).ok()?;
+    if &h[..3] != b"ID3" || !(h[3] == 3 || h[3] == 4) || h[5] & 0x40 != 0 || (h[3] == 3 && h[5] & 0x80 != 0) {
+        return None;
+    }
+    if h[6..10].iter().any(|b| b & 0x80 != 0) {
+        return None;
+    }
+    let size = h[6..10].iter().fold(0usize, |a, b| (a << 7) | *b as usize);
+    if size > 64 * 1024 * 1024 {
+        return None;
+    }
+    let mut body = vec![0u8; size];
+    f.read_exact(&mut body).ok()?;
+    let mut out = Vec::new();
+    let mut i = 0usize;
+    while i + 10 <= body.len() && body[i] != 0 {
+        let id = [body[i], body[i + 1], body[i + 2], body[i + 3]];
+        let s = &body[i + 4..i + 8];
+        let n = if h[3] == 4 { s.iter().fold(0usize, |a, b| (a << 7) | (*b as usize & 0x7f)) } else { u32::from_be_bytes([s[0], s[1], s[2], s[3]]) as usize };
+        out.push(id);
+        i = i.checked_add(10)?.checked_add(n)?;
+    }
+    Some(out)
+}
+
+/// Refuses a lofty write that would lose ID3v2 frames the generic tag does not carry (PRIV, GEOB, CHAP, UFID, POPM ...).
+/// Frames lofty rewrites on purpose (v2.3 date frames become TDRC, size / equalisation frames are dropped) do not count.
+pub fn id3_check(path: &Path, tmp: &Path) -> Result<(), String> {
+    let (Some(a), Some(b)) = (id3_frames(path), id3_frames(tmp)) else { return Ok(()) };
+    const OK_GONE: [&[u8; 4]; 9] = [b"TYER", b"TDAT", b"TIME", b"TRDA", b"TORY", b"IPLS", b"RVAD", b"EQUA", b"TSIZ"];
+    let mut lost: Vec<String> = a.iter().filter(|id| !b.contains(id) && !OK_GONE.contains(id)).map(|id| String::from_utf8_lossy(id).into_owned()).collect();
+    lost.sort();
+    lost.dedup();
+    if lost.is_empty() {
+        Ok(())
+    } else {
+        Err(format!("check failed: the write would drop these ID3 frames: {}; the song was not changed", lost.join(", ")))
+    }
+}
+
 /// The front cover bytes the player would show (front cover first, else the first picture), the same rule as `art::cover_bytes`.
 fn front_bytes(tf: &lofty::file::TaggedFile) -> Option<Vec<u8>> {
     let tag = tf.primary_tag().or_else(|| tf.first_tag())?;
@@ -249,6 +316,7 @@ fn front_bytes(tf: &lofty::file::TaggedFile) -> Option<Vec<u8>> {
 /// Writes `cover` as the front cover into the tags of `path`, replacing the old front cover (and pictures typed "Other", which some taggers
 /// use for the cover). Other pictures (back cover, artist photo) stay. Returns Err with a readable reason; the file is then unchanged.
 pub fn embed(path: &Path, cover: &Prepared) -> Result<(), String> {
+    let _lock = lock_path(path)?;
     let direct = match embed_direct(path, cover) {
         Ok(true) => return Ok(()),
         Ok(false) => None,
@@ -339,6 +407,7 @@ fn check_and_swap(path: &Path, tmp: &Path, before: &Fingerprint, cover: &[u8]) -
             before.ms, after.ms, before.rate, after.rate, before.ch, after.ch, before.items, after.items, lost, new
         ));
     }
+    id3_check(path, tmp)?; // R27
     // the new bytes must be on disk before they replace the song (power loss between rename and flush would leave a cut file)
     if let Ok(f) = std::fs::OpenOptions::new().write(true).open(tmp) {
         let _ = f.sync_all();
