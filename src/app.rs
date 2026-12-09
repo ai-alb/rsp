@@ -5739,10 +5739,20 @@ impl eframe::App for App {
             // portrait: full-width cover, but never taller than what leaves room for the (wrapped) title and the whole visualiser above the bar
             let side_for = |extra: f32| if portrait { total_w.min(avail_h - (14.0 + 51.0 + extra + 14.0 + cvh)).max(120.0) } else { aw.min(avail_w).min(avail_h - (14.0 + 51.0 + extra + 14.0 + cvh)).max(120.0) };
             let sub_font = egui::FontId::proportional(16.0);
-            let tl_extra = |w: f32| cur_song.as_ref().map_or(0.0, |s| np_title(ui.painter(), &crate::trans::shown(&s.title), w - 38.0).2 + tag_flow(ui.painter(), s, &sub_font, w).2);
-            let side0 = side_for(tl_extra(if portrait { avail_w } else { side_for(0.0) }));
-            let mw = if portrait { avail_w } else { side0 }; // title block and visualiser width
-            let rest_h = 14.0 + 51.0 + tl_extra(mw) + 14.0 + cvh;
+            // title + artist / album pieces at width `w` (title wraps at w - 38), laid out once per frame at the final width
+            let packs = |w: f32| (cur_song.as_ref().map(|s| np_title(ui.painter(), &crate::trans::shown(&s.title), w - 38.0)), cur_song.as_ref().map(|s| tag_flow(ui.painter(), s, &sub_font, w)));
+            let extra_of = |t: &(Option<(std::sync::Arc<egui::Galley>, f32, f32)>, Option<(Vec<TagPiece>, f32, f32)>)| t.0.as_ref().map_or(0.0, |x| x.2) + t.1.as_ref().map_or(0.0, |x| x.2);
+            let (side0, mw, (tpack, sub)) = if portrait {
+                let pk = packs(avail_w);
+                (side_for(extra_of(&pk)), avail_w, pk) // title block and visualiser width
+            } else {
+                let w0 = side_for(0.0);
+                let side0 = side_for(extra_of(&packs(w0)));
+                (side0, side0, packs(side0))
+            };
+            let textra = tpack.as_ref().map_or(0.0, |t| t.2);
+            let sextra = sub.as_ref().map_or(0.0, |t| t.2);
+            let rest_h = 14.0 + 51.0 + textra + sextra + 14.0 + cvh;
             let side = side0;
             let group_h = side + rest_h;
             let free = (ui.available_height() - group_h).max(0.0); // portrait: split above the cover and above the visualiser
@@ -5824,10 +5834,6 @@ impl eframe::App for App {
                 }
                 ui.add_space(14.0);
                 // title and artist line start at the left edge of the cover
-                let tpack = cur_song.as_ref().map(|s| np_title(ui.painter(), &crate::trans::shown(&s.title), mw - 38.0));
-                let textra = tpack.as_ref().map_or(0.0, |t| t.2);
-                let sub = cur_song.as_ref().map(|s| tag_flow(ui.painter(), s, &sub_font, mw)); // artist / album line wraps like the title
-                let sextra = sub.as_ref().map_or(0.0, |t| t.2);
                 let (tr, _) = ui.allocate_exact_size(egui::vec2(mw, 51.0 + textra + sextra), egui::Sense::hover());
                 let p = ui.painter().with_clip_rect(tr);
                 let pt = ui.painter().with_clip_rect(egui::Rect::from_min_max(tr.min, egui::pos2(tr.right() - 38.0, tr.bottom())));
