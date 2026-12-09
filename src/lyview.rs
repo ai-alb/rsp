@@ -277,6 +277,8 @@ impl App {
             job.append(text, 0.0, egui::TextFormat { font_id: tfont.clone(), color: egui::Color32::WHITE, line_height: Some(tsize * st.spacing as f32 / 100.0), valign: egui::Align::Center, ..Default::default() });
             ui.painter().layout_job(job)
         };
+        // O on + context: the whole song is translated as one text first (lines are not asked one by one meanwhile)
+        let ctx_wait = crate::roman::is_on() && crate::trans::song(&texts);
         let mut tgal: Vec<Option<std::sync::Arc<egui::Galley>>> = vec![];
         let mut y = pad;
         let rows: Vec<_> = texts
@@ -291,6 +293,7 @@ impl App {
                     let human = if synced { self.ly.doc.trans.get(i).filter(|s| !s.is_empty()) } else { None };
                     let en = match human {
                         Some(s) => Some(crate::trans::ask(s).unwrap_or_else(|| s.clone())),
+                        None if ctx_wait => None,
                         None => crate::trans::ask(t),
                     };
                     en.map(|s| tline(&s))

@@ -23,6 +23,8 @@ const BAD: Duration = Duration::from_secs(600); // an endpoint that failed is le
 static ON: AtomicBool = AtomicBool::new(false);
 /// Set once `ask` was used: the worker then translates even while the display switch (`ON`) is off.
 static FORCE: AtomicBool = AtomicBool::new(false);
+/// Lyrics are translated as one text (the translator sees the whole song) instead of line by line. Menu, default on.
+static CONTEXT: AtomicBool = AtomicBool::new(true);
 
 struct Shared {
     done: RwLock<HashMap<String, String>>,
@@ -34,6 +36,7 @@ struct Shared {
     paused_until: Mutex<Option<Instant>>,
     google_bad: Mutex<Option<Instant>>,
     edge_bad: Mutex<Option<Instant>>,
+    songs: Mutex<HashMap<u64, u8>>, // whole-song jobs by text hash: 0 working, 1 done, 2 failed (lines are then asked one by one)
 }
 
 fn sh() -> &'static Shared {
@@ -48,6 +51,7 @@ fn sh() -> &'static Shared {
         paused_until: Default::default(),
         google_bad: Default::default(),
         edge_bad: Default::default(),
+        songs: Default::default(),
     })
 }
 
@@ -115,6 +119,84 @@ pub fn get(s: &str) -> Option<String> {
     }
     request(s);
     None
+}
+
+pub fn context_on() -> bool {
+    CONTEXT.load(Ordering::Relaxed)
+}
+
+pub fn set_context(on: bool) {
+    CONTEXT.store(on, Ordering::Relaxed);
+}
+
+/// Lyrics with context: all lines of a song go to the translator as ONE text (blank lines left out), the answer is split back
+/// into lines (the line count must match) and every line with Korean / Chinese / Japanese text is kept like a `get` answer.
+/// Returns true while the job runs: the caller must not ask the lines one by one meanwhile. When the job failed (or context is
+/// off) it returns false and the caller asks line by line as before.
+pub fn song(lines: &[&str]) -> bool {
+    if !context_on() || paused() {
+        return false;
+    }
+    let ls: Vec<String> = lines.iter().map(|l| l.trim()).filter(|l| !l.is_empty() && *l != "\u{266a}").map(str::to_string).collect();
+    if !ls.iter().any(|l| wants(l)) {
+        return false;
+    }
+    {
+        let Ok(d) = sh().done.read() else { return false };
+        if ls.iter().filter(|l| wants(l)).all(|l| d.contains_key(l.as_str())) {
+            return false; // known already (database)
+        }
+    }
+    use std::hash::{Hash, Hasher};
+    let mut h = std::collections::hash_map::DefaultHasher::new();
+    ls.hash(&mut h);
+    let key = h.finish();
+    {
+        let Ok(mut m) = sh().songs.lock() else { return false };
+        match m.get(&key) {
+            Some(0) => return true,
+            Some(_) => return false,
+            None => {
+                m.insert(key, 0);
+            }
+        }
+    }
+    FORCE.store(true, Ordering::Relaxed);
+    std::thread::spawn(move || {
+        let r = song_job(&ls);
+        if let Ok(mut m) = sh().songs.lock() {
+            m.insert(key, if r.is_ok() { 1 } else { 2 });
+        }
+        if let Err(e) = r {
+            say(format!("Lyrics: whole-song translation failed ({e}), translating line by line"));
+        }
+        wake();
+    });
+    true
+}
+
+fn song_job(ls: &[String]) -> Result<(), String> {
+    let block = ls.join("\n");
+    if block.chars().count() > 4500 {
+        return Err("song too long".to_string());
+    }
+    let (done, err) = translate_batch(&[block]);
+    let out = done.into_iter().next().map(|d| d.1).ok_or_else(|| err.unwrap_or_else(|| "no answer".to_string()))?;
+    let out = out.replace("\r\n", "\n");
+    let got: Vec<String> = out.trim_matches('\n').split('\n').map(|s| s.trim().to_string()).collect();
+    if got.len() != ls.len() {
+        return Err(format!("{} lines came back for {}", got.len(), ls.len()));
+    }
+    let pairs: Vec<(String, String)> = ls.iter().zip(got).filter(|(l, g)| wants(l) && !g.is_empty()).map(|(l, g)| (l.clone(), g)).collect();
+    if let Ok(mut d) = sh().done.write() {
+        for (k, v) in &pairs {
+            d.insert(k.clone(), v.clone());
+        }
+    }
+    if let Ok(mut f) = sh().fresh.lock() {
+        f.extend(pairs);
+    }
+    Ok(())
 }
 
 /// True for text that can be translated (Korean, Chinese or Japanese, not an artist name).

@@ -1768,6 +1768,7 @@ impl App {
         db::roman_clear(&app.db); // names looked up online by v1.5x builds: no longer used
         crate::roman::set_on(db::get_setting(&app.db, "rom").as_deref() == Some("1"));
         crate::trans::set_on(db::get_setting(&app.db, "trans").as_deref() == Some("1"));
+        crate::trans::set_context(db::get_setting(&app.db, "transctx").as_deref() != Some("0"));
         crate::trans::seed(db::trans_load(&app.db));
         {
             let c = cc.egui_ctx.clone();
@@ -3986,6 +3987,9 @@ impl eframe::App for App {
                         }
                         if mitem(ui, Some("svg:img"), "English titles and albums", crate::trans::is_on()).tip("Show an English translation after Korean, Chinese and Japanese titles and albums (G). Online: the texts are sent to Microsoft Edge translate (or Google). Results are kept in the database").clicked() {
                             self.trans_toggle(&ctx);
+                        }
+                        if mitem(ui, Some("svg:img"), "Lyrics: translate the whole song (context)", crate::trans::context_on()).tip("On: all lines of a song go to the translator as one text, so it sees the context (better for dropped subjects and repeated phrases). If the line count of the answer does not match, the song is translated line by line. Off: line by line, only the lines with Korean, Chinese or Japanese text. Needs O on").clicked() {
+                            self.trans_ctx_toggle(&ctx);
                         }
                         if mitem(ui, Some(ph::TRASH), "Clear translation cache", false).tip("Forget all translated titles and albums and turn them off").clicked() {
                             self.trans_clear_cache(&ctx);

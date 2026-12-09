@@ -36,6 +36,14 @@ impl App {
         ctx.request_repaint();
     }
 
+    fn trans_ctx_toggle(&mut self, ctx: &egui::Context) {
+        let on = !crate::trans::context_on();
+        crate::trans::set_context(on);
+        self.put("transctx", if on { "1" } else { "0" });
+        self.say(if on { "Lyrics are translated as a whole song (with context)" } else { "Lyrics are translated line by line" });
+        ctx.request_repaint();
+    }
+
     fn trans_clear_cache(&mut self, ctx: &egui::Context) {
         crate::trans::set_on(false);
         self.put("trans", "0");
