@@ -19,7 +19,7 @@ use std::sync::{Arc, Condvar, Mutex};
 const THUMB: u32 = 96;
 pub const FULL: u32 = 640;
 const HIGH: u32 = 1200;
-const BIG_KEEP: usize = 32; // at most this many Now Playing textures (640 and 1200 px) are kept; older unused ones are freed (was 8: hovering across a list evicted covers that were then re-read from the HDD, see art.log)
+const BIG_KEEP: usize = 32; // at most this many Now Playing textures (640 and 1200 px) are kept; older unused ones are freed (was 8: hovering across a list evicted covers that were then re-read from the HDD)
 const COVER_NAMES: [&str; 5] = ["cover", "folder", "front", "album", "albumart"];
 const IMG_EXT: [&str; 4] = ["jpg", "jpeg", "png", "webp"];
 
@@ -467,18 +467,6 @@ fn embedded_fast(path: &str) -> Option<Vec<u8>> {
     Some(v)
 }
 
-/// Timing of full-size cover loads (`%APPDATA%\rsmus\art.log`), to see where the time goes. Stops growing at 200 KB.
-fn tlog(line: &str) {
-    use std::io::Write;
-    let p = db::data_dir().join("art.log");
-    if std::fs::metadata(&p).map_or(false, |m| m.len() > 200_000) {
-        return;
-    }
-    if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(p) {
-        let _ = writeln!(f, "{line}");
-    }
-}
-
 /// Decodes a cover. JPEGs are decoded already shrunk (1/2, 1/4 or 1/8 size, never below `side`), which is several times faster.
 fn decode(bytes: &[u8], side: u32) -> Option<DynamicImage> {
     if bytes.starts_with(&[0xFF, 0xD8]) {
@@ -533,12 +521,9 @@ fn load(conn: Option<&rusqlite::Connection>, wtx: &Sender<(String, Vec<u8>)>, co
         }
     }
     // HTML artOf: the song's own embedded picture first, the folder cover only when there is none
-    let t0 = std::time::Instant::now();
     let mut bytes = None;
-    let mut fast = false;
     if req.pic != 0 {
         bytes = embedded_fast(&req.path);
-        fast = bytes.is_some();
         if bytes.is_none() {
             bytes = embedded(&req.path);
         }
@@ -554,13 +539,7 @@ fn load(conn: Option<&rusqlite::Connection>, wtx: &Sender<(String, Vec<u8>)>, co
         bytes = embedded(&req.path); // the fast tag reader may have missed a picture
     }
     let side = if req.full { if req.hi { HIGH } else { FULL } } else { THUMB };
-    let t_read = t0.elapsed();
-    let nbytes = bytes.as_ref().map_or(0, |b| b.len());
-    let t1 = std::time::Instant::now();
     let img = bytes.and_then(|b| decode(&b, if req.full { side } else { side * 2 })).map(square);
-    if req.full {
-        tlog(&format!("{} read={}ms decode={}ms bytes={} fast={} {}", if req.hi { "hi" } else { "full" }, t_read.as_millis(), t1.elapsed().as_millis(), nbytes, fast, req.path));
-    }
     let Some(img) = img else {
         if !req.full {
             let _ = wtx.send((req.base.clone(), Vec::new()));
