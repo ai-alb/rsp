@@ -246,6 +246,8 @@ pub struct App {
     favs: std::collections::HashSet<String>,
     stats: HashMap<String, (u32, i64)>,
     cnt_done: bool,
+    listened: f64, // seconds of the loaded song played without a jump (a seek is not listening), for the play count
+    stat_pos: f64,
     last_set: bool,
     q_center: bool,
     hist: Vec<String>,
@@ -1675,6 +1677,8 @@ impl App {
             hov_sent: None,
             shuf_next: None,
             cnt_done: false,
+            listened: 0.0,
+            stat_pos: 0.0,
             last_set: false,
             q_center: true,
             hist: vec![],
@@ -2282,7 +2286,13 @@ impl App {
             self.stats.insert(path.clone(), (n, now));
             db::put_stat(&self.db, &path, n, now);
         }
-        if !self.cnt_done && pos >= 30.0f64.min((if dur > 0.0 { dur } else { 60.0 }) * 0.5) {
+        // listened time: a step of at most 2 s is playing, a bigger one (either way) is a seek and does not count
+        let step = pos - self.stat_pos;
+        if (0.0..2.0).contains(&step) {
+            self.listened += step;
+        }
+        self.stat_pos = pos;
+        if !self.cnt_done && self.listened >= 30.0f64.min((if dur > 0.0 { dur } else { 60.0 }) * 0.5) {
             self.cnt_done = true;
             let n = self.stats.get(&path).map_or(0, |x| x.0) + 1;
             let now = Self::now_ms();
@@ -2576,6 +2586,8 @@ impl App {
                 prefetch_file(self.queue[nx].path.clone());
             }
             self.cnt_done = false;
+            self.listened = 0.0;
+            self.stat_pos = 0.0;
             self.last_set = false;
             self.seeking = None;
             self.save_cur();

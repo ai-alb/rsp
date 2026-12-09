@@ -68,6 +68,7 @@ fn pair(a: char, b: char) -> Option<&'static str> {
         ('ウ', 'ィ') => "wi", ('ウ', 'ェ') => "we", ('ウ', 'ォ') => "wo",
         ('ツ', 'ァ') => "tsa", ('ツ', 'ィ') => "tsi", ('ツ', 'ェ') => "tse", ('ツ', 'ォ') => "tso",
         ('イ', 'ェ') => "ye", ('ク', 'ァ') => "kwa", ('グ', 'ァ') => "gwa",
+        ('ス', 'ィ') => "si", ('ズ', 'ィ') => "zi", ('ヴ', 'ュ') => "vyu", ('ク', 'ォ') => "kwo", ('グ', 'ォ') => "gwo",
         _ => return None,
     })
 }
@@ -117,6 +118,12 @@ pub fn kana(s: &str) -> String {
         };
         match syl {
             Some(r) => {
+                if c == 'ン' && cs.get(i + 1).and_then(|&n| pair(n, *cs.get(i + 2).unwrap_or(&' ')).or_else(|| single(n))).is_some_and(|nx| nx.starts_with(['a', 'i', 'u', 'e', 'o', 'y'])) {
+                    out.push_str("n'"); // しんいち = shin'ichi, ほんや = hon'ya (not shinichi / honya)
+                    double = false;
+                    i += used;
+                    continue;
+                }
                 if double {
                     if r.starts_with("ch") {
                         out.push('t');

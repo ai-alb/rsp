@@ -318,9 +318,7 @@ impl App {
         let mut an_click = false;
         let mut tag_click = false;
         egui::Area::new(egui::Id::new("details_modal")).order(egui::Order::Tooltip).fixed_pos(screen.min).constrain(false).show(ctx, |ui| {
-            if ui.allocate_rect(screen, egui::Sense::click_and_drag()).clicked() {
-                close = true;
-            }
+            let backdrop_click = ui.allocate_rect(screen, egui::Sense::click_and_drag()).clicked(); // closes only outside the dialog (below)
             ui.painter().rect_filled(screen, 0.0, egui::Color32::from_black_alpha(90));
             let mut items: Vec<(bool, std::sync::Arc<egui::Galley>, Option<std::sync::Arc<egui::Galley>>, f32)> = Vec::new();
             let mut total = 0.0;
@@ -370,6 +368,9 @@ impl App {
             total += qh;
             let h = (20.0 + total + 12.0 + 34.0 + 20.0).min(screen.height() - 24.0);
             let r = egui::Rect::from_center_size(screen.center(), egui::vec2(w, h));
+            if backdrop_click && ui.input(|i| i.pointer.interact_pos()).is_some_and(|q| !r.contains(q)) {
+                close = true;
+            }
             ui.painter().add(egui::Shadow { offset: [0, 16], blur: 32, spread: 0, color: egui::Color32::from_black_alpha(128) }.as_shape(r, 8.0));
             ui.painter().rect_filled(r, 8.0, LYP_ASIDE_BG);
             let body_bottom = r.bottom() - 20.0 - 34.0 - 8.0;
