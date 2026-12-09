@@ -12,6 +12,51 @@
 /// rsmus patch: set by the app while the system moves the window; raw mouse motion then draws no frame.
 pub static SYSTEM_MOVE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
+/// rsmus patch: ms (see `now_ms`) of the last `Moved` event seen while `SYSTEM_MOVE` is set; 0 = none yet in this move.
+static MOVED_MS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+/// rsmus patch: number of redraws skipped since the last `take_skips` (move.log only).
+static SKIPS: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+
+/// rsmus patch: no `Moved` event for this long = the pointer rests, drawing runs again until the window moves on.
+const MOVE_HOLD_MS: u64 = 200;
+
+/// rsmus patch: how long after a skipped redraw the next one is asked for.
+const MOVE_RETRY: std::time::Duration = std::time::Duration::from_millis(40);
+
+fn now_ms() -> u64 {
+    static T0: std::sync::OnceLock<std::time::Instant> = std::sync::OnceLock::new();
+    T0.get_or_init(std::time::Instant::now).elapsed().as_millis() as u64 + 1 // never 0
+}
+
+/// rsmus patch: the app hands the window to the system move (`ViewportCommand::StartDrag`). Raw mouse motion and redraws stay quiet
+/// from the first position change on (a press without a move still draws).
+pub fn begin_move() {
+    MOVED_MS.store(0, std::sync::atomic::Ordering::Relaxed);
+    SYSTEM_MOVE.store(true, std::sync::atomic::Ordering::Relaxed);
+}
+
+/// rsmus patch: asked by the paint loop of the patched `eframe` for every `RedrawRequested`. `Some(t)` = skip this redraw (the
+/// system shows the last picture at the new position) and ask again at `t`; `None` = draw. Skips only while the window moves:
+/// `SYSTEM_MOVE` is set, a `Moved` event was seen in this move and the last one is less than `MOVE_HOLD_MS` old.
+pub fn move_skip() -> Option<std::time::Instant> {
+    use std::sync::atomic::Ordering::Relaxed;
+    if !SYSTEM_MOVE.load(Relaxed) {
+        return None;
+    }
+    let last = MOVED_MS.load(Relaxed);
+    if last == 0 || now_ms().saturating_sub(last) > MOVE_HOLD_MS {
+        return None;
+    }
+    SKIPS.fetch_add(1, Relaxed);
+    Some(std::time::Instant::now() + MOVE_RETRY)
+}
+
+/// rsmus patch: redraws skipped since the last call (move.log only).
+pub fn take_skips() -> u32 {
+    SKIPS.swap(0, std::sync::atomic::Ordering::Relaxed)
+}
+
 #[cfg(target_os = "windows")]
 use std::collections::HashSet;
 
@@ -364,6 +409,11 @@ impl State {
         #[cfg(feature = "accesskit")]
         if let Some(accesskit) = self.accesskit.as_mut() {
             accesskit.process_event(window, event);
+        }
+
+        // rsmus patch: remember when the window last moved (see `move_skip`)
+        if matches!(event, winit::event::WindowEvent::Moved(_)) && SYSTEM_MOVE.load(std::sync::atomic::Ordering::Relaxed) {
+            MOVED_MS.store(now_ms(), std::sync::atomic::Ordering::Relaxed);
         }
 
         use winit::event::WindowEvent;

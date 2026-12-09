@@ -3883,9 +3883,8 @@ impl eframe::App for App {
         }
     }
 
-    fn ui(&mut self, ui: &mut egui::Ui, frame: &mut eframe::Frame) {
+    fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         let _ut = UiTime(Instant::now());
-        present_sync(frame);
         let zctx = ui.ctx().clone();
         self.zoom_keys(&zctx);
         zctx.data_mut(|d| d.insert_temp(egui::Id::new("ly_shown"), if self.is_phone { self.pview == 2 && self.ly.shown } else { self.ly.shown })); // true = the menu offers "Show queue" (phone: only while its lyrics view is open)

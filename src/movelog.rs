@@ -6,6 +6,8 @@ use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
 // Window move without frames (user 2026-12-09, 144 Hz choppy move). While the system moves the window the Windows move loop
 // waits for every frame we draw; with a slow DWM present path the window then steps. So no frame is asked for during a move:
 // raw mouse motion (patched `egui-winit`, `SYSTEM_MOVE`) and our own repaint calls (`rp`) stay quiet until the move ends.
+// Redraws asked by the system itself (`RedrawRequested` inside the move loop) are skipped by the patched `eframe` (`egui_winit::move_skip`):
+// the system keeps showing the last picture and moves it; drawing runs again 200 ms after the last position change.
 static MV_T: AtomicU64 = AtomicU64::new(0); // ms: last StartDrag or last seen change of the window position
 
 fn clock_ms() -> u64 {
@@ -15,7 +17,7 @@ fn clock_ms() -> u64 {
 
 /// Hands the window to the system move and keeps frames away until it ends.
 fn start_drag(ctx: &egui::Context) {
-    egui_winit::SYSTEM_MOVE.store(true, Relaxed);
+    egui_winit::begin_move();
     MV_T.store(clock_ms(), Relaxed);
     ctx.send_viewport_cmd(egui::ViewportCommand::StartDrag);
     ctx.request_repaint_after(Duration::from_millis(500)); // runs after the move loop: the flag is checked then
@@ -35,22 +37,6 @@ pub(crate) fn rp_after(ctx: &egui::Context, d: Duration) {
         ctx.request_repaint_after(d);
     }
 }
-
-/// Present mode follows the window move (user 2026-12-09, R145): while the system moves the window the swap chain presents without
-/// the vblank wait (`AutoNoVsync`), after the move it waits again (`AutoVsync`, the eframe default). Called at the start of every frame;
-/// `logic` runs before `ui`, so the flag change that ends a move is seen in the same frame. The surface is reconfigured only when the mode changes.
-fn present_sync(frame: &mut eframe::Frame) {
-    use eframe::wgpu::PresentMode;
-    let Some(mut cfg) = frame.wgpu_surface_config() else { return };
-    let want = if egui_winit::SYSTEM_MOVE.load(Relaxed) { PresentMode::AutoNoVsync } else { PresentMode::AutoVsync };
-    if cfg.present_mode != want {
-        cfg.present_mode = want;
-        frame.set_wgpu_surface_config(cfg);
-    }
-    MV_NOVSYNC.store(want == PresentMode::AutoNoVsync, Relaxed);
-}
-
-static MV_NOVSYNC: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false); // last mode asked by `present_sync` (move.log only)
 
 static UI_US: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 
@@ -86,7 +72,7 @@ impl App {
         if moving {
             if self.mv_buf.len() < 3000 {
                 let ui_ms = UI_US.load(std::sync::atomic::Ordering::Relaxed) as f64 / 1000.0;
-                self.mv_buf.push(format!("dt {dt:.1} ms, previous ui {ui_ms:.1} ms, playing {}, muted {}, novsync {}", self.engine.as_ref().is_some_and(|e| e.is_playing()), egui_winit::SYSTEM_MOVE.load(Relaxed), MV_NOVSYNC.load(Relaxed)));
+                self.mv_buf.push(format!("dt {dt:.1} ms, previous ui {ui_ms:.1} ms, playing {}, muted {}, skipped {}", self.engine.as_ref().is_some_and(|e| e.is_playing()), egui_winit::SYSTEM_MOVE.load(Relaxed), egui_winit::take_skips()));
             }
             ctx.request_repaint_after(Duration::from_millis(250)); // a frame after the move ends writes the file
         } else if !self.mv_buf.is_empty() {
