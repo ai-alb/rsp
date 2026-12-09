@@ -72,8 +72,24 @@ impl App {
         self.say(&msg);
     }
 
+    /// Writes `<song>.tl.lrc` (the app database when the folder is read-only). Empty text removes the translation.
+    fn ly_store_tl(&mut self, path: &str, tl: &str) {
+        let file = std::path::Path::new(path).with_extension("tl.lrc");
+        let key = format!("tlrc:{path}");
+        if tl.is_empty() {
+            if file.exists() {
+                let _ = std::fs::remove_file(&file);
+            }
+            self.put(&key, "");
+            return;
+        }
+        let filed = std::fs::write(&file, tl).is_ok();
+        self.put(&key, if filed { "" } else { tl });
+    }
+
     /// Blank text in the editor = no lyrics any more (HTML saveEd): the .lrc file and the database copy go.
     fn ly_remove(&mut self, path: &str) {
+        self.ly_store_tl(path, "");
         let file = std::path::Path::new(path).with_extension("lrc");
         let gone = !file.exists() || std::fs::remove_file(&file).is_ok();
         self.put(&format!("lrc:{path}"), "");

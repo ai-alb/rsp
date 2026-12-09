@@ -7,6 +7,8 @@ use std::path::Path;
 pub struct Doc {
     pub synced: Vec<(f64, String)>,
     pub plain: Vec<String>,
+    /// Translation of each synced line (same index, empty = none). Filled by `attach`.
+    pub trans: Vec<String>,
 }
 
 impl Doc {
@@ -98,7 +100,29 @@ pub fn parse(text: &str) -> Doc {
     }
     synced.sort_by(|a, b| a.0.total_cmp(&b.0));
     let plain = if synced.is_empty() && !text.trim().is_empty() { text.lines().map(str::to_string).collect() } else { vec![] };
-    Doc { synced, plain }
+    Doc { synced, plain, trans: vec![] }
+}
+
+/// Lines of a translation file (`parse` format) matched to the synced lines of `doc` by time (nearest within 0.6 s).
+pub fn attach(doc: &mut Doc, tl: &str) {
+    let t = parse(tl);
+    if doc.synced.is_empty() || t.synced.is_empty() {
+        return;
+    }
+    let mut out = vec![String::new(); doc.synced.len()];
+    let mut any = false;
+    for (i, l) in doc.synced.iter().enumerate() {
+        let k = t.synced.partition_point(|x| x.0 < l.0 - 0.6);
+        if let Some(x) = t.synced.get(k) {
+            if (x.0 - l.0).abs() <= 0.6 && !x.1.trim().is_empty() {
+                out[i] = x.1.trim().to_string();
+                any = true;
+            }
+        }
+    }
+    if any {
+        doc.trans = out;
+    }
 }
 
 /// The song's lyrics text: the copy kept in the app database (`db`, when the folder was read-only) wins over the .lrc file next to the song
@@ -107,7 +131,19 @@ pub fn read_text(song: &str, db: Option<String>) -> String {
     if let Some(t) = db.filter(|t| !t.is_empty()) {
         return t;
     }
-    let Ok(b) = std::fs::read(Path::new(song).with_extension("lrc")) else { return String::new() };
+    read_file(&Path::new(song).with_extension("lrc"))
+}
+
+/// The translation kept next to the song (`<song>.tl.lrc`), or the copy in the app database.
+pub fn read_tl(song: &str, db: Option<String>) -> String {
+    if let Some(t) = db.filter(|t| !t.is_empty()) {
+        return t;
+    }
+    read_file(&Path::new(song).with_extension("tl.lrc"))
+}
+
+fn read_file(p: &Path) -> String {
+    let Ok(b) = std::fs::read(p) else { return String::new() };
     let utf16 = |le: bool| {
         let u: Vec<u16> = b[2..].chunks_exact(2).map(|c| if le { u16::from_le_bytes([c[0], c[1]]) } else { u16::from_be_bytes([c[0], c[1]]) }).collect();
         String::from_utf16_lossy(&u)

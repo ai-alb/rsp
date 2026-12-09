@@ -247,6 +247,9 @@ impl App {
             return false;
         }
         let kind = if syn.is_empty() { "Lyrics (not synced)" } else { "Synced lyrics" };
+        // translation first: `ly_store` refreshes the pane. Not synced = no translation (lines would not match).
+        let tl = if syn.is_empty() { String::new() } else { c.trans.trim().to_string() };
+        self.ly_store_tl(&p.path, &tl);
         self.ly_store(&p.path, &text, kind);
         true
     }

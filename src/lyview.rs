@@ -54,7 +54,7 @@ fn ly_slider(ui: &mut egui::Ui, w: f32, label: &str, shown: &str, v: &mut i32, l
 }
 
 /// The .lrc read in flight (song path, receiver): the file lives on the music drive, which may be busy with the song itself.
-static LY_RX: std::sync::Mutex<Option<(String, Receiver<String>)>> = std::sync::Mutex::new(None);
+static LY_RX: std::sync::Mutex<Option<(String, Receiver<(String, String)>)>> = std::sync::Mutex::new(None);
 
 impl App {
     fn ly_song(&self) -> Option<String> {
@@ -102,13 +102,17 @@ impl App {
         *LY_RX.lock().unwrap() = None;
         // lyrics kept in the app database (the song's folder was read-only) win over the file
         if let Some(t) = self.ly.path.as_deref().and_then(|p| db::get_setting(&self.db, &format!("lrc:{p}"))).filter(|t| !t.is_empty()) {
-            self.ly.doc = crate::lyrics::parse(&t);
+            let mut d = crate::lyrics::parse(&t);
+            if let Some(tl) = self.ly.path.as_deref().and_then(|p| db::get_setting(&self.db, &format!("tlrc:{p}"))).filter(|t| !t.is_empty()) {
+                crate::lyrics::attach(&mut d, &tl);
+            }
+            self.ly.doc = d;
             self.ly_fade_reset();
         } else if let Some(p) = self.ly.path.clone() {
             let (tx, rx) = channel();
             *LY_RX.lock().unwrap() = Some((p.clone(), rx));
             std::thread::spawn(move || {
-                let _ = tx.send(crate::lyrics::read_text(&p, None));
+                let _ = tx.send((crate::lyrics::read_text(&p, None), crate::lyrics::read_tl(&p, None)));
             });
         } else {
             self.ly.doc = Default::default();
@@ -120,9 +124,13 @@ impl App {
     fn ly_poll(&mut self, ctx: &egui::Context) {
         let Some((p, rx)) = LY_RX.lock().unwrap().take() else { return };
         match rx.try_recv() {
-            Ok(text) => {
+            Ok((text, tl)) => {
                 if self.ly.path.as_deref() == Some(p.as_str()) {
-                    self.ly.doc = crate::lyrics::parse(&text);
+                    let mut d = crate::lyrics::parse(&text);
+                    if !tl.is_empty() {
+                        crate::lyrics::attach(&mut d, &tl);
+                    }
+                    self.ly.doc = d;
                     self.ly_fade_reset();
                     ctx.request_repaint();
                 }
@@ -259,13 +267,30 @@ impl App {
         } else {
             self.ly.doc.plain.iter().map(|l| if l.is_empty() { "\u{a0}" } else { l.as_str() }).collect()
         };
+        // translation under each synced line (small): NetEase human translation; Chinese goes to English when "English titles" translation is on
+        let tsize = size * 0.62;
+        let tfont = egui::FontId::new(tsize, egui::FontFamily::Name(st.family().into()));
+        let tline = |text: &str| {
+            let mut job = egui::text::LayoutJob::default();
+            job.wrap.max_width = wrap;
+            job.halign = halign;
+            job.append(text, 0.0, egui::TextFormat { font_id: tfont.clone(), color: egui::Color32::WHITE, line_height: Some(tsize * st.spacing as f32 / 100.0), valign: egui::Align::Center, ..Default::default() });
+            ui.painter().layout_job(job)
+        };
+        let mut tgal: Vec<Option<std::sync::Arc<egui::Galley>>> = vec![];
         let mut y = pad;
         let rows: Vec<_> = texts
             .iter()
-            .map(|t| {
+            .enumerate()
+            .map(|(i, t)| {
                 let g = line(t);
                 let top = y;
-                let h = g.size().y + 0.7 * size;
+                let mut h = g.size().y + 0.7 * size;
+                let tg = if synced { self.ly.doc.trans.get(i).filter(|s| !s.is_empty()).map(|s| tline(&crate::trans::get(s).unwrap_or_else(|| s.clone()))) } else { None };
+                if let Some(tg) = &tg {
+                    h += tg.size().y + 0.1 * size;
+                }
+                tgal.push(tg);
                 y += h;
                 (g, top, h)
             })
@@ -356,6 +381,9 @@ impl App {
                         if seen {
                             moving |= m;
                             ui.painter().galley_with_override_text_color(egui::pos2(anchor_x, r.top() + 0.35 * size), g.clone(), egui::Color32::from_white_alpha((o * 255.0).round() as u8));
+                            if let Some(Some(tg)) = tgal.get(i) {
+                                ui.painter().galley_with_override_text_color(egui::pos2(anchor_x, r.top() + 0.35 * size + g.size().y + 0.1 * size), tg.clone(), egui::Color32::from_white_alpha((o * 190.0).round() as u8));
+                            }
                         }
                     }
                 });
