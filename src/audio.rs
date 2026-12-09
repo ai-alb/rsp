@@ -94,6 +94,14 @@ impl Engine {
             cpal::SampleFormat::I16 => build::<i16>(&device, config, cons, sh.clone()),
             cpal::SampleFormat::U16 => build::<u16>(&device, config, cons, sh.clone()),
             cpal::SampleFormat::I32 => build::<i32>(&device, config, cons, sh.clone()),
+            cpal::SampleFormat::I8 => build::<i8>(&device, config, cons, sh.clone()),
+            cpal::SampleFormat::U8 => build::<u8>(&device, config, cons, sh.clone()),
+            cpal::SampleFormat::I24 => build::<cpal::I24>(&device, config, cons, sh.clone()),
+            cpal::SampleFormat::U24 => build::<cpal::U24>(&device, config, cons, sh.clone()),
+            cpal::SampleFormat::U32 => build::<u32>(&device, config, cons, sh.clone()),
+            cpal::SampleFormat::I64 => build::<i64>(&device, config, cons, sh.clone()),
+            cpal::SampleFormat::U64 => build::<u64>(&device, config, cons, sh.clone()),
+            cpal::SampleFormat::F64 => build::<f64>(&device, config, cons, sh.clone()),
             other => Err(format!("unsupported sample format {other}")),
         }?;
         stream.play().map_err(|e| e.to_string())?;
@@ -644,8 +652,20 @@ fn decoder_thread(rx: Receiver<Cmd>, mut prod: rtrb::Producer<Frame>, sh: Arc<Sh
                 a.buf.resize(b.samples_interleaved(), f32::MID);
                 b.copy_to_slice_interleaved(&mut a.buf);
                 tmp.clear();
-                for f in a.buf.chunks_exact(ch) {
-                    tmp.push(if ch == 1 { [f[0], f[0]] } else { [f[0], f[1]] });
+                if ch > 2 {
+                    let w = mix_weights(b.spec().channels());
+                    for f in a.buf.chunks_exact(ch) {
+                        let (mut l, mut r) = (0.0f32, 0.0f32);
+                        for (x, k) in f.iter().zip(&w) {
+                            l += x * k[0];
+                            r += x * k[1];
+                        }
+                        tmp.push([(l * MIX_GAIN).clamp(-1.0, 1.0), (r * MIX_GAIN).clamp(-1.0, 1.0)]);
+                    }
+                } else {
+                    for f in a.buf.chunks_exact(ch) {
+                        tmp.push(if ch == 1 { [f[0], f[0]] } else { [f[0], f[1]] });
+                    }
                 }
                 let rs = a.rs.get_or_insert_with(|| crate::resamp::Resampler::new(rate, out_rate));
                 rs.process(&tmp, &mut pending);
@@ -660,6 +680,51 @@ fn decoder_thread(rx: Receiver<Cmd>, mut prod: rtrb::Producer<Frame>, sh: Arc<Sh
             }
         }
     }
+}
+
+/// Level of a fold-down with more than two channels: the front pair plus centre and surround at 0.707 can reach 2.4 times
+/// full scale, so the sum is scaled by 1 / 1.707 and clamped (no LFE in the sum, as Dolby advises).
+const MIX_GAIN: f32 = 0.586;
+
+/// Left / right weight of every channel of a frame with more than two channels (ITU-R BS.775 fold-down: centre and surround
+/// at -3 dB, LFE dropped). Interleaved order = ascending position bit (symphonia). Unknown layouts use the usual order for the count.
+fn mix_weights(c: &symphonia::core::audio::Channels) -> Vec<[f32; 2]> {
+    use symphonia::core::audio::Channels;
+    const H: f32 = std::f32::consts::FRAC_1_SQRT_2;
+    let n = c.count();
+    let mask: u64 = match c {
+        Channels::Positioned(p) => p.bits(),
+        _ => match n {
+            3 => 0b000_0111,     // FL FR FC
+            4 => 0b11_0011,      // FL FR BL BR
+            5 => 0b11_0111,      // FL FR FC BL BR
+            6 => 0b11_1111,      // FL FR FC LFE BL BR
+            7 => 0b111_0000_1111, // FL FR FC LFE BC SL SR
+            8 => 0b110_0011_1111, // FL FR FC LFE BL BR SL SR
+            _ => 0,
+        },
+    };
+    let mut w: Vec<[f32; 2]> = Vec::with_capacity(n);
+    for bit in 0..64u32 {
+        if mask >> bit & 1 == 0 {
+            continue;
+        }
+        w.push(match bit {
+            0 | 6 | 12 => [1.0, 0.0],      // front left, left of centre, top front left
+            1 | 7 | 14 => [0.0, 1.0],      // front right, right of centre, top front right
+            2 | 13 | 11 => [H, H],         // centre, top centre
+            3 => [0.0, 0.0],               // LFE
+            4 | 9 => [H, 0.0],             // rear left, side left
+            5 | 10 => [0.0, H],            // rear right, side right
+            8 => [H * 0.7, H * 0.7],       // rear centre
+            _ => [0.0, 0.0],
+        });
+    }
+    // not a layout we know (discrete count): first two channels as left / right, the rest dropped
+    if w.len() != n {
+        w = (0..n).map(|i| match i { 0 => [1.0, 0.0], 1 => [0.0, 1.0], _ => [0.0, 0.0] }).collect();
+    }
+    w
 }
 
 /// Seeks `a` to `secs`; returns the position actually reached.
