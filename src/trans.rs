@@ -290,8 +290,19 @@ fn song_job(ls: &[String]) -> Result<(), String> {
     if block.chars().count() > 4500 {
         return Err("song too long".to_string());
     }
-    let (done, err) = translate_batch(&[block]);
-    let out = done.into_iter().next().map(|d| d.1).ok_or_else(|| err.unwrap_or_else(|| "no answer".to_string()))?;
+    // Edge only: Google takes the text in a GET url (a 4500 char CJK block is tens of KB) and would be marked bad for ten
+    // minutes, which would also block the line-by-line fallback below.
+    if !usable(&sh().edge_bad) {
+        return Err("Edge failed a short while ago".to_string());
+    }
+    let out = match edge(&[block]) {
+        Ok(mut v) if !v.is_empty() => v.remove(0),
+        Ok(_) => return Err("no answer".to_string()),
+        Err(e) => {
+            mark_bad(&sh().edge_bad);
+            return Err(format!("Edge: {e}"));
+        }
+    };
     let out = out.replace("\r\n", "\n");
     let got: Vec<String> = out.trim_matches('\n').split('\n').map(|s| s.trim().to_string()).collect();
     if got.len() != ls.len() {

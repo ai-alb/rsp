@@ -13,7 +13,7 @@ jobs:
   windows:
     runs-on: windows-latest
     env:
-      RUSTFLAGS: -C target-feature=+crt-static -C target-cpu=znver1   # tuned for the user's Ryzen 5 2600 (Zen+); runs on AMD Zen CPUs only
+      RUSTFLAGS: -C target-feature=+crt-static -C target-cpu=znver1   # AMD Zen only
     steps:
       - uses: actions/checkout@v4
       - uses: Swatinem/rust-cache@v2

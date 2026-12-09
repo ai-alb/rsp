@@ -522,6 +522,7 @@ fn load(conn: Option<&rusqlite::Connection>, wtx: &Sender<(String, Vec<u8>)>, co
     }
     // HTML artOf: the song's own embedded picture first, the folder cover only when there is none
     let mut bytes = None;
+    let mut read_failed = false;
     if req.pic != 0 {
         bytes = embedded_fast(&req.path);
         if bytes.is_none() {
@@ -532,16 +533,24 @@ fn load(conn: Option<&rusqlite::Connection>, wtx: &Sender<(String, Vec<u8>)>, co
         let dir = Path::new(&req.path).parent().map(|p| p.to_path_buf()).unwrap_or_default();
         let file = covers.entry(dir).or_insert_with_key(|d| find_cover(d)).clone();
         if let Some(f) = file {
-            bytes = std::fs::read(f).ok();
+            match std::fs::read(f) {
+                Ok(b) => bytes = Some(b),
+                Err(_) => read_failed = true,
+            }
         }
     }
     if bytes.is_none() && req.pic == 0 {
         bytes = embedded(&req.path); // the fast tag reader may have missed a picture
     }
+    // "No cover" is stored for good: only after a clean read. Song file or cover file not readable now (drive unplugged, disk asleep,
+    // file locked) = try again later.
+    if bytes.is_none() && !read_failed && std::fs::File::open(&req.path).is_err() {
+        read_failed = true;
+    }
     let side = if req.full { if req.hi { HIGH } else { FULL } } else { THUMB };
     let img = bytes.and_then(|b| decode(&b, if req.full { side } else { side * 2 })).map(square);
     let Some(img) = img else {
-        if !req.full {
+        if !req.full && !read_failed {
             let _ = wtx.send((req.base.clone(), Vec::new()));
         }
         return None;

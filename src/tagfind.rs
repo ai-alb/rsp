@@ -126,8 +126,14 @@ fn tf_start_many(p: &mut TagFind, ctx: &egui::Context) {
                 break;
             }
             c2.request_repaint();
-            if src != "MusicBrainz" {
-                std::thread::sleep(Duration::from_millis(250));
+            // pause per source: MusicBrainz is paced inside `mb_get`, iTunes allows about 20 requests a minute
+            let pause = match src {
+                "MusicBrainz" => 0,
+                "iTunes" => 3100,
+                _ => 250,
+            };
+            if pause > 0 {
+                std::thread::sleep(Duration::from_millis(pause));
             }
         }
     });
