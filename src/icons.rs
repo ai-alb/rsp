@@ -116,13 +116,27 @@ fn svg(name: &str) -> Option<&'static str> {
     })
 }
 
+/// Image URI of icon `name`, built once per name (icon names are a fixed set, so the table stays small).
+fn uri(name: &str) -> &'static str {
+    use std::collections::HashMap;
+    use std::sync::{Mutex, OnceLock};
+    static URIS: OnceLock<Mutex<HashMap<String, &'static str>>> = OnceLock::new();
+    let mut m = URIS.get_or_init(|| Mutex::new(HashMap::new())).lock().unwrap_or_else(|e| e.into_inner());
+    if let Some(u) = m.get(name) {
+        return u;
+    }
+    let u: &'static str = Box::leak(format!("bytes://ic_{name}.svg").into_boxed_str());
+    m.insert(name.to_string(), u);
+    u
+}
+
 /// Paints icon `name` (without the "svg:" prefix) centred on `c`, `size` px square, tinted `ink`.
 pub fn paint(p: &egui::Painter, c: Pos2, size: f32, name: &str, ink: Color32) {
     let Some(s) = svg(name) else { return };
     let ppp = p.ctx().pixels_per_point();
     let rect = Rect::from_center_size(c, egui::vec2(size, size));
     let rect = Rect::from_min_size(egui::pos2((rect.min.x * ppp).round() / ppp, (rect.min.y * ppp).round() / ppp), rect.size());
-    let img = egui::Image::from_bytes(format!("bytes://ic_{name}.svg"), s.as_bytes()).fit_to_exact_size(rect.size());
+    let img = egui::Image::from_bytes(uri(name), s.as_bytes()).fit_to_exact_size(rect.size());
     match img.load_for_size(p.ctx(), rect.size()) {
         Ok(egui::load::TexturePoll::Ready { texture }) => {
             p.image(texture.id, rect, Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0)), ink);
@@ -135,14 +149,14 @@ pub fn paint(p: &egui::Painter, c: Pos2, size: f32, name: &str, ink: Color32) {
 /// Icon as a widget image (menu buttons etc.).
 pub fn image(name: &str, size: f32, tint: Color32) -> egui::Image<'static> {
     let s: &'static str = svg(name).unwrap_or("");
-    egui::Image::from_bytes(format!("bytes://ic_{name}.svg"), s.as_bytes()).fit_to_exact_size(egui::vec2(size, size)).tint(tint)
+    egui::Image::from_bytes(uri(name), s.as_bytes()).fit_to_exact_size(egui::vec2(size, size)).tint(tint)
 }
 
 /// Texture of icon `name` rendered at `size` px (for meshes that draw it rotated or in pieces).
 pub fn texture(ctx: &egui::Context, name: &str, size: f32) -> Option<egui::TextureId> {
     let s = svg(name)?;
     let sz = egui::vec2(size, size);
-    let img = egui::Image::from_bytes(format!("bytes://ic_{name}.svg"), s.as_bytes()).fit_to_exact_size(sz);
+    let img = egui::Image::from_bytes(uri(name), s.as_bytes()).fit_to_exact_size(sz);
     match img.load_for_size(ctx, sz) {
         Ok(egui::load::TexturePoll::Ready { texture }) => Some(texture.id),
         Ok(_) => {
