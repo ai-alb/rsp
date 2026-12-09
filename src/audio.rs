@@ -241,8 +241,9 @@ struct Active {
     buf: Vec<f32>,
 }
 
-fn open(reg: &CodecRegistry, path: &Path) -> Result<Active, String> {
-    // Read the whole song into memory (a few MB): no disk or drive stall can interrupt playback mid-song.
+/// The song as a media source. Reads the whole song into memory (a few MB): no disk or drive stall can interrupt playback mid-song.
+/// This is the slow part of opening a song (disk, network share); the preload runs it on a helper thread.
+fn source(path: &Path) -> Result<Box<dyn symphonia::core::io::MediaSource>, String> {
     let size = std::fs::metadata(path).map(|m| m.len()).unwrap_or(0);
     let src: Box<dyn symphonia::core::io::MediaSource> = if size > 0 && size <= 300 * 1024 * 1024 {
         let bytes = std::fs::read(path).map_err(|e| format!("{}: {e}", path.display()))?;
@@ -250,6 +251,15 @@ fn open(reg: &CodecRegistry, path: &Path) -> Result<Active, String> {
     } else {
         Box::new(File::open(path).map_err(|e| format!("{}: {e}", path.display()))?)
     };
+    Ok(src)
+}
+
+fn open(reg: &CodecRegistry, path: &Path) -> Result<Active, String> {
+    open_source(reg, path, source(path)?)
+}
+
+/// Probes the source (fast when it is in memory) and makes the decoder.
+fn open_source(reg: &CodecRegistry, path: &Path, src: Box<dyn symphonia::core::io::MediaSource>) -> Result<Active, String> {
     let mss = MediaSourceStream::new(src, Default::default());
     let mut hint = Hint::new();
     if let Some(e) = path.extension().and_then(|e| e.to_str()) {
@@ -335,6 +345,9 @@ fn decoder_thread(rx: Receiver<Cmd>, mut prod: rtrb::Producer<Frame>, sh: Arc<Sh
     let mut cur: Option<PathBuf> = None; // the song `act` decodes (kept after its end); None after a failure
     let mut prev: Option<PathBuf> = None; // the song before `cur`, needed while `bound` is set
     let mut next: Option<(PathBuf, Active)> = None; // preloaded, opened ahead
+    // the preload's file read, done on a helper thread (a slow disk must not stall the decoder while the ring drains)
+    type PreRead = std::sync::mpsc::Receiver<Result<Box<dyn symphonia::core::io::MediaSource>, String>>;
+    let mut next_rx: Option<(PathBuf, PreRead)> = None;
     let mut ended = false; // `act` reached its end; what follows is decided once `pending` is in the ring
     let mut pushed = 0u64; // frames put into the ring since the last flush
     let mut done = 0u64;
@@ -342,9 +355,18 @@ fn decoder_thread(rx: Receiver<Cmd>, mut prod: rtrb::Producer<Frame>, sh: Arc<Sh
     loop {
         // commands
         let cmd = if act.is_none() && !ended && pend_i >= pending.len() {
-            match rx.recv() {
-                Ok(c) => Some(c),
-                Err(_) => return,
+            if next_rx.is_some() {
+                // a preload read is under way: look at it again soon
+                match rx.recv_timeout(Duration::from_millis(20)) {
+                    Ok(c) => Some(c),
+                    Err(std::sync::mpsc::RecvTimeoutError::Timeout) => None,
+                    Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => return,
+                }
+            } else {
+                match rx.recv() {
+                    Ok(c) => Some(c),
+                    Err(_) => return,
+                }
             }
         } else {
             match rx.try_recv() {
@@ -373,6 +395,7 @@ fn decoder_thread(rx: Receiver<Cmd>, mut prod: rtrb::Producer<Frame>, sh: Arc<Sh
                     pend_i = 0;
                     ended = false;
                     next = None;
+                    next_rx = None;
                     act = None;
                     cur = prev.take();
                     if let Some(p) = cur.as_ref() {
@@ -397,9 +420,19 @@ fn decoder_thread(rx: Receiver<Cmd>, mut prod: rtrb::Producer<Frame>, sh: Arc<Sh
                 }
                 // already inside the wanted song (gone on, not yet taken over): nothing to open
                 let inside = sh.tl().bound.as_ref().is_some_and(|(_, p)| want.as_ref() == Some(p));
-                if !inside && next.as_ref().map(|n| &n.0) != want.as_ref() {
+                if !inside && next.as_ref().map(|n| &n.0) != want.as_ref() && next_rx.as_ref().map(|n| &n.0) != want.as_ref() {
                     // a file that does not open is left to the normal song change, which reports it
-                    next = want.and_then(|p| open(&reg, &p).ok().map(|a| (p, a)));
+                    next = None;
+                    next_rx = None;
+                    if let Some(p) = want {
+                        let (tx, rx2) = std::sync::mpsc::channel();
+                        let q = p.clone();
+                        // (when the thread cannot start, the sender is dropped with the closure: the poll below clears the entry)
+                        let _ = std::thread::Builder::new().name("preload-read".into()).spawn(move || {
+                            let _ = tx.send(source(&q));
+                        });
+                        next_rx = Some((p, rx2));
+                    }
                 }
                 // the current song was already decoded to its end: join the late preload if it has not run out yet
                 if next.is_some() && cur.is_some() && act.is_none() && !ended && sh.eof.compare_exchange(true, false, AcqRel, Acquire).is_ok() {
@@ -414,6 +447,7 @@ fn decoder_thread(rx: Receiver<Cmd>, mut prod: rtrb::Producer<Frame>, sh: Arc<Sh
                 Cmd::Stop => {
                     act = None;
                     next = None;
+                    next_rx = None;
                     cur = None;
                     prev = None;
                     flush(&sh, 0.0);
@@ -424,6 +458,7 @@ fn decoder_thread(rx: Receiver<Cmd>, mut prod: rtrb::Producer<Frame>, sh: Arc<Sh
                     // otherwise the previous song keeps playing from the ring until the new file is ready
                     drop(act.take());
                     next = None;
+                    next_rx = None;
                     cur = None;
                     prev = None;
                     flush(&sh, 0.0);
@@ -467,6 +502,7 @@ fn decoder_thread(rx: Receiver<Cmd>, mut prod: rtrb::Producer<Frame>, sh: Arc<Sh
                                 pushed = 0;
                                 act = Some(a);
                                 if let Some(p) = later {
+                                    next_rx = None;
                                     next = open(&reg, &p).ok().map(|a| (p, a));
                                 }
                             }
@@ -478,6 +514,22 @@ fn decoder_thread(rx: Receiver<Cmd>, mut prod: rtrb::Producer<Frame>, sh: Arc<Sh
             done += 1;
             sh.tl().done = done;
             continue;
+        }
+
+        // a preload read that finished: probe it (fast, from memory) and keep it for the song change
+        let polled = next_rx.as_ref().map(|(p, r)| (p.clone(), r.try_recv()));
+        match polled {
+            Some((p, Ok(res))) => {
+                next_rx = None;
+                // a file that does not open is left to the normal song change, which reports it
+                next = res.ok().and_then(|src| open_source(&reg, &p, src).ok()).map(|a| (p, a));
+                // the current song was already decoded to its end: join the late preload if it has not run out yet
+                if next.is_some() && cur.is_some() && act.is_none() && !ended && sh.eof.compare_exchange(true, false, AcqRel, Acquire).is_ok() {
+                    ended = true;
+                }
+            }
+            Some((_, Err(TryRecvError::Disconnected))) => next_rx = None,
+            _ => {}
         }
 
         // push what is waiting (never while a flush is still pending: the callback would throw the new audio away)
