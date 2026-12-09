@@ -305,6 +305,7 @@ pub struct App {
     wd_stage: u8,                // winmove.rs: 0 idle, 1 un-maximising, 2 resized (then StartDrag)
     wd_frames: u8,
     wd_to: egui::Pos2,           // winmove.rs: where the phone-size window goes
+    wd_rel: egui::Vec2,          // winmove.rs: pointer offset inside the phone-size window
     mv_last: Option<Instant>,    // movelog: start of the previous frame
     mv_pos: Option<egui::Pos2>,  // movelog: window position in the previous frame
     mv_buf: Vec<String>,         // movelog: frame lines of the current window move
@@ -1740,6 +1741,7 @@ impl App {
             wd_stage: 0,
             wd_frames: 0,
             wd_to: egui::Pos2::ZERO,
+            wd_rel: egui::Vec2::ZERO,
             mv_last: None,
             mv_pos: None,
             mv_buf: Vec::new(),

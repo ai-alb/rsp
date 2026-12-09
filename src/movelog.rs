@@ -23,9 +23,35 @@ fn start_drag(ctx: &egui::Context) {
     ctx.request_repaint_after(Duration::from_millis(500)); // runs after the move loop: the flag is checked then
 }
 
-/// `ctx.request_repaint()` that stays quiet while the system moves the window.
+/// Pointer position on the screen in points (None when it cannot be read).
+fn cursor_points(ctx: &egui::Context) -> Option<egui::Pos2> {
+    #[cfg(windows)]
+    {
+        use windows_sys::Win32::Foundation::POINT;
+        use windows_sys::Win32::UI::WindowsAndMessaging::GetCursorPos;
+        let mut p = POINT { x: 0, y: 0 };
+        // SAFETY: `p` is a valid POINT for the call
+        if unsafe { GetCursorPos(&mut p) } == 0 {
+            return None;
+        }
+        let k = ctx.pixels_per_point();
+        Some(egui::pos2(p.x as f32 / k, p.y as f32 / k))
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = ctx;
+        None
+    }
+}
+
+/// Muted repaint wakes come back this long after the window stopped moving.
+const MOVE_WAKE: Duration = Duration::from_millis(130);
+
+/// `ctx.request_repaint()` that stays quiet while the system moves the window (asks again 130 ms later).
 pub(crate) fn rp(ctx: &egui::Context) {
-    if !egui_winit::SYSTEM_MOVE.load(Relaxed) {
+    if egui_winit::move_active() {
+        ctx.request_repaint_after(MOVE_WAKE);
+    } else {
         ctx.request_repaint();
     }
 }
@@ -33,7 +59,9 @@ pub(crate) fn rp(ctx: &egui::Context) {
 /// `ctx.request_repaint_after(d)` that stays quiet while the system moves the window (the 16 ms timers of playback
 /// kept 60 frames a second going inside the move loop: move.log 2026-12-09).
 pub(crate) fn rp_after(ctx: &egui::Context, d: Duration) {
-    if !egui_winit::SYSTEM_MOVE.load(Relaxed) {
+    if egui_winit::move_active() {
+        ctx.request_repaint_after(d.max(MOVE_WAKE));
+    } else {
         ctx.request_repaint_after(d);
     }
 }

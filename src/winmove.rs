@@ -24,6 +24,11 @@ impl App {
                 return;
             }
             ctx.request_repaint();
+            // the pointer keeps moving while the window un-maximises: follow it, so the system move starts with the pointer
+            // on the same relative spot (a stale target left the pointer outside the window)
+            if let Some(c) = cursor_points(ctx) {
+                self.wd_to = c - self.wd_rel;
+            }
             if self.wd_stage == 1 {
                 if !maxed || self.wd_frames > 30 {
                     ctx.send_viewport_cmd(egui::ViewportCommand::InnerSize(crate::phone_size(ctx)));
@@ -35,6 +40,7 @@ impl App {
                 }
             } else {
                 self.wd_frames += 1;
+                ctx.send_viewport_cmd(egui::ViewportCommand::OuterPosition(self.wd_to));
                 if self.wd_frames >= 3 {
                     start_drag(ctx);
                     self.wd_stage = 0;
@@ -82,6 +88,7 @@ impl App {
             }
             None => egui::Pos2::ZERO,
         };
+        self.wd_rel = egui::vec2(frac * crate::phone_size(ctx).x, off_y);
         if maxed {
             ctx.send_viewport_cmd(egui::ViewportCommand::Maximized(false));
         }

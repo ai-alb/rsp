@@ -19,7 +19,7 @@ static MOVED_MS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::ne
 static SKIPS: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
 
 /// rsmus patch: no `Moved` event for this long = the pointer rests, drawing runs again until the window moves on.
-const MOVE_HOLD_MS: u64 = 200;
+const MOVE_HOLD_MS: u64 = 120;
 
 /// rsmus patch: how long after a skipped redraw the next one is asked for.
 const MOVE_RETRY: std::time::Duration = std::time::Duration::from_millis(40);
@@ -34,6 +34,17 @@ fn now_ms() -> u64 {
 pub fn begin_move() {
     MOVED_MS.store(0, std::sync::atomic::Ordering::Relaxed);
     SYSTEM_MOVE.store(true, std::sync::atomic::Ordering::Relaxed);
+}
+
+/// rsmus patch: `true` while the window is being moved: `SYSTEM_MOVE` is set and either no `Moved` was seen yet in this move
+/// or the last one is at most `MOVE_HOLD_MS` old. Frames, raw mouse motion and our own repaint calls stay quiet then.
+pub fn move_active() -> bool {
+    use std::sync::atomic::Ordering::Relaxed;
+    if !SYSTEM_MOVE.load(Relaxed) {
+        return false;
+    }
+    let last = MOVED_MS.load(Relaxed);
+    last == 0 || now_ms().saturating_sub(last) <= MOVE_HOLD_MS
 }
 
 /// rsmus patch: asked by the paint loop of the patched `eframe` for every `RedrawRequested`. `Some(t)` = skip this redraw (the
@@ -903,7 +914,7 @@ impl State {
     pub fn on_mouse_motion(&mut self, delta: (f64, f64)) -> bool {
         // rsmus patch: while the system moves the window (`StartDrag` keeps the button down) every raw mouse step used to
         // ask for a frame; each frame waits for present inside the Windows move loop and makes the move choppy
-        if SYSTEM_MOVE.load(std::sync::atomic::Ordering::Relaxed) {
+        if move_active() {
             return false;
         }
         if !self.is_pointer_in_window() && !self.any_pointer_button_down {
