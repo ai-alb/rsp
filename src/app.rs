@@ -191,6 +191,7 @@ pub struct App {
     engine_err: String,
     engine_lost: Option<(f64, bool)>, // output device failed: position and playing state to resume with on the new Engine
     engine_retry: Instant,
+    engine_probe: Option<std::sync::mpsc::Receiver<bool>>, // worker asking whether an output device exists (enumeration can block)
     folders: Vec<String>,
     songs: Vec<Arc<Song>>,
     hay: Vec<String>, // lowercase search text per song
@@ -1631,6 +1632,7 @@ impl App {
             engine_err,
             engine_lost: None,
             engine_retry: Instant::now(),
+            engine_probe: None,
             songs: vec![],
             hay: vec![],
             sdir: vec![],
@@ -2552,6 +2554,25 @@ impl App {
     /// Opens a new audio Engine after the old one died (`engine_lost` holds where to resume). Keeps `engine_lost` when no device is there yet.
     fn rebuild_engine(&mut self) {
         let Some((pos, playing)) = self.engine_lost else { return };
+        // device enumeration can block: a worker checks first, Engine::new runs here only when a device is there
+        let found = match self.engine_probe.as_ref().map(|r| r.try_recv()) {
+            Some(Ok(b)) => Some(b),
+            Some(Err(std::sync::mpsc::TryRecvError::Empty)) => return,
+            Some(Err(_)) | None => None,
+        };
+        self.engine_probe = None;
+        if found != Some(true) {
+            if found == Some(false) {
+                self.engine_err = "no audio output device".into();
+            }
+            let (tx, rx) = std::sync::mpsc::channel();
+            if std::thread::Builder::new().name("audio-probe".into()).spawn(move || {
+                let _ = tx.send(Engine::device_ok());
+            }).is_ok() {
+                self.engine_probe = Some(rx);
+            }
+            return;
+        }
         match Engine::new() {
             Ok(e) => {
                 e.set_volume(self.volume);

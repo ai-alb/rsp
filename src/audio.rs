@@ -76,6 +76,11 @@ pub struct Engine {
 }
 
 impl Engine {
+    /// True when a default output device with a usable config exists. Device enumeration can block, so call it off the UI thread.
+    pub fn device_ok() -> bool {
+        cpal::default_host().default_output_device().is_some_and(|d| d.default_output_config().is_ok())
+    }
+
     pub fn new() -> Result<Engine, String> {
         let host = cpal::default_host();
         let device = host.default_output_device().ok_or("no audio output device")?;
@@ -413,6 +418,27 @@ fn decoder_thread(rx: Receiver<Cmd>, mut prod: rtrb::Producer<Frame>, sh: Arc<Sh
     // the preload's file read, done on a helper thread (a slow disk must not stall the decoder while the ring drains)
     type PreRead = std::sync::mpsc::Receiver<Result<Box<dyn symphonia::core::io::MediaSource>, String>>;
     let mut next_rx: Option<(PathBuf, PreRead)> = None;
+    // only one read runs at a time (up to 300 MB each): `busy` is set while the helper thread lives, `held` is the wanted song waiting for it
+    struct Busy(Arc<AtomicBool>);
+    impl Drop for Busy {
+        fn drop(&mut self) {
+            self.0.store(false, Release);
+        }
+    }
+    fn start_read(p: PathBuf, busy: &Arc<AtomicBool>) -> (PathBuf, PreRead) {
+        let (tx, rx) = std::sync::mpsc::channel();
+        let q = p.clone();
+        busy.store(true, Release);
+        let guard = Busy(busy.clone());
+        // (when the thread cannot start, the closure is dropped: the sender closes, the guard clears `busy`, the poll clears the entry)
+        let _ = std::thread::Builder::new().name("preload-read".into()).spawn(move || {
+            let _guard = guard;
+            let _ = tx.send(source(&q));
+        });
+        (p, rx)
+    }
+    let reading = Arc::new(AtomicBool::new(false));
+    let mut held: Option<PathBuf> = None;
     let mut ended = false; // `act` reached its end; what follows is decided once `pending` is in the ring
     let mut pushed = 0u64; // frames put into the ring since the last flush
     let mut done = 0u64;
@@ -420,7 +446,7 @@ fn decoder_thread(rx: Receiver<Cmd>, mut prod: rtrb::Producer<Frame>, sh: Arc<Sh
     loop {
         // commands
         let cmd = if act.is_none() && !ended && pend_i >= pending.len() {
-            if next_rx.is_some() {
+            if next_rx.is_some() || held.is_some() {
                 // a preload read is under way: look at it again soon
                 match rx.recv_timeout(Duration::from_millis(20)) {
                     Ok(c) => Some(c),
@@ -442,6 +468,7 @@ fn decoder_thread(rx: Receiver<Cmd>, mut prod: rtrb::Producer<Frame>, sh: Arc<Sh
         };
         if let Some(c) = cmd {
             if let Cmd::Preload(want) = c {
+                held = None;
                 // Has the decoder already gone on into a song that is not wanted any more and not yet heard?
                 let rewind = {
                     let mut tl = sh.tl();
@@ -490,13 +517,11 @@ fn decoder_thread(rx: Receiver<Cmd>, mut prod: rtrb::Producer<Frame>, sh: Arc<Sh
                     next = None;
                     next_rx = None;
                     if let Some(p) = want {
-                        let (tx, rx2) = std::sync::mpsc::channel();
-                        let q = p.clone();
-                        // (when the thread cannot start, the sender is dropped with the closure: the poll below clears the entry)
-                        let _ = std::thread::Builder::new().name("preload-read".into()).spawn(move || {
-                            let _ = tx.send(source(&q));
-                        });
-                        next_rx = Some((p, rx2));
+                        if reading.load(Acquire) {
+                            held = Some(p); // the previous read still runs: start this one when it ends
+                        } else {
+                            next_rx = Some(start_read(p, &reading));
+                        }
                     }
                 }
                 // the current song was already decoded to its end: join the late preload if it has not run out yet
@@ -513,6 +538,7 @@ fn decoder_thread(rx: Receiver<Cmd>, mut prod: rtrb::Producer<Frame>, sh: Arc<Sh
                     act = None;
                     next = None;
                     next_rx = None;
+                    held = None;
                     cur = None;
                     prev = None;
                     flush(&sh, 0.0);
@@ -524,6 +550,7 @@ fn decoder_thread(rx: Receiver<Cmd>, mut prod: rtrb::Producer<Frame>, sh: Arc<Sh
                     drop(act.take());
                     next = None;
                     next_rx = None;
+                    held = None;
                     cur = None;
                     prev = None;
                     flush(&sh, 0.0);
@@ -569,6 +596,7 @@ fn decoder_thread(rx: Receiver<Cmd>, mut prod: rtrb::Producer<Frame>, sh: Arc<Sh
                                 act = Some(a);
                                 if let Some(p) = later {
                                     next_rx = None;
+                                    held = None;
                                     next = open(&reg, &p).ok().map(|a| (p, a));
                                 }
                             }
@@ -607,6 +635,11 @@ fn decoder_thread(rx: Receiver<Cmd>, mut prod: rtrb::Producer<Frame>, sh: Arc<Sh
             }
             Some((_, Err(TryRecvError::Disconnected))) => next_rx = None,
             _ => {}
+        }
+        if next_rx.is_none() && !reading.load(Acquire) {
+            if let Some(p) = held.take() {
+                next_rx = Some(start_read(p, &reading));
+            }
         }
 
         // push what is waiting (never while a flush is still pending: the callback would throw the new audio away)
