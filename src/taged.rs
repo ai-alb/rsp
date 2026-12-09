@@ -400,7 +400,7 @@ impl App {
             }
             let head = if single { format!("Tags of \u{201c}{}\u{201d}", e.title) } else { format!("Tags of {}", e.title) };
             // pills left of the close button, right to left
-            let labels: &[&str] = if single { &["Find online"] } else { &["Find online", "English tags...", "Paste from LLM", "Copy for LLM"] };
+            let labels: &[&str] = if single { &["Find online", "Paste from LLM", "Copy for LLM"] } else { &["Find online", "English tags...", "Paste from LLM", "Copy for LLM"] };
             let mut x_right = cr.left() - 8.0;
             for lab in labels.iter() {
                 let w = lyp_tw(&b, lab, 12.0) + 26.0;
