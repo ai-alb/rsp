@@ -61,22 +61,50 @@ pub fn search(title: &str, artist: &str, free: &str) -> Result<Vec<MxTrack>, Str
             let mx = mx.clone();
             set.spawn(async move {
                 let id = TrackId::TrackId(t.track_id);
+                let mut err: Option<String> = None;
                 let synced = if t.has_subtitles {
-                    mx.track_subtitle(id.clone(), SubtitleFormat::Lrc, None, None).await.map(|s| s.subtitle_body).unwrap_or_default()
+                    match mx.track_subtitle(id.clone(), SubtitleFormat::Lrc, None, None).await {
+                        Ok(s) => s.subtitle_body,
+                        Err(e) => {
+                            err = Some(e.to_string());
+                            String::new()
+                        }
+                    }
                 } else {
                     String::new()
                 };
-                let plain = if t.has_lyrics { mx.track_lyrics(id).await.map(|l| l.lyrics_body).unwrap_or_default() } else { String::new() };
-                (i, MxTrack { id: t.track_id, name: t.track_name, artist: t.artist_name, album: t.album_name, length: t.track_length, instr: t.instrumental, synced, plain })
+                let plain = if t.has_lyrics {
+                    match mx.track_lyrics(id).await {
+                        Ok(l) => l.lyrics_body,
+                        Err(e) => {
+                            err.get_or_insert(e.to_string());
+                            String::new()
+                        }
+                    }
+                } else {
+                    String::new()
+                };
+                (i, MxTrack { id: t.track_id, name: t.track_name, artist: t.artist_name, album: t.album_name, length: t.track_length, instr: t.instrumental, synced, plain }, err)
             });
         }
         let mut out: Vec<(usize, MxTrack)> = vec![];
+        let mut first_err: Option<String> = None;
         while let Some(r) = set.join_next().await {
-            if let Ok(x) = r {
-                out.push(x);
+            if let Ok((i, t, e)) = r {
+                if first_err.is_none() {
+                    first_err = e;
+                }
+                out.push((i, t));
             }
         }
         out.sort_by_key(|x| x.0);
-        Ok(out.into_iter().map(|x| x.1).collect())
+        let list: Vec<MxTrack> = out.into_iter().map(|x| x.1).collect();
+        // a session or rate error must not look like "no lyrics": report it when no track brought any text
+        if let Some(e) = first_err {
+            if list.iter().all(|t| t.synced.is_empty() && t.plain.is_empty()) {
+                return Err(e);
+            }
+        }
+        Ok(list)
     })
 }
