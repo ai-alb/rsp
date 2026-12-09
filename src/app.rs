@@ -4024,7 +4024,7 @@ impl eframe::App for App {
                         self.toggle_name_mode();
                     }
                     let on = crate::roman::is_on();
-                    let tip = if on { "Romanized artist names and English titles and albums are on \u{2013} click to show the original text (O)" } else { "Original text \u{2013} click to show Korean, Chinese and Japanese artist names romanized and titles and albums in English (O). Online for titles and albums" };
+                    let tip = if on { "Romanized artist names, English titles, albums and lyric lines are on \u{2013} click to show the original text (O)" } else { "Original text \u{2013} click to show Korean, Chinese and Japanese artist names romanized, and titles, albums and lyric lines in English (O). Online for titles, albums and lyrics: the text is sent to Microsoft or Google" };
                     if circ_toggle(ui, "svg:roman", on, ac, tip) {
                         self.rom_toggle(&ctx);
                     }

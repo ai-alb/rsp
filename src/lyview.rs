@@ -267,7 +267,7 @@ impl App {
         } else {
             self.ly.doc.plain.iter().map(|l| if l.is_empty() { "\u{a0}" } else { l.as_str() }).collect()
         };
-        // translation under each synced line (small): NetEase human translation; Chinese goes to English when "English titles" translation is on
+        // translation under each line (small, only with O on): NetEase human translation, else the line translated by the online translator
         let tsize = size * 0.62;
         let tfont = egui::FontId::new(tsize, egui::FontFamily::Name(st.family().into()));
         let tline = |text: &str| {
@@ -286,7 +286,17 @@ impl App {
                 let g = line(t);
                 let top = y;
                 let mut h = g.size().y + 0.7 * size;
-                let tg = if synced { self.ly.doc.trans.get(i).filter(|s| !s.is_empty()).map(|s| tline(&crate::trans::get(s).unwrap_or_else(|| s.clone()))) } else { None };
+                // O on: NetEase human translation when there is one, else the line itself translated (only lines with Korean / Chinese / Japanese text)
+                let tg = if crate::roman::is_on() {
+                    let human = if synced { self.ly.doc.trans.get(i).filter(|s| !s.is_empty()) } else { None };
+                    let en = match human {
+                        Some(s) => Some(crate::trans::ask(s).unwrap_or_else(|| s.clone())),
+                        None => crate::trans::ask(t),
+                    };
+                    en.map(|s| tline(&s))
+                } else {
+                    None
+                };
                 if let Some(tg) = &tg {
                     h += tg.size().y + 0.1 * size;
                 }
