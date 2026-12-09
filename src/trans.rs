@@ -42,7 +42,7 @@ struct Shared {
     paused_until: Mutex<Option<Instant>>,
     google_bad: Mutex<Option<Instant>>,
     edge_bad: Mutex<Option<Instant>>,
-    ctx: RwLock<HashMap<String, (String, bool)>>, // library title / album text -> (artist, is album): what the official lookup searches for
+    ctx: RwLock<HashMap<String, Lib>>, // library title / album text -> its song's tags: what the official lookup searches for and checks an answer against
     off: RwLock<HashSet<String>>,   // texts whose answer is official (web), not machine translation
     off_fresh: Mutex<Vec<String>>,  // official answers not yet written to the database
     otx: Mutex<Option<mpsc::Sender<String>>>,     // queue of the official-name thread
@@ -209,13 +209,25 @@ pub fn set_official_tags(on: bool) {
     OFFICIAL_TAGS.store(on, Ordering::Relaxed);
 }
 
-/// The library's Korean / Chinese / Japanese titles and albums with their artist: `(text, artist, is album)`. A text that is a
-/// title somewhere counts as a title. The official lookup searches with it.
-pub fn set_artists(items: &[(String, String, bool)]) {
-    let mut m: HashMap<String, (String, bool)> = HashMap::new();
-    for (t, a, album) in items.iter().filter(|i| !i.2).chain(items.iter().filter(|i| i.2)) {
-        if wants(t) && !a.trim().is_empty() {
-            m.entry(t.clone()).or_insert_with(|| (a.clone(), *album));
+/// The tags of the library song a title / album text comes from. The official lookup searches with the artist and checks the
+/// web answer against all of them (`confidence`).
+#[derive(Clone, Default)]
+pub struct Lib {
+    pub artist: String,
+    pub album: bool, // the text is an album name, not a title
+    pub album_tag: String,
+    pub year: String,
+    pub track: u32,
+    pub secs: u32, // 0 = unknown
+}
+
+/// The library's Korean / Chinese / Japanese titles and albums with their song's tags: `(text, tags)`. A text that is a title
+/// somewhere counts as a title. The official lookup searches with it.
+pub fn set_artists(items: &[(String, Lib)]) {
+    let mut m: HashMap<String, Lib> = HashMap::new();
+    for (t, l) in items.iter().filter(|i| !i.1.album).chain(items.iter().filter(|i| i.1.album)) {
+        if wants(t) && !l.artist.trim().is_empty() {
+            m.entry(t.clone()).or_insert_with(|| l.clone());
         }
     }
     if let Ok(mut c) = sh().ctx.write() {
@@ -385,26 +397,73 @@ fn latin(s: &str) -> bool {
     s.chars().any(|c| c.is_ascii_alphabetic()) && !crate::hangul::has(s) && !crate::chinese::has(s) && !crate::japanese::has(s)
 }
 
+/// Letters and digits of every script, lower case.
+fn norm(s: &str) -> String {
+    s.chars().filter(|c| c.is_alphanumeric()).flat_map(char::to_lowercase).collect()
+}
+
+/// Least confidence an answer needs: the artist (3) and at least two more points from the other tags.
+const MIN_CONF: u32 = 5;
+
+/// How sure we are that a web answer is the library song. The artist must match (else 0, a start of 3). More tags that agree =
+/// more points; a tag that clearly disagrees takes points off. Tags the library or the answer lacks give nothing. Album names
+/// only count when both are in the same script (a Korean album tag cannot equal an English answer).
+///   album equal +2 · year equal +2, one year off +1, more off -3 · track equal +1, different -1
+///   length within 3 s +3, within 10 s +1, more than 30 s off -3
+fn confidence(lib: &Lib, c: &crate::tagsearch::TagCand) -> u32 {
+    if !same_artist(&lib.artist, &c.artist) {
+        return 0;
+    }
+    let mut pts: i32 = 3;
+    let (la, ca) = (norm(&lib.album_tag), norm(&c.album));
+    if !la.is_empty() && la == ca {
+        pts += 2;
+    }
+    if let (Ok(a), Ok(b)) = (lib.year.trim().parse::<i32>(), c.year.trim().parse::<i32>()) {
+        pts += match (a - b).abs() {
+            0 => 2,
+            1 => 1,
+            _ => -3,
+        };
+    }
+    if !lib.album {
+        if let (true, Ok(t)) = (lib.track > 0, c.track.trim().parse::<u32>()) {
+            pts += if t == lib.track { 1 } else { -1 };
+        }
+        if lib.secs > 0 && c.secs > 0 {
+            pts += match lib.secs.abs_diff(c.secs) {
+                0..=3 => 3,
+                4..=10 => 1,
+                31.. => -3,
+                _ => 0,
+            };
+        }
+    }
+    pts.max(0) as u32
+}
+
 /// The artist of a web answer is the library artist: equal letters / digits (case ignored) of the tagged name, or of its English
-/// text (your name, official name, romanization), for any name of a credit. Short names (under 3 characters) must be equal.
+/// text (your name, official name, romanization), for any name of a credit on either side. Short names (under 3 characters) must be equal.
 fn same_artist(lib: &str, cand: &str) -> bool {
-    let norm = |s: &str| -> String { s.chars().filter(|c| c.is_alphanumeric()).flat_map(char::to_lowercase).collect() };
-    let c = norm(cand);
-    if c.is_empty() {
+    let split = |s: &str| -> Vec<String> { s.split([';', '/', ',', '&']).map(norm).filter(|n| !n.is_empty()).collect() };
+    let cands = split(cand);
+    if cands.is_empty() {
         return false;
     }
-    let mut names = vec![lib.to_string()];
+    let mut names = split(lib);
     if let Some(e) = crate::roman::english_artist(lib).0 {
-        names.push(e);
+        names.extend(split(&e));
     }
-    names.iter().flat_map(|n| n.split([';', '/', ',', '&'])).map(norm).filter(|n| !n.is_empty()).any(|n| n == c || (n.chars().count() >= 3 && c.contains(&n)) || (c.chars().count() >= 3 && n.contains(&c)))
+    let long = |s: &str| s.chars().count() >= 3;
+    names.iter().any(|n| cands.iter().any(|c| n == c || (long(n) && c.contains(n.as_str())) || (long(c) && n.contains(c.as_str()))))
 }
 
 /// The official English text of a library title / album: the sources of the tag finder in this order, the first answer of a
 /// source counts when its text is English, not the original, and its artist is the library artist (`same_artist`). Pauses keep the sources' rate limits (iTunes about 20 / minute,
 /// MusicBrainz 1 / second). `None` = nothing found (or the switch went off).
 fn official_lookup(text: &str) -> Option<String> {
-    let (artist, album) = sh().ctx.read().ok()?.get(text).cloned()?;
+    let lib = sh().ctx.read().ok()?.get(text).cloned()?;
+    let (artist, album) = (lib.artist.clone(), lib.album);
     for (src, pause) in [("iTunes", Duration::from_millis(3000)), ("MusicBrainz", Duration::from_millis(1100)), ("NetEase", GAP), ("Deezer", GAP)] {
         if !official_tags_on() {
             return None;
@@ -412,14 +471,20 @@ fn official_lookup(text: &str) -> Option<String> {
         let found = crate::tagsearch::search(src, &artist, text);
         std::thread::sleep(pause);
         if let Ok(c) = found {
-            // strict (user decision 2026-12-09): only an answer whose artist is the library artist counts
-            let hit = c.iter().find(|f| {
+            // strict (user decision 2026-12-09): best answer by `confidence` (more tags equal = more sure), at least `MIN_CONF`
+            let mut best: Option<(u32, &str)> = None;
+            for f in &c {
                 let t = if album { &f.album } else { &f.title };
-                latin(t) && !t.trim().eq_ignore_ascii_case(text.trim()) && same_artist(&artist, &f.artist)
-            });
-            if let Some(f) = hit {
-                let t = if album { &f.album } else { &f.title };
-                return Some(t.trim().to_string());
+                if !latin(t) || t.trim().eq_ignore_ascii_case(text.trim()) {
+                    continue;
+                }
+                let s = confidence(&lib, f);
+                if s >= MIN_CONF && best.is_none_or(|b| s > b.0) {
+                    best = Some((s, t.trim()));
+                }
+            }
+            if let Some((_, t)) = best {
+                return Some(t.to_string());
             }
         }
     }

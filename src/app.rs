@@ -1851,7 +1851,15 @@ impl App {
     fn reload_songs(&mut self) {
         self.songs = db::all_songs(&self.db).into_iter().map(Arc::new).collect();
         {
-            let names: Vec<(String, String, bool)> = self.songs.iter().flat_map(|s| [(s.title.clone(), s.artist.clone(), false), (s.album.clone(), s.artist.clone(), true)]).collect();
+            use crate::trans::Lib;
+            let names: Vec<(String, Lib)> = self
+                .songs
+                .iter()
+                .flat_map(|s| {
+                    let lib = |album: bool| Lib { artist: s.artist.clone(), album, album_tag: s.album.clone(), year: s.year.clone(), track: if album { 0 } else { s.track }, secs: if album { 0 } else { s.dur.round() as u32 } };
+                    [(s.title.clone(), lib(false)), (s.album.clone(), lib(true))]
+                })
+                .collect();
             crate::trans::set_artists(&names);
         }
         // the queue keeps its own Arc<Song> copies (restored at start, before the scan filled in piclen etc.): point them at the fresh rows
