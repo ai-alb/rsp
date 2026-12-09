@@ -188,7 +188,7 @@ impl ArtCache {
         }
         let mut m = self.map.borrow_mut();
         m.insert(key.clone(), (Slot::Pending, Cell::new(self.frame.get())));
-        let mut q = self.shared.q.lock().unwrap();
+        let mut q = self.shared.q.lock().unwrap_or_else(|e| e.into_inner());
         q.stack.push(Req { key, base, path: path.to_string(), pic, full, hi, warm: false });
         if q.stack.len() > 80 {
             // scrolled far away: forget the oldest requests so they can be asked for again later
@@ -212,7 +212,7 @@ impl ArtCache {
             return;
         }
         m.insert(key.clone(), (Slot::Pending, Cell::new(self.frame.get())));
-        let mut q = self.shared.q.lock().unwrap();
+        let mut q = self.shared.q.lock().unwrap_or_else(|e| e.into_inner());
         if let Some(old) = q.hover.replace(Req { key, base, path: path.to_string(), pic, full: true, hi: false, warm: false }) {
             m.remove(&old.key); // never taken: free its key so it can be asked for again
         }
@@ -228,7 +228,7 @@ impl ArtCache {
 
     /// Moves a waiting hover request (same key) onto the stack, where a full cover goes before everything else.
     fn promote(&self, key: &str) {
-        let mut q = self.shared.q.lock().unwrap();
+        let mut q = self.shared.q.lock().unwrap_or_else(|e| e.into_inner());
         if q.hover.as_ref().is_some_and(|r| r.key == key) {
             if let Some(r) = q.hover.take() {
                 q.stack.push(r);
@@ -261,7 +261,7 @@ impl ArtCache {
                 .filter(|(b, _, _)| !have.contains(b))
                 .map(|(base, path, pic)| Req { key: String::new(), base, path, pic, full: false, hi: false, warm: true })
                 .collect();
-            let mut q = shared.q.lock().unwrap();
+            let mut q = shared.q.lock().unwrap_or_else(|e| e.into_inner());
             q.warm.clear();
             shared.left.store(todo.len(), Ordering::Relaxed);
             q.warm.extend(todo);
@@ -287,7 +287,7 @@ impl ArtCache {
     /// Forget the pictures of one album key (`base_key`): after a cover was written into a song, the next draw loads it again.
     pub fn forget(&self, base: &str) {
         self.map.borrow_mut().retain(|k, _| k.get(1..) != Some(base));
-        let mut q = self.shared.q.lock().unwrap();
+        let mut q = self.shared.q.lock().unwrap_or_else(|e| e.into_inner());
         if q.hover.as_ref().is_some_and(|r| r.base == base) {
             q.hover = None;
         }
@@ -336,7 +336,7 @@ fn worker(shared: Arc<Shared>, tx: std::sync::mpsc::Sender<Done>, wtx: Sender<(S
     let mut covers: HashMap<PathBuf, Option<PathBuf>> = HashMap::new();
     loop {
         let req = {
-            let mut q = shared.q.lock().unwrap();
+            let mut q = shared.q.lock().unwrap_or_else(|e| e.into_inner());
             loop {
                 if shared.hold.load(Ordering::Relaxed) {
                     // forced scan running: the disk belongs to the scan; only the Now Playing cover is made
@@ -344,7 +344,7 @@ fn worker(shared: Arc<Shared>, tx: std::sync::mpsc::Sender<Done>, wtx: Sender<(S
                         shared.full_busy.fetch_add(1, Ordering::Relaxed);
                         break q.stack.remove(i);
                     }
-                    q = shared.cv.wait_timeout(q, std::time::Duration::from_millis(500)).unwrap().0;
+                    q = shared.cv.wait_timeout(q, std::time::Duration::from_millis(500)).unwrap_or_else(|e| e.into_inner()).0;
                     continue;
                 }
                 // The Now Playing cover goes before list thumbnails, even newer ones: on a hard disk it must not queue behind them.
@@ -362,7 +362,7 @@ fn worker(shared: Arc<Shared>, tx: std::sync::mpsc::Sender<Done>, wtx: Sender<(S
                 }
                 if shared.full_busy.load(Ordering::Relaxed) > 0 {
                     // a worker is reading the Now Playing cover: no new thumbnail or warm-up read until it is done
-                    q = shared.cv.wait_timeout(q, std::time::Duration::from_millis(200)).unwrap().0;
+                    q = shared.cv.wait_timeout(q, std::time::Duration::from_millis(200)).unwrap_or_else(|e| e.into_inner()).0;
                     continue;
                 }
                 if let Some(r) = q.stack.pop() {
@@ -371,19 +371,24 @@ fn worker(shared: Arc<Shared>, tx: std::sync::mpsc::Sender<Done>, wtx: Sender<(S
                 if let Some(r) = q.warm.pop_front() {
                     break r;
                 }
-                q = shared.cv.wait(q).unwrap();
+                q = shared.cv.wait(q).unwrap_or_else(|e| e.into_inner());
             }
         };
         if req.warm {
-            let _ = load(conn.as_ref(), &wtx, &mut covers, &req);
+            let _ = load_safe(conn.as_ref(), &wtx, &mut covers, &req);
             shared.left.fetch_sub(1, Ordering::Relaxed);
             continue;
         }
         let _busy = if req.full { Some(Busy(shared.clone())) } else { None }; // counted at pop time; released when this pass ends, even on a panic
-        let img = load(conn.as_ref(), &wtx, &mut covers, &req);
+        let img = load_safe(conn.as_ref(), &wtx, &mut covers, &req);
         let _ = tx.send(Done { key: req.key, img });
         ctx.request_repaint();
     }
+}
+
+/// `load` that cannot take the worker down: a panic on a bad image gives "no image" and the request is answered as usual.
+fn load_safe(conn: Option<&rusqlite::Connection>, wtx: &Sender<(String, Vec<u8>)>, covers: &mut HashMap<PathBuf, Option<PathBuf>>, req: &Req) -> Option<(usize, usize, Vec<u8>)> {
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| load(conn, wtx, covers, req))).unwrap_or(None)
 }
 
 pub(crate) fn find_cover(dir: &Path) -> Option<PathBuf> {

@@ -339,6 +339,10 @@ fn check_and_swap(path: &Path, tmp: &Path, before: &Fingerprint, cover: &[u8]) -
             before.ms, after.ms, before.rate, after.rate, before.ch, after.ch, before.items, after.items, lost, new
         ));
     }
+    // the new bytes must be on disk before they replace the song (power loss between rename and flush would leave a cut file)
+    if let Ok(f) = std::fs::OpenOptions::new().write(true).open(tmp) {
+        let _ = f.sync_all();
+    }
     // swap in (rename replaces the original; the file may be open in the player, std opens files with full sharing)
     std::fs::rename(tmp, path).map_err(|e| format!("cannot replace the song ({e}); is the file read-only?"))?;
     Ok(())

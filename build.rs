@@ -7,6 +7,8 @@ fn main() {
         res.set("FileDescription", "rsmus");
         res.set("ProductName", "rsmus");
         res.set("OriginalFilename", "rsmus.exe");
-        res.compile().expect("embedding the icon failed");
+        if let Err(e) = res.compile() {
+            println!("cargo:warning=embedding the icon failed: {e}");
+        }
     }
 }

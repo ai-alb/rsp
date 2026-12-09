@@ -224,7 +224,7 @@ pub fn write_m4a(path: &Path, tmp: &Path, cover: &Prepared) -> Result<(), String
     for (old, new) in pairs {
         let (o, n) = (old as usize, new as usize);
         let len = 16.min(d.len().saturating_sub(o));
-        if n + len > out.len() || d[o..o + len] != out[n..n + len] {
+        if o > d.len() || n + len > out.len() || d[o..o + len] != out[n..n + len] {
             return Err("check failed: a shifted chunk offset does not point at the same audio bytes".into());
         }
     }

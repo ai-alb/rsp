@@ -19,9 +19,11 @@ pub struct MxTrack {
 
 static CLIENT: Mutex<Option<Musixmatch>> = Mutex::new(None);
 
-fn rt() -> &'static tokio::runtime::Runtime {
-    static R: OnceLock<tokio::runtime::Runtime> = OnceLock::new();
-    R.get_or_init(|| tokio::runtime::Builder::new_multi_thread().worker_threads(2).enable_all().build().expect("tokio runtime"))
+fn rt() -> Result<&'static tokio::runtime::Runtime, String> {
+    static R: OnceLock<Result<tokio::runtime::Runtime, String>> = OnceLock::new();
+    R.get_or_init(|| tokio::runtime::Builder::new_multi_thread().worker_threads(2).enable_all().build().map_err(|e| format!("Musixmatch: cannot start its runtime ({e})")))
+        .as_ref()
+        .map_err(|e| e.clone())
 }
 
 fn session_path() -> std::path::PathBuf {
@@ -33,7 +35,7 @@ fn client() -> Result<Musixmatch, String> {
     if let Some(c) = g.as_ref() {
         return Ok(c.clone());
     }
-    let _guard = rt().enter();
+    let _guard = rt()?.enter();
     let c = Musixmatch::builder().storage_file(session_path()).build().map_err(|e| e.to_string())?;
     *g = Some(c.clone());
     Ok(c)
@@ -43,7 +45,7 @@ fn client() -> Result<Musixmatch, String> {
 pub fn search(title: &str, artist: &str, free: &str) -> Result<Vec<MxTrack>, String> {
     let mx = client()?;
     let (title, artist, free) = (title.to_string(), artist.to_string(), free.to_string());
-    rt().block_on(async move {
+    rt()?.block_on(async move {
         let mut q = mx.track_search().f_has_lyrics().s_track_rating(SortOrder::Desc);
         if free.is_empty() {
             q = q.q_track(&title);

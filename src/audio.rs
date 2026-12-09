@@ -263,11 +263,12 @@ fn source(path: &Path) -> Result<Box<dyn symphonia::core::io::MediaSource>, Stri
 }
 
 fn open(reg: &CodecRegistry, path: &Path) -> Result<Active, String> {
-    open_source(reg, path, source(path)?)
+    open_source(reg, path, source(path)?, true)
 }
 
 /// Probes the source (fast when it is in memory) and makes the decoder.
-fn open_source(reg: &CodecRegistry, path: &Path, src: Box<dyn symphonia::core::io::MediaSource>) -> Result<Active, String> {
+/// `record`: remember the container's duration for the UI (playback opens only; the quality analysis must not push songs out).
+fn open_source(reg: &CodecRegistry, path: &Path, src: Box<dyn symphonia::core::io::MediaSource>, record: bool) -> Result<Active, String> {
     let mss = MediaSourceStream::new(src, Default::default());
     let mut hint = Hint::new();
     if let Some(e) = path.extension().and_then(|e| e.to_str()) {
@@ -281,14 +282,16 @@ fn open_source(reg: &CodecRegistry, path: &Path, src: Box<dyn symphonia::core::i
     let (track_id, tb) = (track.id, track.time_base);
     let dur = track.time_base.zip(track.duration).and_then(|(b, d)| b.calc_duration(d)).map(|t| t.as_secs_f64()).filter(|d| d.is_finite() && *d > 0.0);
     let dec = reg.make_audio_decoder(&params, &AudioDecoderOptions::default()).map_err(|e| format!("no decoder: {e}"))?;
-    if let Some(d) = dur {
+    if record {
         let key = path.to_string_lossy().into_owned();
         let mut g = DURS.lock().unwrap_or_else(|e| e.into_inner());
-        g.retain(|(k, _)| *k != key);
-        if g.len() >= 64 {
-            g.remove(0);
+        g.retain(|(k, _)| *k != key); // an older value is dropped even when this open finds none (file replaced)
+        if let Some(d) = dur {
+            if g.len() >= 64 {
+                g.remove(0);
+            }
+            g.push((key, d));
         }
-        g.push((key, d));
     }
     Ok(Active { fmt, dec, track_id, tb, rs: None, buf: Vec::new() })
 }
@@ -304,7 +307,7 @@ fn registry() -> CodecRegistry {
 /// `sink(rate, samples)` gets every decoded block. Returns the codec's short name, or None when `cancel` was set.
 pub fn decode_first_channel(path: &Path, cancel: &AtomicBool, mut sink: impl FnMut(u32, &[f32])) -> Result<Option<&'static str>, String> {
     let reg = registry();
-    let mut a = open(&reg, path)?;
+    let mut a = open_source(&reg, path, source(path)?, false)?;
     let codec = a.dec.codec_info().short_name;
     let mut mono: Vec<f32> = Vec::new();
     loop {
@@ -540,7 +543,7 @@ fn decoder_thread(rx: Receiver<Cmd>, mut prod: rtrb::Producer<Frame>, sh: Arc<Sh
             Some((p, Ok(res))) => {
                 next_rx = None;
                 // a file that does not open is left to the normal song change, which reports it
-                next = res.ok().and_then(|src| open_source(&reg, &p, src).ok()).map(|a| (p, a));
+                next = res.ok().and_then(|src| open_source(&reg, &p, src, true).ok()).map(|a| (p, a));
                 // the current song was already decoded to its end: join the late preload if it has not run out yet
                 if next.is_some() && cur.is_some() && act.is_none() && !ended && sh.eof.compare_exchange(true, false, AcqRel, Acquire).is_ok() {
                     ended = true;

@@ -71,7 +71,12 @@ impl App {
     fn ly_write(&mut self, path: &str, text: &str) -> bool {
         let file = std::path::Path::new(path).with_extension("lrc");
         let key = format!("lrc:{path}");
-        let filed = std::fs::write(&file, text).is_ok();
+        // temp file + rename: a crash or a full disk cannot leave a cut `.lrc`
+        let tmp = file.with_extension("lrc.rsmus-tmp");
+        let filed = std::fs::write(&tmp, text).is_ok() && std::fs::rename(&tmp, &file).is_ok();
+        if !filed {
+            let _ = std::fs::remove_file(&tmp);
+        }
         self.put(&key, if filed { "" } else { text });
         // when the text went to the database: when (an .lrc file that is newer than this wins again, `ly_db_copy`)
         let stamp = if filed { String::new() } else { std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs()).to_string() };
