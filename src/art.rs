@@ -19,7 +19,7 @@ use std::sync::{Arc, Condvar, Mutex};
 const THUMB: u32 = 96;
 pub const FULL: u32 = 640;
 const HIGH: u32 = 1200;
-const BIG_KEEP: usize = 8; // at most this many Now Playing textures (640 and 1200 px) are kept; older unused ones are freed
+const BIG_KEEP: usize = 32; // at most this many Now Playing textures (640 and 1200 px) are kept; older unused ones are freed (was 8: hovering across a list evicted covers that were then re-read from the HDD, see art.log)
 const COVER_NAMES: [&str; 5] = ["cover", "folder", "front", "album", "albumart"];
 const IMG_EXT: [&str; 4] = ["jpg", "jpeg", "png", "webp"];
 
