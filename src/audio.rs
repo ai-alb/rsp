@@ -257,17 +257,53 @@ struct Active {
     buf: Vec<f32>,
 }
 
-/// The song as a media source. Reads the whole song into memory (a few MB): no disk or drive stall can interrupt playback mid-song.
+/// Biggest song that is read whole into memory (typical mp3 / flac are far below). Larger files stream from disk.
+const RAM_MAX: u64 = 48 * 1024 * 1024;
+
+/// File behind a `BufReader`: symphonia reads 1 to 32 KiB blocks, the buffer turns that into few large reads.
+struct BufFile {
+    r: std::io::BufReader<File>,
+    len: u64,
+}
+
+impl std::io::Read for BufFile {
+    fn read(&mut self, b: &mut [u8]) -> std::io::Result<usize> {
+        std::io::Read::read(&mut self.r, b)
+    }
+}
+
+impl std::io::Seek for BufFile {
+    fn seek(&mut self, p: std::io::SeekFrom) -> std::io::Result<u64> {
+        std::io::Seek::seek(&mut self.r, p)
+    }
+}
+
+impl symphonia::core::io::MediaSource for BufFile {
+    fn is_seekable(&self) -> bool {
+        true
+    }
+    fn byte_len(&self) -> Option<u64> {
+        Some(self.len)
+    }
+}
+
+fn stream(path: &Path) -> Result<Box<dyn symphonia::core::io::MediaSource>, String> {
+    let f = File::open(path).map_err(|e| format!("{}: {e}", path.display()))?;
+    let len = f.metadata().map(|m| m.len()).unwrap_or(0);
+    Ok(Box::new(BufFile { r: std::io::BufReader::with_capacity(1 << 20, f), len }))
+}
+
+/// The song as a media source. A normal song is read whole into memory (a few MB): no disk or drive stall can interrupt playback mid-song.
+/// A song above `RAM_MAX` (huge wav / flac) streams from disk instead, so current + preloaded song never hold hundreds of MB.
 /// This is the slow part of opening a song (disk, network share); the preload runs it on a helper thread.
 fn source(path: &Path) -> Result<Box<dyn symphonia::core::io::MediaSource>, String> {
     let size = std::fs::metadata(path).map(|m| m.len()).unwrap_or(0);
-    let src: Box<dyn symphonia::core::io::MediaSource> = if size > 0 && size <= 300 * 1024 * 1024 {
+    if size > 0 && size <= RAM_MAX {
         let bytes = std::fs::read(path).map_err(|e| format!("{}: {e}", path.display()))?;
-        Box::new(std::io::Cursor::new(bytes))
+        Ok(Box::new(std::io::Cursor::new(bytes)))
     } else {
-        Box::new(File::open(path).map_err(|e| format!("{}: {e}", path.display()))?)
-    };
-    Ok(src)
+        stream(path)
+    }
 }
 
 fn open(reg: &CodecRegistry, path: &Path) -> Result<Active, String> {
@@ -315,7 +351,7 @@ fn registry() -> CodecRegistry {
 /// `sink(rate, samples)` gets every decoded block. Returns the codec's short name, or None when `cancel` was set.
 pub fn decode_first_channel(path: &Path, cancel: &AtomicBool, mut sink: impl FnMut(u32, &[f32])) -> Result<Option<&'static str>, String> {
     let reg = registry();
-    let mut a = open_source(&reg, path, source(path)?, false)?;
+    let mut a = open_source(&reg, path, stream(path)?, false)?;
     let codec = a.dec.codec_info().short_name;
     let mut mono: Vec<f32> = Vec::new();
     loop {
