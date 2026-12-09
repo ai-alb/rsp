@@ -364,7 +364,7 @@ impl App {
             if x >= 1.0 {
                 self.ly.glide = None;
             } else {
-                ctx.request_repaint();
+                crate::app::rp(&ctx);
             }
         }
 
@@ -418,7 +418,7 @@ impl App {
                 });
             });
             if moving {
-                ctx.request_repaint();
+                crate::app::rp(&ctx);
             }
             self.ly.off = out.state.offset().y;
             self.ly_sc.post(host.layer_id(), out.inner_rect, out.content_size.y, self.ly.off);

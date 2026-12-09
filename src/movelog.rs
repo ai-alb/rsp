@@ -22,9 +22,17 @@ fn start_drag(ctx: &egui::Context) {
 }
 
 /// `ctx.request_repaint()` that stays quiet while the system moves the window.
-fn rp(ctx: &egui::Context) {
+pub(crate) fn rp(ctx: &egui::Context) {
     if !egui_winit::SYSTEM_MOVE.load(Relaxed) {
         ctx.request_repaint();
+    }
+}
+
+/// `ctx.request_repaint_after(d)` that stays quiet while the system moves the window (the 16 ms timers of playback
+/// kept 60 frames a second going inside the move loop: move.log 2026-12-09).
+pub(crate) fn rp_after(ctx: &egui::Context, d: Duration) {
+    if !egui_winit::SYSTEM_MOVE.load(Relaxed) {
+        ctx.request_repaint_after(d);
     }
 }
 

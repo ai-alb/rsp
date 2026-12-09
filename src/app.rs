@@ -3829,7 +3829,7 @@ impl eframe::App for App {
         let hc = self.hov_cand.take();
         self.hover_preload(&ctx, ctx.input(|i| i.time), hc);
         if self.engine.as_ref().is_some_and(|e| e.is_playing()) {
-            ctx.request_repaint_after(Duration::from_millis(16));
+            rp_after(&ctx, Duration::from_millis(16));
             if self.pos_saved.elapsed() > Duration::from_secs(5) {
                 self.pos_saved = Instant::now();
                 self.save_pos();
@@ -3999,7 +3999,7 @@ impl eframe::App for App {
         {
             let pl = self.engine.as_ref().is_some_and(|e| e.is_playing());
             if self.eq.update(now * 1000.0, pl, self.engine.as_ref()) {
-                ctx.request_repaint_after(Duration::from_millis(16));
+                rp_after(&ctx, Duration::from_millis(16));
             }
         }
         let th = self.th.clone();
