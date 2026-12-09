@@ -120,21 +120,40 @@ fn genre_name(n: usize) -> String {
 // ---------------------------------------------------------------- MP3
 
 fn id3_text(d: &[u8]) -> String {
-    let Some((&e, b)) = d.split_first() else { return String::new() };
+    id3_values(d).into_iter().next().unwrap_or_default()
+}
+
+/// All strings of an ID3v2 text frame. ID3v2.4 stores several strings in one frame, each ended by the encoding's terminator.
+fn id3_values(d: &[u8]) -> Vec<String> {
+    let Some((&e, b)) = d.split_first() else { return Vec::new() };
     let s = match e {
         1 | 2 => utf16(b, e == 2),
-        3 => String::from_utf8_lossy(b).split('\0').next().unwrap_or("").to_string(),
-        _ => b.iter().take_while(|&&c| c != 0).map(|&c| c as char).collect(),
+        3 => String::from_utf8_lossy(b).into_owned(),
+        _ => b.iter().map(|&c| c as char).collect(),
     };
-    s.trim().to_string()
+    s.split('\0').map(|x| x.trim().to_string()).filter(|x| !x.is_empty()).collect()
+}
+
+/// Artist frame: every name, joined with "; " (the app splits artists on ";").
+fn id3_artist(d: &[u8]) -> String {
+    id3_values(d).join("; ")
 }
 
 /// Raw bytes of an ID3v2 text frame in encoding 0 when they are not plain ASCII (candidates for `fix_legacy`).
-fn enc0_raw(d: &[u8]) -> Option<Vec<u8>> {
+fn enc0_raw(d: &[u8], multi: bool) -> Option<Vec<u8>> {
     if d.first() != Some(&0) {
         return None;
     }
-    let b: Vec<u8> = d[1..].iter().copied().take_while(|&c| c != 0).collect();
+    let mut b: Vec<u8> = Vec::new();
+    for v in d[1..].split(|&c| c == 0).filter(|v| !v.is_empty()) {
+        if !b.is_empty() {
+            b.extend_from_slice(b"; ");
+        }
+        b.extend_from_slice(v);
+        if !multi {
+            break;
+        }
+    }
     if b.is_ascii() {
         None
     } else {
@@ -188,6 +207,7 @@ fn set_field(info: &mut Info, which: u8, v: String) {
     }
 }
 
+/// Decoded UTF-16 text with terminators kept (`\0`), for frames that hold several strings.
 fn utf16(b: &[u8], be_default: bool) -> String {
     let mut be = be_default;
     let mut b = b;
@@ -201,8 +221,7 @@ fn utf16(b: &[u8], be_default: bool) -> String {
         }
     }
     let it = b.chunks_exact(2).map(|c| if be { u16::from_be_bytes([c[0], c[1]]) } else { u16::from_le_bytes([c[0], c[1]]) });
-    let s: String = char::decode_utf16(it).map(|r| r.unwrap_or('\u{FFFD}')).collect();
-    s.split('\0').next().unwrap_or("").to_string()
+    char::decode_utf16(it).map(|r| r.unwrap_or('\u{FFFD}')).collect()
 }
 
 fn mp3(r: &mut Rd) -> Option<Info> {
@@ -297,7 +316,7 @@ fn id3v2(r: &mut Rd, ver: u8, flags: u8, end: u64, info: &mut Info, legacy: &mut
                 return None;
             }
             let d = r.get(ds, (fs as usize).min(2048))?;
-            let txt = id3_text(&d);
+            let txt = if which == 2 { id3_artist(&d) } else { id3_text(&d) };
             let unset = match which {
                 1 => info.title.is_empty(),
                 2 => info.artist.is_empty(),
@@ -306,7 +325,7 @@ fn id3v2(r: &mut Rd, ver: u8, flags: u8, end: u64, info: &mut Info, legacy: &mut
                 _ => false,
             };
             if unset {
-                if let Some(raw) = enc0_raw(&d) {
+                if let Some(raw) = enc0_raw(&d, which == 2) {
                     legacy.push((which, raw));
                 }
             }
