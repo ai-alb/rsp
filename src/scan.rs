@@ -142,18 +142,6 @@ fn read_song(f: &Found, claimed: &std::sync::Mutex<HashSet<String>>) -> (Song, O
     (s, thumb)
 }
 
-/// Appends one block to `scan.log` next to the library (cut when it grows past 200 KB).
-pub(crate) fn write_log(text: &str) {
-    use std::io::Write;
-    let p = db::data_dir().join("scan.log");
-    if std::fs::metadata(&p).map_or(false, |m| m.len() > 200_000) {
-        let _ = std::fs::remove_file(&p);
-    }
-    if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(&p) {
-        let _ = f.write_all(text.as_bytes());
-    }
-}
-
 /// Scans `folders`; sends progress on `tx`. Runs on its own thread with its own DB connection.
 /// `force` re-reads every file (and replaces its row) even when size and date are unchanged.
 pub fn run(folders: Vec<String>, force: bool, tx: Sender<Msg>) {
@@ -193,7 +181,7 @@ pub fn run(folders: Vec<String>, force: bool, tx: Sender<Msg>) {
     let mut seen = 0;
     let mut buf: Vec<Song> = Vec::with_capacity(1000);
     let mut abuf: Vec<(String, Vec<u8>)> = Vec::new(); // thumbnails made in this pass, written in batches
-    let mut errs: Vec<String> = Vec::new(); // database errors of this scan (written to scan.log)
+    let mut errs: Vec<String> = Vec::new(); // database errors of this scan (counted in the note)
     let flush = |c: &mut rusqlite::Connection, buf: &mut Vec<Song>, added: &mut usize, errs: &mut Vec<String>| {
         match db::upsert(c, buf) {
             Ok(()) => *added += buf.len(),
@@ -259,30 +247,7 @@ pub fn run(folders: Vec<String>, force: bool, tx: Sender<Msg>) {
         errs.push(format!("could not remove {} songs: {e}", gone.len()));
     }
     let nerr = bad.len() + errs.len();
-    let secs = std::time::SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_secs());
-    let mut log = format!(
-        "[utc {:02}:{:02}:{:02}] scan force={force} folders={} listed={} known={} to_read={total} gone={removed} added={added} errors={nerr}\n",
-        secs / 3600 % 24,
-        secs / 60 % 60,
-        secs % 60,
-        folders.len(),
-        found.len(),
-        known.len()
-    );
-    for f in &folders {
-        log.push_str(&format!("  folder: {f}\n"));
-    }
-    for e in bad.iter().chain(errs.iter()).take(20) {
-        log.push_str(&format!("  error: {e}\n"));
-    }
-    for p in gone.iter().take(20) {
-        log.push_str(&format!("  gone: {p}\n"));
-    }
-    for f in todo.iter().take(20) {
-        log.push_str(&format!("  read: {}\n", f.path));
-    }
-    write_log(&log);
-    let note = format!("listed {}, read {total}{}", found.len(), if nerr > 0 { format!(", {nerr} errors, see scan.log") } else { String::new() });
+    let note = format!("listed {}, read {total}{}", found.len(), if nerr > 0 { format!(", {nerr} errors") } else { String::new() });
     let _ = tx.send(Msg::Done { added, removed, note });
 }
 
