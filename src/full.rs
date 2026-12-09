@@ -199,6 +199,7 @@ impl App {
                     It::A(Act::Jump),
                     It::A(Act::Names),
                     It::A(Act::Roman),
+                    It::A(Act::Trans),
                     It::A(Act::Compact),
                     It::A(Act::Rescan),
                 ],

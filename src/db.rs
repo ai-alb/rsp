@@ -62,6 +62,7 @@ pub fn open() -> rusqlite::Result<Connection> {
          CREATE TABLE IF NOT EXISTS pl_items(pl INTEGER NOT NULL, pos INTEGER NOT NULL, path TEXT NOT NULL, PRIMARY KEY(pl, pos));
          CREATE TABLE IF NOT EXISTS quality(path TEXT PRIMARY KEY, size INTEGER, mtime INTEGER, headline TEXT, detail TEXT, flag INTEGER);
          CREATE TABLE IF NOT EXISTS roman(src TEXT PRIMARY KEY, out TEXT NOT NULL);
+         CREATE TABLE IF NOT EXISTS trans(src TEXT PRIMARY KEY, out TEXT NOT NULL);
          CREATE TABLE IF NOT EXISTS names_miss(src TEXT PRIMARY KEY);",
     )?;
     // older databases have no year column: add it and mark every song as changed so the next scan reads the year tags
@@ -224,6 +225,24 @@ pub fn roman_del_many(c: &Connection, keys: &[String]) {
 pub fn roman_clear(c: &Connection) {
     let _ = c.execute("DELETE FROM roman", []);
     let _ = c.execute("DELETE FROM names_miss", []);
+}
+
+/// Cached English translations of titles and album names: original text -> English.
+pub fn trans_load(c: &Connection) -> HashMap<String, String> {
+    let Ok(mut st) = c.prepare("SELECT src,out FROM trans") else { return HashMap::new() };
+    st.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?))).map(|it| it.flatten().collect()).unwrap_or_default()
+}
+
+pub fn trans_put_many(c: &Connection, items: &[(String, String)]) {
+    let Ok(tx) = c.unchecked_transaction() else { return };
+    for (src, out) in items {
+        let _ = tx.execute("INSERT OR REPLACE INTO trans(src,out) VALUES(?1,?2)", params![src, out]);
+    }
+    let _ = tx.commit();
+}
+
+pub fn trans_clear(c: &Connection) {
+    let _ = c.execute("DELETE FROM trans", []);
 }
 
 /// Pins ("t:<song path>", "d:<folder path>") and favourites (song paths).

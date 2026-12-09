@@ -1030,6 +1030,17 @@ fn row_draw_p(ui: &egui::Ui, rect: egui::Rect, thumb_x: f32, text_x: f32, title:
     // typed words are green (HTML mark{color:var(--g)}); in the playing (green) title they are white (li.on .rt mark)
     let mt = if playing { egui::Color32::WHITE } else { ACCENT };
     hl_text(&p, egui::pos2(rect.left() + text_x, rect.center().y - 10.0), title, 0, title.len(), terms, egui::FontId::proportional(16.0), tc, mt, clip.width());
+    // English translation (menu / G): after the title, small and grey, only when there is room for it
+    if !folder {
+        if let Some(en) = crate::trans::get(title) {
+            let tw = p.layout_no_wrap(title.to_string(), egui::FontId::proportional(16.0), tc).size().x;
+            let x = rect.left() + text_x + tw + 10.0;
+            if x + 24.0 < clip.right() {
+                let g = lay_ell(&p, &en, &egui::FontId::proportional(13.5), weak, clip.right() - x);
+                p.galley(egui::pos2(x, rect.center().y - 10.0 - g.size().y / 2.0), g, weak);
+            }
+        }
+    }
     hl_text(&p, egui::pos2(rect.left() + text_x, rect.center().y + 10.0), sub, sub_from, sub_hl, terms, egui::FontId::proportional(12.8), weak, ACCENT, clip.width());
 }
 
@@ -1754,6 +1765,12 @@ impl App {
         app.ly = crate::lyrics::State::new(db::get_setting(&app.db, "pane").as_deref() == Some("lyrics"), style);
         db::roman_clear(&app.db); // names looked up online by v1.5x builds: no longer used
         crate::roman::set_on(db::get_setting(&app.db, "rom").as_deref() == Some("1"));
+        crate::trans::set_on(db::get_setting(&app.db, "trans").as_deref() == Some("1"));
+        crate::trans::seed(db::trans_load(&app.db));
+        {
+            let c = cc.egui_ctx.clone();
+            crate::trans::set_repaint(Box::new(move || c.request_repaint())); // a finished translation needs a redraw
+        }
         crate::jadict::load_bg(&cc.egui_ctx);
         app.reload_songs();
         app.restore_queue();
@@ -3640,6 +3657,13 @@ impl eframe::App for App {
             }
             self.say(&m);
         }
+        let fresh = crate::trans::take_fresh();
+        if !fresh.is_empty() {
+            db::trans_put_many(&self.db, &fresh);
+        }
+        if let Some(m) = crate::trans::take_msg() {
+            self.say(&m);
+        }
         // playback events
         if let Some(e) = &self.engine {
             if let Some(err) = e.take_error() {
@@ -3703,6 +3727,9 @@ impl eframe::App for App {
             }
             if Keymap::is(pk, Act::Roman) {
                 self.rom_toggle(ctx);
+            }
+            if Keymap::is(pk, Act::Trans) {
+                self.trans_toggle(ctx);
             }
         }
     }
@@ -3935,6 +3962,13 @@ impl eframe::App for App {
                         }
                         if mitem(ui, Some(ph::TRASH), "Clear name cache", false).tip("Forget all romanized names and turn them off").clicked() {
                             self.rom_clear_cache(&ctx);
+                            ui.close();
+                        }
+                        if mitem(ui, Some("svg:img"), "English titles and albums", crate::trans::is_on()).tip("Show an English translation after Korean, Chinese and Japanese titles and albums (G). Online: the texts are sent to Google (or Microsoft Edge translate). Results are kept in the database").clicked() {
+                            self.trans_toggle(&ctx);
+                        }
+                        if mitem(ui, Some(ph::TRASH), "Clear translation cache", false).tip("Forget all translated titles and albums and turn them off").clicked() {
+                            self.trans_clear_cache(&ctx);
                             ui.close();
                         }
                         if !crate::jadict::installed() {

@@ -14,6 +14,23 @@ impl App {
         ctx.request_repaint();
     }
 
+    fn trans_toggle(&mut self, ctx: &egui::Context) {
+        let on = !crate::trans::is_on();
+        crate::trans::set_on(on);
+        self.put("trans", if on { "1" } else { "0" });
+        self.say(if on { "English titles and albums on \u{b7} online (Google / Edge)" } else { "English titles and albums off" });
+        ctx.request_repaint();
+    }
+
+    fn trans_clear_cache(&mut self, ctx: &egui::Context) {
+        crate::trans::set_on(false);
+        self.put("trans", "0");
+        db::trans_clear(&self.db);
+        crate::trans::clear();
+        self.say("Translation cache cleared, English titles off");
+        ctx.request_repaint();
+    }
+
     /// Drops cached names that no song in the library uses any more.
     fn rom_prune(&mut self) {
         if self.songs.is_empty() {

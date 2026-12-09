@@ -51,6 +51,17 @@ fn ja_set() -> &'static RwLock<HashSet<String>> {
     J.get_or_init(Default::default)
 }
 
+/// Every artist name of the library (translation leaves these alone).
+fn art_set() -> &'static RwLock<HashSet<String>> {
+    static A: OnceLock<RwLock<HashSet<String>>> = OnceLock::new();
+    A.get_or_init(Default::default)
+}
+
+/// Is this text the name of an artist of the library?
+pub fn is_artist(s: &str) -> bool {
+    art_set().read().is_ok_and(|a| a.contains(s))
+}
+
 fn japanese_ctx(s: &str) -> bool {
     ja_set().read().is_ok_and(|j| j.contains(s))
 }
@@ -73,6 +84,9 @@ pub fn set_japanese(songs: &[Arc<Song>]) {
     }
     if let Ok(mut j) = ja_set().write() {
         *j = set;
+    }
+    if let Ok(mut a) = art_set().write() {
+        *a = songs.iter().flat_map(|s| parts(&s.artist).map(str::to_string)).collect();
     }
     clear();
 }
