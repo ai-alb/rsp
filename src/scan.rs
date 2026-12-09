@@ -20,6 +20,22 @@ struct Found {
     mtime: i64,
 }
 
+/// Suffix of the temporary copies the art, tag and lyrics writers make next to a song (`<song>.rsmus-tmp`, `<song>.lrc.rsmus-tmp`).
+const STALE_TMP: &str = ".rsmus-tmp";
+
+/// Windows drive-root folders that deny listing and hold no music: they would count as errors in every scan.
+fn is_system_dir(name: &str) -> bool {
+    name.eq_ignore_ascii_case("$RECYCLE.BIN") || name.eq_ignore_ascii_case("System Volume Information")
+}
+
+/// A temporary copy left behind by a crash: removed once it is over an hour old (a younger one may belong to a save in progress).
+fn drop_stale_tmp(p: &Path) {
+    let old = std::fs::metadata(p).and_then(|m| m.modified()).ok().and_then(|t| t.elapsed().ok()).is_some_and(|d| d.as_secs() > 3600);
+    if old {
+        let _ = std::fs::remove_file(p);
+    }
+}
+
 /// `fail` collects folders that could not be listed completely (with trailing separator): songs under them must not be treated as deleted.
 fn walk(dir: &Path, out: &mut Vec<Found>, bad: &mut Vec<String>, fail: &mut Vec<String>) {
     let rd = match std::fs::read_dir(dir) {
@@ -49,10 +65,14 @@ fn walk(dir: &Path, out: &mut Vec<Found>, bad: &mut Vec<String>, fail: &mut Vec<
         };
         let name = e.file_name().to_string_lossy().into_owned();
         if ft.is_dir() {
-            if !name.starts_with('.') {
+            if !name.starts_with('.') && !is_system_dir(&name) {
                 walk(&e.path(), out, bad, fail);
             }
         } else if ft.is_file() {
+            if name.ends_with(STALE_TMP) {
+                drop_stale_tmp(&e.path());
+                continue;
+            }
             let ext = name.rsplit_once('.').map(|x| x.1.to_lowercase()).unwrap_or_default();
             if AUDIO.contains(&ext.as_str()) {
                 let md = match e.metadata() {
@@ -176,6 +196,9 @@ pub fn run(folders: Vec<String>, force: bool, tx: Sender<Msg>) {
     for f in &folders {
         walk(Path::new(f), &mut found, &mut bad, &mut failed);
     }
+    // nested music folders list the same file twice: read it once
+    found.sort_unstable_by(|a, b| a.path.cmp(&b.path));
+    found.dedup_by(|a, b| a.path == b.path);
     let known = db::known(&c);
     let present: HashSet<&str> = found.iter().map(|f| f.path.as_str()).collect();
     let roots: Vec<String> = folders.iter().map(|f| db::with_sep(f)).collect();
