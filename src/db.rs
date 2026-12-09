@@ -113,14 +113,15 @@ pub fn all_songs(c: &Connection) -> Vec<Song> {
     st.query_map([], |r| {
         Ok(Song {
             path: r.get(0)?,
-            title: r.get(1)?,
-            artist: r.get(2)?,
-            album: r.get(3)?,
-            genre: r.get(4)?,
-            track: r.get::<_, i64>(5)? as u32,
-            dur: r.get::<_, f64>(6)? as f32,
-            size: r.get::<_, i64>(7)? as u64,
-            mtime: r.get(8)?,
+            // a NULL in one column must not drop the song from the list (the row would fail and `flatten` skips it)
+            title: r.get::<_, Option<String>>(1)?.unwrap_or_default(),
+            artist: r.get::<_, Option<String>>(2)?.unwrap_or_default(),
+            album: r.get::<_, Option<String>>(3)?.unwrap_or_default(),
+            genre: r.get::<_, Option<String>>(4)?.unwrap_or_default(),
+            track: r.get::<_, Option<i64>>(5)?.unwrap_or(0) as u32,
+            dur: r.get::<_, Option<f64>>(6)?.unwrap_or(0.0) as f32,
+            size: r.get::<_, Option<i64>>(7)?.unwrap_or(0) as u64,
+            mtime: r.get::<_, Option<i64>>(8)?.unwrap_or(0),
             year: r.get::<_, Option<String>>(9)?.unwrap_or_default(),
             piclen: r.get::<_, Option<i64>>(10)?.unwrap_or(-1),
             lrc: r.get::<_, Option<i64>>(11)?.unwrap_or(0) != 0,
