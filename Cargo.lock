@@ -1288,8 +1288,6 @@ dependencies = [
 [[package]]
 name = "egui-winit"
 version = "0.38.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "716ad746afba4b2d6ce5983692f33289f0b2d262fcf9a6ba08f10a420c0aa8bf"
 dependencies = [
  "accesskit_winit",
  "arboard",
@@ -4138,6 +4136,7 @@ dependencies = [
  "cpal",
  "dirs",
  "eframe",
+ "egui-winit",
  "egui_extras",
  "fast_image_resize",
  "image",

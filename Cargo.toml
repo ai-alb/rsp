@@ -10,6 +10,7 @@ path = "src/main.rs"
 
 [dependencies]
 eframe = "0.38"
+egui-winit = { version = "0.38", default-features = false } # patched copy in vendor/ (raw mouse motion draws no frame while the system moves the window)
 cpal = "0.18"
 rtrb = "0.3"
 symphonia = { version = "0.6.1", features = ["mp3", "flac", "ogg", "vorbis", "isomp4", "aac", "wav", "mkv"] }
@@ -38,6 +39,9 @@ windows-sys = { version = "0.59", features = ["Win32_Foundation", "Win32_System_
 
 [target.'cfg(windows)'.build-dependencies]
 winresource = "0.1"
+
+[patch.crates-io]
+egui-winit = { path = "vendor/egui-winit" }
 
 [profile.release]
 # FINAL build (user, 2026-12-06): full LTO

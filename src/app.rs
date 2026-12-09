@@ -843,7 +843,7 @@ fn hsb(ui: &mut egui::Ui, key: &str, area: egui::Rect, content_h: f32, off: f32,
     }
     ctx.data_mut(|d| d.insert_temp(id, st));
     if want.is_some() {
-        ctx.request_repaint();
+        rp(&ctx);
     }
     want
 }
@@ -1933,7 +1933,7 @@ impl App {
         std::thread::spawn(move || {
             for m in rx2 {
                 let _ = tx.send(m);
-                ctx.request_repaint();
+                rp(&ctx);
             }
         });
         std::thread::spawn(move || {
@@ -3274,7 +3274,7 @@ impl App {
             let frac = if dur > 0.0 { (shown / dur) as f32 } else { 0.0 };
             let (nv, done, wavy) = self.sqw.ui(ui, sr, frac, dur > 0.0, playing, self.seeking.is_some(), now * 1000.0, ac);
             if wavy {
-                ctx.request_repaint();
+                rp(&ctx);
             }
             if let Some(v) = nv {
                 self.seeking = Some(v as f64 * dur);
@@ -3322,7 +3322,7 @@ impl App {
             }
             let (pfs, pfb) = self.play_fx.update(playing, ui.input(|i| i.time));
             if pfb {
-                ui.ctx().request_repaint();
+                rp(ui.ctx());
             }
             if icon_at_sz(ui, at(3), 72.0 * pfs, 34.0 * pfs, if playing { "svg:pause" } else { "svg:play" }, true, egui::Color32::WHITE, egui::Color32::BLACK, "Play / pause").clicked() {
                 self.toggle_play();
@@ -3536,7 +3536,7 @@ impl App {
             }
             let (pfs, pfb) = self.play_fx.update(playing, ui.input(|i| i.time));
             if pfb {
-                ui.ctx().request_repaint();
+                rp(ui.ctx());
             }
             if icon_at_sz(ui, egui::pos2(cx, by), 48.0 * pfs, 26.0 * pfs, if playing { "svg:pause" } else { "svg:play" }, true, egui::Color32::WHITE, egui::Color32::BLACK, "Play / pause (Space)").clicked() {
                 self.toggle_play();
@@ -3572,7 +3572,7 @@ impl App {
             self.seek_rect = sr;
             let (nv, done, wavy) = self.sqw.ui(ui, sr, frac, dur > 0.0, playing, self.seeking.is_some(), now * 1000.0, ac);
             if wavy {
-                ctx.request_repaint();
+                rp(&ctx);
             }
             if let Some(v) = nv {
                 self.seeking = Some(v as f64 * dur);
@@ -3832,7 +3832,7 @@ impl eframe::App for App {
                     self.status.clear();
                 }
                 self.flash = None;
-                ctx.request_repaint();
+                rp(&ctx);
             } else {
                 ctx.request_repaint_after(left);
             }
@@ -3912,7 +3912,7 @@ impl eframe::App for App {
                 let maxed = ctx.input(|i| i.viewport().maximized.unwrap_or(false));
                 ctx.send_viewport_cmd(egui::ViewportCommand::Maximized(!maxed));
             } else if r.drag_started_by(egui::PointerButton::Primary) {
-                ctx.send_viewport_cmd(egui::ViewportCommand::StartDrag);
+                start_drag(&ctx);
             }
         }
         self.window_drag_anywhere(&ctx);
@@ -3926,7 +3926,7 @@ impl eframe::App for App {
             self.hl = None;
         }
         if self.hl.is_some() {
-            ctx.request_repaint();
+            rp(&ctx);
         }
         if std::mem::take(&mut self.show_q) {
             self.q_hl = Some(now);
@@ -3935,7 +3935,7 @@ impl eframe::App for App {
             self.q_hl = None;
         }
         if self.q_hl.is_some() {
-            ctx.request_repaint();
+            rp(&ctx);
         }
         // HTML max-width:859px = phone layout: one view at a time (library / player / queue), no splitters, no Theme button
         let total_w = ctx.content_rect().width();
@@ -3981,7 +3981,7 @@ impl eframe::App for App {
         self.update_tint(&ctx, now);
         let tint = self.tint.now(now);
         if self.tint.animating(now) {
-            ctx.request_repaint();
+            rp(&ctx);
         }
         let ac = self.tint.ac;
         // playing-row equaliser: ~30 fps while playing, ease-down after pause
@@ -4924,7 +4924,7 @@ impl eframe::App for App {
         let (full_t, full_moving) = self.ly.full.to(if ly_full { 1.0 } else { 0.0 }, now, 0.38, [0.4, 0.0, 0.2, 1.0], jump);
         let (np_alpha, np_fading) = self.ly.np_alpha.to(if ly_full { 0.0 } else { 1.0 }, now, 0.28, [0.25, 0.1, 0.25, 1.0], jump);
         if full_moving || np_fading {
-            ctx.request_repaint();
+            rp(&ctx);
         }
         if !phone || self.pview == 2 {
         let qmin = 320.0f32.min(rest * 0.6);
@@ -5172,7 +5172,7 @@ impl eframe::App for App {
                         let max_off = (qn as f32 * row_h - self.q_view.height()).max(0.0);
                         scroll_by = Some((self.q_off + v).clamp(0.0, max_off));
                     }
-                    ui.ctx().request_repaint();
+                    rp(ui.ctx());
                 }
             }
             // the glide is over: move the song now, before the list is drawn, so no frame shows the old order
@@ -5233,7 +5233,7 @@ impl eframe::App for App {
                 }
                 if down {
                     self.q_rc = Some(rc);
-                    ui.ctx().request_repaint();
+                    rp(ui.ctx());
                 } else if rc.go {
                     self.q_rc_until = now + 0.6; // the release must not open the context menu
                 }
@@ -5260,7 +5260,7 @@ impl eframe::App for App {
                     q_want = Some((c as f32 * row_h - (self.q_view_h - row_h) / 2.0).clamp(0.0, max_off));
                     self.q_center = false;
                 } else if self.q_center {
-                    ui.ctx().request_repaint();
+                    rp(ui.ctx());
                 }
             } else if !filtering {
                 self.q_prev = None;
@@ -5489,13 +5489,13 @@ impl eframe::App for App {
             if let Some((i, p)) = rc_press {
                 if self.q_rc.is_none() && self.q_drag.is_none() && !rc_block {
                     self.q_rc = Some(QRc { j0: i, x0: p.x, y0: p.y, go: false, j1: None, base: std::collections::HashSet::new(), mode: true });
-                    ui.ctx().request_repaint();
+                    rp(ui.ctx());
                 }
             }
             if let Some((i, y)) = q_press {
                 if self.q_drag.is_none() {
                     self.q_drag = Some(QueueDrag::new(i, qn, row_h, y));
-                    ui.ctx().request_repaint();
+                    rp(ui.ctx());
                 }
             }
             if self.q_drag.as_ref().is_some_and(|d| d.go) {
@@ -5637,7 +5637,7 @@ impl eframe::App for App {
             if let Some(on) = self.fav_req.take() {
                 // no album art on screen: the big heart goes to the middle of the window
                 self.fav_fx = Some(crate::fx::FavFx { start: now, on, center: ctx.content_rect().center(), size: 160.0 });
-                ctx.request_repaint();
+                rp(&ctx);
             }
         }
         if (!phone || self.pview == 1) && !np_gone {
@@ -5687,7 +5687,7 @@ impl eframe::App for App {
                 if let Some(on) = self.fav_req.take() {
                     // favBurst: the big heart is centred on the album art, size clamp(110, art * .5, 240)
                     self.fav_fx = Some(crate::fx::FavFx { start: ui.input(|i| i.time), on, center: rect.center(), size: (rect.width() * 0.5).round().clamp(110.0, 240.0) });
-                    ctx.request_repaint();
+                    rp(&ctx);
                 }
                 // HTML #art: scale .92 + black .25 while paused (.45 s), .96 while pressed (.12 s), icon pop (#artfx) on every play / pause
                 let now_t0 = ui.input(|i| i.time);
@@ -5696,7 +5696,7 @@ impl eframe::App for App {
                 let (asc, adim, abusy) = self.art_fx.update(art_playing, resp.is_pointer_button_down_on(), art_ended, now_t0);
                 let asc = if portrait { 1.0 } else { asc }; // phone portrait: no transform (HTML 559)
                 if abusy {
-                    ctx.request_repaint();
+                    rp(&ctx);
                 }
                 let arect = egui::Rect::from_center_size(rect.center(), rect.size() * asc);
                 let arad = rad * asc;
@@ -5777,7 +5777,7 @@ impl eframe::App for App {
                         let ink = if is_fav { ac } else if hresp.hovered() { egui::Color32::WHITE } else { MUTED };
                         let sc = crate::fx::btn_scale(&self.fav_fx, now_t);
                         if sc != 1.0 {
-                            ctx.request_repaint();
+                            rp(&ctx);
                         }
                         if let Some(kind) = (if is_fav { ph::HEART_FILL } else { ph::HEART }).strip_prefix("svg:") {
                             paint_svg(ui.painter(), hc, 19.0 * sc, kind, ink);
@@ -5816,7 +5816,7 @@ impl eframe::App for App {
                 let now_ms = ui.input(|i| i.time) * 1000.0; // frame time: Viz steps its state only every >= 20 ms like the HTML
                 let active = self.viz.draw(ui, cr, playing_now, if playing_now { Some(&wbuf[..]) } else { None }, now_ms, ac);
                 if playing_now || active {
-                    ctx.request_repaint();
+                    rp(&ctx);
                 }
                 // right-click on the pane: menu of the playing song (HTML #np contextmenu)
                 if let Some(s) = cur_song.as_ref() {
@@ -5903,7 +5903,7 @@ impl eframe::App for App {
             let icon = if self.volume <= 0.001 { ph::SPEAKER_X } else if self.volume <= 0.5 { ph::SPEAKER_LOW } else { ph::SPEAKER_HIGH };
             crate::fx::vhud(&ctx, show, self.volume, icon.strip_prefix("svg:").unwrap_or(icon), self.viz_rect, ctx.content_rect());
             if show || now_s < self.vhud_t + 1.2 {
-                ctx.request_repaint();
+                rp(&ctx);
             }
         }
         if let Some(f) = self.fav_fx {

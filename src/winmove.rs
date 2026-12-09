@@ -36,7 +36,7 @@ impl App {
             } else {
                 self.wd_frames += 1;
                 if self.wd_frames >= 3 {
-                    ctx.send_viewport_cmd(egui::ViewportCommand::StartDrag);
+                    start_drag(ctx);
                     self.wd_stage = 0;
                 }
             }
@@ -68,7 +68,7 @@ impl App {
             return; // a widget has the drag
         }
         if self.is_phone {
-            ctx.send_viewport_cmd(egui::ViewportCommand::StartDrag);
+            start_drag(ctx);
             return;
         }
         // wide layout -> phone size, window placed so the pointer keeps its relative spot
