@@ -44,6 +44,18 @@ fn lyed_stamp(text: &mut String, cursor: usize, secs: f64) -> usize {
     pos
 }
 
+/// Writes `<song>.lrc` through a temp file + rename: a crash or a full disk cannot leave a cut `.lrc`. True when the file is written.
+/// File calls only (no `self`): the bulk lookup runs it on its worker threads.
+fn ly_file_write(path: &str, text: &str) -> bool {
+    let file = std::path::Path::new(path).with_extension("lrc");
+    let tmp = file.with_extension("lrc.rsmus-tmp");
+    let filed = std::fs::write(&tmp, text).is_ok() && std::fs::rename(&tmp, &file).is_ok();
+    if !filed {
+        let _ = std::fs::remove_file(&tmp);
+    }
+    filed
+}
+
 impl App {
     /// Edit lyrics / Add lyrics: for the song that is loaded.
     fn lyed_open(&mut self) {
@@ -69,21 +81,20 @@ impl App {
     /// Writes `<song>.lrc` (the app database when the folder is read-only) and refreshes everything that shows lyrics.
     /// Returns true when the file was written, false when the text went to the app database.
     fn ly_write(&mut self, path: &str, text: &str) -> bool {
-        let file = std::path::Path::new(path).with_extension("lrc");
+        let filed = ly_file_write(path, text);
+        self.ly_write_done(path, text, filed);
+        filed
+    }
+
+    /// Second half of `ly_write`: database, flag and refresh. No file call, so it is safe on the UI thread.
+    fn ly_write_done(&mut self, path: &str, text: &str, filed: bool) {
         let key = format!("lrc:{path}");
-        // temp file + rename: a crash or a full disk cannot leave a cut `.lrc`
-        let tmp = file.with_extension("lrc.rsmus-tmp");
-        let filed = std::fs::write(&tmp, text).is_ok() && std::fs::rename(&tmp, &file).is_ok();
-        if !filed {
-            let _ = std::fs::remove_file(&tmp);
-        }
         self.put(&key, if filed { "" } else { text });
         // when the text went to the database: when (an .lrc file that is newer than this wins again, `ly_db_copy`)
         let stamp = if filed { String::new() } else { std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs()).to_string() };
         self.put(&format!("lrct:{path}"), &stamp);
         self.ly_flag(path, true);
         self.ly_refresh(path);
-        filed
     }
 
     fn ly_store(&mut self, path: &str, text: &str, kind: &str) {

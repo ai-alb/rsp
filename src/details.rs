@@ -10,6 +10,7 @@ struct Details {
     declared: Option<u32>, // bitrate in the file header, kbps
     q: Quality,
     scroll: f32, // content offset in points (the dialog is taller than the window)
+    load: Option<Receiver<DetBuilt>>, // file reads of `det_build`, running on a worker
 }
 
 /// Files longer than this are not analysed on their own, the user presses Analyse.
@@ -165,121 +166,169 @@ fn det_tag_format(path: &str, kinds: &[lofty::tag::TagType]) -> String {
     if names.is_empty() { "none".to_string() } else { names.join(" + ") }
 }
 
+/// Everything `details_open` shows that needs a file read: lofty parse with cover art, folder cover file, picture sizes.
+/// Runs on a worker thread (R74): a network share or a sleeping disk never stalls the UI.
+fn det_build(s: &Song, path: &str, plays: u32, last: i64, added: i64) -> DetBuilt {
+    use lofty::config::{ParseOptions, ParsingMode};
+    use lofty::file::{AudioFile, TaggedFileExt};
+    use lofty::tag::{Accessor, ItemKey};
+    let mut declared: Option<u32> = None;
+    let mut dur_s = s.dur;
+    let p = std::path::Path::new(path);
+    let nz = |v: Option<String>| v.map(|x| x.trim().to_string()).filter(|x| !x.is_empty()).unwrap_or_else(|| "-".into());
+    let mut tags: Vec<(String, String)> = Vec::new();
+    let mut audio: Vec<(String, String)> = Vec::new();
+    let mut art: Vec<(String, String)> = Vec::new();
+    let mut has_embedded = false;
+    let mut codec = p.extension().map(|e| e.to_string_lossy().to_uppercase()).unwrap_or_default();
+    let opts = ParseOptions::new().read_cover_art(true).parsing_mode(ParsingMode::Relaxed);
+    match lofty::probe::Probe::open(path).ok().and_then(|pr| pr.options(opts).read().ok()) {
+        Some(tf) => {
+            codec = format!("{:?}", tf.file_type());
+            let kinds: Vec<lofty::tag::TagType> = tf.tags().iter().map(|t| t.tag_type()).collect();
+            tags.push(("Tag format".into(), det_tag_format(path, &kinds)));
+            let pics: Vec<&lofty::picture::Picture> = tf.tags().iter().flat_map(|t| t.pictures().iter()).collect();
+            has_embedded = !pics.is_empty();
+            for (i, pic) in pics.iter().take(4).enumerate() {
+                let lab = if i == 0 { "Embedded".to_string() } else { format!("Embedded {}", i + 1) };
+                art.push((lab, det_art_line(pic.data(), pic.mime_type().map(|m| m.as_str()), &format!("{:?}", pic.pic_type()))));
+            }
+            if pics.len() > 4 {
+                art.push(("More".into(), format!("{} more embedded pictures", pics.len() - 4)));
+            }
+            if let Some(t) = tf.primary_tag().or_else(|| tf.first_tag()) {
+                let n = |v: Option<u32>| v.filter(|x| *x > 0).map(|x| x.to_string());
+                tags.push(("Title".into(), nz(t.title().map(|x| x.to_string()))));
+                tags.push(("Artist".into(), nz(t.artist().map(|x| x.to_string()))));
+                tags.push(("Album".into(), nz(t.album().map(|x| x.to_string()))));
+                tags.push(("Album artist".into(), nz(t.get_string(ItemKey::AlbumArtist).map(|x| x.to_string()))));
+                tags.push(("Track".into(), nz(n(t.track()))));
+                tags.push(("Disc".into(), nz(n(t.disk()))));
+                tags.push(("Year".into(), nz(n(t.date().map(|d| d.year as u32)))));
+                tags.push(("Genre".into(), nz(t.genre().map(|x| x.to_string()))));
+            } else {
+                tags.push(("Tags".into(), "none found in the file".into()));
+            }
+            let pr = tf.properties();
+            let dur = pr.duration().as_secs_f64();
+            if dur > 0.0 {
+                dur_s = dur as f32;
+            }
+            declared = pr.audio_bitrate().or(pr.overall_bitrate());
+            audio.push(("Duration".into(), if dur > 0.0 { fmt_time(dur) } else { "-".into() }));
+            audio.push(("Sample rate".into(), pr.sample_rate().map_or("-".into(), |v| format!("{v} Hz"))));
+            audio.push(("Channels".into(), pr.channels().map_or("-".into(), |v| v.to_string())));
+            audio.push(("Bit depth".into(), pr.bit_depth().map_or("-".into(), |v| format!("{v} bit"))));
+            audio.push(("Declared bitrate".into(), pr.audio_bitrate().or(pr.overall_bitrate()).map_or("-".into(), |v| format!("{v} kbps"))));
+            if dur > 0.0 && s.size > 0 {
+                audio.push(("True average".into(), format!("{:.0} kbps (file size / duration)", s.size as f64 * 8.0 / dur / 1000.0)));
+            }
+        }
+        None => {
+            tags.push(("Tags".into(), "the file could not be read".into()));
+            audio.push(("Duration".into(), if s.dur > 0.0 { fmt_time(s.dur as f64) } else { "-".into() }));
+        }
+    }
+    let folder_cover = p.parent().and_then(crate::art::find_cover);
+    if let Some(cf) = &folder_cover {
+        let name = cf.file_name().map(|x| x.to_string_lossy().into_owned()).unwrap_or_default();
+        // size cap (R74): a huge or odd file is not read whole
+        let big = std::fs::metadata(cf).map_or(false, |m| m.len() > 32 * 1024 * 1024);
+        let line = if big {
+            format!("{name}: larger than 32 MB, not read")
+        } else {
+            match std::fs::read(cf) {
+                Ok(b) => format!("{name}: {}", det_art_line(&b, None, "")),
+                Err(_) => format!("{name}: could not be read"),
+            }
+        };
+        art.push(("Folder file".into(), line));
+    }
+    // same order as art.rs: the song's own embedded picture first, the folder cover only when there is none
+    let used = if has_embedded { "embedded picture" } else if folder_cover.is_some() { "folder file" } else { "none" };
+    art.insert(0, ("Shown in player".into(), used.into()));
+    let file = vec![
+        ("Name".to_string(), p.file_name().map(|x| x.to_string_lossy().into_owned()).unwrap_or_default()),
+        ("Folder".to_string(), p.parent().map(|x| x.to_string_lossy().into_owned()).unwrap_or_default()),
+        ("Size".to_string(), det_size(s.size)),
+        ("Format".to_string(), codec),
+        ("Modified".to_string(), det_date(s.mtime)),
+    ];
+    let extras = vec![
+        ("Embedded cover".to_string(), if s.piclen > 0 { "yes".to_string() } else if s.piclen == 0 { "no".to_string() } else { "unknown".to_string() }),
+        ("Lyrics (.lrc)".to_string(), if s.lrc { "found".to_string() } else { "none".to_string() }),
+        ("Play count".to_string(), plays.to_string()),
+        ("Last played".to_string(), det_date(last)),
+        ("Added".to_string(), det_date(added)),
+    ];
+    DetBuilt {
+    secs: vec![("Tags".into(), tags), ("Album art".into(), art), ("File".into(), file), ("Audio".into(), audio), ("Extras".into(), extras)],
+    dur: dur_s,
+    declared,
+    }
+}
+
+struct DetBuilt {
+    secs: Vec<(String, Vec<(String, String)>)>,
+    dur: f32,
+    declared: Option<u32>,
+}
+
 impl App {
     fn details_open(&mut self, path: &str) {
-        use lofty::config::{ParseOptions, ParsingMode};
-        use lofty::file::{AudioFile, TaggedFileExt};
-        use lofty::tag::{Accessor, ItemKey};
         let Some(s) = self.songs.iter().chain(self.queue.iter()).find(|s| s.path == path).cloned() else { return };
         if let Some(old) = &self.details {
             q_cancel(&old.q);
         }
-        let mut declared: Option<u32> = None;
-        let mut dur_s = s.dur;
-        let p = std::path::Path::new(path);
-        let nz = |v: Option<String>| v.map(|x| x.trim().to_string()).filter(|x| !x.is_empty()).unwrap_or_else(|| "-".into());
-        let mut tags: Vec<(String, String)> = Vec::new();
-        let mut audio: Vec<(String, String)> = Vec::new();
-        let mut art: Vec<(String, String)> = Vec::new();
-        let mut has_embedded = false;
-        let mut codec = p.extension().map(|e| e.to_string_lossy().to_uppercase()).unwrap_or_default();
-        let opts = ParseOptions::new().read_cover_art(true).parsing_mode(ParsingMode::Relaxed);
-        match lofty::probe::Probe::open(path).ok().and_then(|pr| pr.options(opts).read().ok()) {
-            Some(tf) => {
-                codec = format!("{:?}", tf.file_type());
-                let kinds: Vec<lofty::tag::TagType> = tf.tags().iter().map(|t| t.tag_type()).collect();
-                tags.push(("Tag format".into(), det_tag_format(path, &kinds)));
-                let pics: Vec<&lofty::picture::Picture> = tf.tags().iter().flat_map(|t| t.pictures().iter()).collect();
-                has_embedded = !pics.is_empty();
-                for (i, pic) in pics.iter().take(4).enumerate() {
-                    let lab = if i == 0 { "Embedded".to_string() } else { format!("Embedded {}", i + 1) };
-                    art.push((lab, det_art_line(pic.data(), pic.mime_type().map(|m| m.as_str()), &format!("{:?}", pic.pic_type()))));
-                }
-                if pics.len() > 4 {
-                    art.push(("More".into(), format!("{} more embedded pictures", pics.len() - 4)));
-                }
-                if let Some(t) = tf.primary_tag().or_else(|| tf.first_tag()) {
-                    let n = |v: Option<u32>| v.filter(|x| *x > 0).map(|x| x.to_string());
-                    tags.push(("Title".into(), nz(t.title().map(|x| x.to_string()))));
-                    tags.push(("Artist".into(), nz(t.artist().map(|x| x.to_string()))));
-                    tags.push(("Album".into(), nz(t.album().map(|x| x.to_string()))));
-                    tags.push(("Album artist".into(), nz(t.get_string(ItemKey::AlbumArtist).map(|x| x.to_string()))));
-                    tags.push(("Track".into(), nz(n(t.track()))));
-                    tags.push(("Disc".into(), nz(n(t.disk()))));
-                    tags.push(("Year".into(), nz(n(t.date().map(|d| d.year as u32)))));
-                    tags.push(("Genre".into(), nz(t.genre().map(|x| x.to_string()))));
-                } else {
-                    tags.push(("Tags".into(), "none found in the file".into()));
-                }
-                let pr = tf.properties();
-                let dur = pr.duration().as_secs_f64();
-                if dur > 0.0 {
-                    dur_s = dur as f32;
-                }
-                declared = pr.audio_bitrate().or(pr.overall_bitrate());
-                audio.push(("Duration".into(), if dur > 0.0 { fmt_time(dur) } else { "-".into() }));
-                audio.push(("Sample rate".into(), pr.sample_rate().map_or("-".into(), |v| format!("{v} Hz"))));
-                audio.push(("Channels".into(), pr.channels().map_or("-".into(), |v| v.to_string())));
-                audio.push(("Bit depth".into(), pr.bit_depth().map_or("-".into(), |v| format!("{v} bit"))));
-                audio.push(("Declared bitrate".into(), pr.audio_bitrate().or(pr.overall_bitrate()).map_or("-".into(), |v| format!("{v} kbps"))));
-                if dur > 0.0 && s.size > 0 {
-                    audio.push(("True average".into(), format!("{:.0} kbps (file size / duration)", s.size as f64 * 8.0 / dur / 1000.0)));
-                }
-            }
-            None => {
-                tags.push(("Tags".into(), "the file could not be read".into()));
-                audio.push(("Duration".into(), if s.dur > 0.0 { fmt_time(s.dur as f64) } else { "-".into() }));
-            }
-        }
-        let folder_cover = p.parent().and_then(crate::art::find_cover);
-        if let Some(cf) = &folder_cover {
-            let name = cf.file_name().map(|x| x.to_string_lossy().into_owned()).unwrap_or_default();
-            let line = match std::fs::read(cf) {
-                Ok(b) => format!("{name}: {}", det_art_line(&b, None, "")),
-                Err(_) => format!("{name}: could not be read"),
-            };
-            art.push(("Folder file".into(), line));
-        }
-        // same order as art.rs: the song's own embedded picture first, the folder cover only when there is none
-        let used = if has_embedded { "embedded picture" } else if folder_cover.is_some() { "folder file" } else { "none" };
-        art.insert(0, ("Shown in player".into(), used.into()));
         let (plays, last) = self.stats.get(path).copied().unwrap_or((0, 0));
         let added = self.added.get(path).copied().unwrap_or(0);
-        let file = vec![
-            ("Name".to_string(), p.file_name().map(|x| x.to_string_lossy().into_owned()).unwrap_or_default()),
-            ("Folder".to_string(), p.parent().map(|x| x.to_string_lossy().into_owned()).unwrap_or_default()),
-            ("Size".to_string(), det_size(s.size)),
-            ("Format".to_string(), codec),
-            ("Modified".to_string(), det_date(s.mtime)),
-        ];
-        let extras = vec![
-            ("Embedded cover".to_string(), if s.piclen > 0 { "yes".to_string() } else if s.piclen == 0 { "no".to_string() } else { "unknown".to_string() }),
-            ("Lyrics (.lrc)".to_string(), if s.lrc { "found".to_string() } else { "none".to_string() }),
-            ("Play count".to_string(), plays.to_string()),
-            ("Last played".to_string(), det_date(last)),
-            ("Added".to_string(), det_date(added)),
-        ];
+        // file reads run on a worker: the dialog opens at once and fills in when the thread is done
+        let (tx, rx) = std::sync::mpsc::channel();
+        {
+            let (s, path) = (s.clone(), path.to_string());
+            std::thread::spawn(move || {
+                let _ = tx.send(det_build(&s, &path, plays, last, added));
+            });
+        }
         let mut q = Quality::default();
         if let Some(v) = db::quality_get(&self.db, path, s.size, s.mtime) {
             q.verdict = Some(v);
             q.cached = true;
-        } else if dur_s <= DET_AUTO_MAX_SECS {
-            q.start = true;
         }
         self.details = Some(Details {
             scroll: 0.0,
-            secs: vec![("Tags".into(), tags), ("Album art".into(), art), ("File".into(), file), ("Audio".into(), audio), ("Extras".into(), extras)],
+            secs: vec![("Tags".into(), vec![("Tags".into(), "reading the file...".into())])],
             path: path.to_string(),
             size: s.size,
             mtime: s.mtime,
-            dur: dur_s,
-            declared,
+            dur: s.dur,
+            declared: None,
             q,
+            load: Some(rx),
         });
     }
 
     fn details_ui(&mut self, ctx: &egui::Context) {
         let Some(mut d) = self.details.take() else { return };
+        if let Some(rx) = &d.load {
+            match rx.try_recv() {
+                Ok(b) => {
+                    d.secs = b.secs;
+                    d.dur = b.dur;
+                    d.declared = b.declared;
+                    d.load = None;
+                    // same rule as before: analyse by itself when there is no cached verdict and the file is not long
+                    if d.q.verdict.is_none() && d.dur <= DET_AUTO_MAX_SECS {
+                        d.q.start = true;
+                    }
+                }
+                Err(std::sync::mpsc::TryRecvError::Empty) => ctx.request_repaint_after(Duration::from_millis(30)),
+                Err(std::sync::mpsc::TryRecvError::Disconnected) => {
+                    d.secs = vec![("Tags".into(), vec![("Tags".into(), "the file could not be read".into())])];
+                    d.load = None;
+                }
+            }
+        }
         if d.q.start {
             d.q.start = false;
             q_start(ctx, &mut d);

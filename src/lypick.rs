@@ -49,6 +49,8 @@ struct LyPick {
     off: f32,
     to_sel: bool,
     modal: Option<LyModal>,
+    synced: Arc<std::sync::atomic::AtomicU8>, // 0 = not known yet, 1 = no synced lyrics on disk / db, 2 = has; filled by a worker at open
+    has_file: bool, // song has lyrics (scan flag or database copy), read once at open: no disk call per frame
 }
 
 /// Starts (or restarts) the search on a thread; `free` empty = by the song's tags.
@@ -215,6 +217,16 @@ impl App {
         let stem = std::path::Path::new(&s.path).file_stem().map(|x| x.to_string_lossy().into_owned()).unwrap_or_default();
         let title = if s.title.is_empty() { stem } else { s.title.clone() };
         let q = crate::lysearch::query_of(&title, &s.artist);
+        // R152: the song's own lyrics are read on a worker, never on the UI thread at Save
+        let synced = Arc::new(std::sync::atomic::AtomicU8::new(0));
+        {
+            let (a, pth) = (synced.clone(), s.path.clone());
+            let dbv = db::get_setting(&self.db, &format!("lrc:{}", s.path));
+            std::thread::spawn(move || {
+                let has = !crate::lyrics::parse(&crate::lyrics::read_text(&pth, dbv)).synced.is_empty();
+                a.store(if has { 2 } else { 1 }, std::sync::atomic::Ordering::Relaxed);
+            });
+        }
         let mut p = LyPick {
             path: s.path.clone(),
             title,
@@ -237,6 +249,8 @@ impl App {
             off: 0.0,
             to_sel: false,
             modal: None,
+            synced,
+            has_file: self.ly_has(&s),
         };
         if db::get_setting(&self.db, "lrcOk").as_deref() == Some("1") {
             lyp_start(&mut p, "");
@@ -263,7 +277,8 @@ impl App {
             && if cur {
                 !self.ly.doc.synced.is_empty()
             } else {
-                !crate::lyrics::parse(&crate::lyrics::read_text(&p.path, db::get_setting(&self.db, &format!("lrc:{}", p.path)))).synced.is_empty()
+                // not known yet counts as has: the modal asks once more instead of replacing synced lyrics
+                p.synced.load(std::sync::atomic::Ordering::Relaxed) != 1
             };
         if has_synced {
             p.modal = Some(LyModal::Plain);
@@ -315,7 +330,7 @@ impl App {
         }
         let same = self.ly_song().as_deref() == Some(p.path.as_str());
         let (pos, playing) = self.engine.as_ref().map_or((0.0, false), |e| (e.position(), e.is_playing()));
-        let has = if self.ly.path.as_deref() == Some(p.path.as_str()) { !self.ly.doc.is_empty() } else { std::path::Path::new(&p.path).with_extension("lrc").is_file() };
+        let has = if self.ly.path.as_deref() == Some(p.path.as_str()) { !self.ly.doc.is_empty() } else { p.has_file };
         let act_line = if same && !p.preview.synced.is_empty() { p.preview.current(pos) } else { None };
         if same && playing {
             ctx.request_repaint_after(Duration::from_millis(100));

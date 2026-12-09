@@ -1561,6 +1561,9 @@ fn fmt_len(s: f64) -> String {
     }
 }
 
+/// Answer of the worker of `queue_drop_deleted`: queued songs whose file is gone.
+static QDROP_RX: std::sync::Mutex<Option<std::sync::mpsc::Receiver<std::collections::HashSet<String>>>> = std::sync::Mutex::new(None);
+
 fn fmt_time(s: f64) -> String {
     let s = s.max(0.0) as u64;
     format!("{}:{:02}", s / 60, s % 60)
@@ -2934,15 +2937,41 @@ impl App {
 
     /// `was` = queued songs the library had before a scan. Drops those the scan removed because the file is deleted, the playing
     /// one too (playback moves on to the next song). Everything under a music folder that cannot be reached (unplugged drive) stays.
+    /// The file checks run on a worker (R96): each music folder is looked at once, an unplugged network drive never freezes the UI.
+    /// `queue_drop_poll` applies the answer.
     fn queue_drop_deleted(&mut self, was: Vec<String>) {
-        let gone: std::collections::HashSet<String> = {
+        let cand: Vec<String> = {
             let now: std::collections::HashSet<&str> = self.songs.iter().map(|s| s.path.as_str()).collect();
-            was.into_iter()
-                .filter(|p| !now.contains(p.as_str()) && !Path::new(p).exists())
-                .filter(|p| self.folders.iter().any(|f| Path::new(p).starts_with(f) && Path::new(f).is_dir()))
-                .collect()
+            was.into_iter().filter(|p| !now.contains(p.as_str())).collect()
         };
-        self.queue_remove_set(&gone);
+        if cand.is_empty() {
+            return;
+        }
+        let folders = self.folders.clone();
+        let (tx, rx) = std::sync::mpsc::channel();
+        *QDROP_RX.lock().unwrap() = Some(rx); // a newer scan replaces an answer that is still pending
+        std::thread::spawn(move || {
+            let roots: Vec<(&String, bool)> = folders.iter().map(|f| (f, Path::new(f).is_dir())).collect();
+            let gone: std::collections::HashSet<String> = cand
+                .into_iter()
+                .filter(|p| !Path::new(p).exists())
+                .filter(|p| roots.iter().any(|(f, ok)| *ok && Path::new(p).starts_with(f)))
+                .collect();
+            let _ = tx.send(gone);
+        });
+    }
+
+    /// Once per frame: takes the answer of `queue_drop_deleted` and removes those songs from the queue.
+    fn queue_drop_poll(&mut self, ctx: &egui::Context) {
+        let Some(rx) = QDROP_RX.lock().unwrap().take() else { return };
+        match rx.try_recv() {
+            Ok(gone) => self.queue_remove_set(&gone),
+            Err(std::sync::mpsc::TryRecvError::Empty) => {
+                *QDROP_RX.lock().unwrap() = Some(rx);
+                ctx.request_repaint_after(Duration::from_millis(50));
+            }
+            Err(_) => {}
+        }
     }
 
     /// Runs the choice of `cur_menu` for the song at `path`.
@@ -3753,6 +3782,7 @@ impl eframe::App for App {
         }
         self.ly_job_poll(ctx);
         self.ly_poll(ctx);
+        self.queue_drop_poll(ctx);
         if done {
             self.scan_rx = None;
             self.art.hold(false);

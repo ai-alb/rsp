@@ -8,7 +8,7 @@ struct LyItem {
 }
 
 enum LyMsg {
-    Hit(String, String),
+    Hit(String, String, bool), // path, text, true when the worker wrote the .lrc file
     Miss(String),
     Err(String),
     Idle, // a worker is finished
@@ -116,7 +116,10 @@ impl App {
                     let i = next.fetch_add(1, Ordering::Relaxed);
                     let Some(it) = items.get(i) else { break };
                     let m = match crate::lysearch::find_synced(&it.title, &it.artist) {
-                        Ok(Some(t)) => LyMsg::Hit(it.path.clone(), t),
+                        Ok(Some(t)) => {
+                            let filed = ly_file_write(&it.path, &t); // file write on the worker (R55)
+                            LyMsg::Hit(it.path.clone(), t, filed)
+                        }
                         Ok(None) => LyMsg::Miss(it.path.clone()),
                         Err(e) => LyMsg::Err(crate::lysearch::lyerr(&e)),
                     };
@@ -138,11 +141,12 @@ impl App {
         let mut changed = false;
         while let Ok(m) = j.rx.try_recv() {
             match m {
-                LyMsg::Hit(path, text) => {
+                LyMsg::Hit(path, text, filed) => {
                     j.consec = 0;
                     j.found += 1;
                     j.done += 1;
-                    if self.ly_write(&path, &text) {
+                    self.ly_write_done(&path, &text, filed);
+                    if filed {
                         j.filed += 1;
                     }
                     changed = true;
