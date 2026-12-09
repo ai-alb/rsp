@@ -4,8 +4,7 @@ impl App {
     fn rom_toggle(&mut self, ctx: &egui::Context) {
         let on = !crate::roman::is_on();
         self.rom_set(ctx, on);
-        let hint = on && !crate::jadict::installed() && self.songs.iter().any(|s| crate::japanese::has(&s.artist));
-        self.say(if hint { "Romanized names and English titles on \u{b7} kanji need the Japanese dictionary (menu)" } else if on { "Romanized names, English titles, albums and lyric lines on \u{b7} online (Google / Edge)" } else { "Original names, titles and albums" });
+        self.say(if on { "Romanized names, English titles, albums and lyric lines on \u{b7} online (Google / Edge)" } else { "Original names, titles and albums" });
     }
 
     fn rom_set(&mut self, ctx: &egui::Context, on: bool) {

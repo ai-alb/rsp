@@ -1,5 +1,5 @@
 //! Offline romanization of Japanese into Hepburn romaji without macrons (long vowel marks dropped).
-//! With the IPADIC dictionary (downloaded on demand, `jadict.rs`) the text is split into words and kanji get their
+//! With the IPADIC dictionary (only one already installed is loaded, `jadict.rs`) the text is split into words and kanji get their
 //! readings; without it only kana is converted and kanji stay as they are.
 //! Text counts as Japanese when it holds kana. Han-only text is left to `chinese.rs`.
 use lindera::dictionary::load_dictionary;

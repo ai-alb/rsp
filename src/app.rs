@@ -4004,14 +4004,6 @@ impl eframe::App for App {
                             self.trans_clear_cache(&ctx);
                             ui.close();
                         }
-                        if !crate::jadict::installed() {
-                            let busy = crate::jadict::busy();
-                            let label = if busy { "Japanese dictionary: downloading\u{2026}".to_string() } else { format!("Download Japanese dictionary ({} MB)", crate::jadict::SIZE_MB) };
-                            if mitem(ui, Some(ph::ARROW_DOWN), &label, false).tip("Needed to romanize kanji (Japanese names, O). Downloaded once from the Lindera project on GitHub").clicked() && !busy {
-                                crate::jadict::download_bg(&ctx);
-                                ui.close();
-                            }
-                        }
                         if mitem(ui, Some(ph::TRASH), "Rebuild database", false).tip("Forget all stored tags and covers and read every file again").clicked() && idle {
                             self.start_scan(&ctx, true);
                         }
