@@ -260,6 +260,7 @@ struct Active {
     tb: Option<symphonia::core::units::TimeBase>,
     rs: Option<crate::resamp::Resampler>, // None until the first packet tells the file's rate (high-quality sinc, or pass-through at the output rate)
     buf: Vec<f32>,
+    mixw: Option<(symphonia::core::audio::Channels, Vec<[f32; 2]>)>, // fold-down weights for the layout last seen (R204)
 }
 
 /// Biggest song that is read whole into memory (typical mp3 / flac are far below). Larger files stream from disk.
@@ -342,7 +343,7 @@ fn open_source(reg: &CodecRegistry, path: &Path, src: Box<dyn symphonia::core::i
             g.push((key, d));
         }
     }
-    Ok(Active { fmt, dec, track_id, tb, rs: None, buf: Vec::new() })
+    Ok(Active { fmt, dec, track_id, tb, rs: None, buf: Vec::new(), mixw: None })
 }
 
 fn registry() -> CodecRegistry {
@@ -365,7 +366,8 @@ pub fn decode_first_channel(path: &Path, cancel: &AtomicBool, mut sink: impl FnM
         }
         let packet = match a.fmt.next_packet() {
             Ok(Some(p)) => p,
-            Ok(None) | Err(SymError::IoError(_)) | Err(SymError::ResetRequired) => return Ok(Some(codec)),
+            // symphonia 0.6.1 readers turn EOF into `Ok(None)`: an `IoError` left here is a real read error
+            Ok(None) | Err(SymError::ResetRequired) => return Ok(Some(codec)),
             Err(e) => return Err(format!("read error: {e}")),
         };
         if packet.track_id != a.track_id {
@@ -700,7 +702,8 @@ fn decoder_thread(rx: Receiver<Cmd>, mut prod: rtrb::Producer<Frame>, sh: Arc<Sh
         let Some(a) = act.as_mut() else { continue };
         let packet = match a.fmt.next_packet() {
             Ok(Some(p)) => p,
-            Ok(None) | Err(SymError::IoError(_)) | Err(SymError::ResetRequired) => {
+            // an `IoError` is a real read error (dropped share), not the end: it goes to the arm below (R206)
+            Ok(None) | Err(SymError::ResetRequired) => {
                 if let Some(rs) = a.rs.as_mut() {
                     rs.finish(&mut pending); // the last samples still inside the filter
                 }
@@ -728,7 +731,11 @@ fn decoder_thread(rx: Receiver<Cmd>, mut prod: rtrb::Producer<Frame>, sh: Arc<Sh
                 b.copy_to_slice_interleaved(&mut a.buf);
                 tmp.clear();
                 if ch > 2 {
-                    let w = mix_weights(b.spec().channels());
+                    let chans = b.spec().channels();
+                    if !matches!(&a.mixw, Some((c, _)) if c == chans) {
+                        a.mixw = Some((chans.clone(), mix_weights(chans)));
+                    }
+                    let w = a.mixw.as_ref().map_or(&[][..], |m| &m.1[..]);
                     for f in a.buf.chunks_exact(ch) {
                         let (mut l, mut r) = (0.0f32, 0.0f32);
                         for (x, k) in f.iter().zip(&w) {
