@@ -24,17 +24,21 @@ pub struct Song {
 pub fn data_dir() -> PathBuf {
     let base = dirs::data_dir().unwrap_or_else(|| PathBuf::from("."));
     let new = base.join("rsmus");
-    let old = base.join("rsplayer");
-    if !new.exists() && old.is_dir() && std::fs::rename(&old, &new).is_err() {
-        let _ = std::fs::create_dir_all(&new);
-        if let Ok(rd) = std::fs::read_dir(&old) {
-            for e in rd.flatten() {
-                if e.path().is_file() {
-                    let _ = std::fs::copy(e.path(), new.join(e.file_name()));
+    // the move of an old folder runs once per process, not at every call (`open` runs on many threads)
+    static MOVED: std::sync::Once = std::sync::Once::new();
+    MOVED.call_once(|| {
+        let old = base.join("rsplayer");
+        if !new.exists() && old.is_dir() && std::fs::rename(&old, &new).is_err() {
+            let _ = std::fs::create_dir_all(&new);
+            if let Ok(rd) = std::fs::read_dir(&old) {
+                for e in rd.flatten() {
+                    if e.path().is_file() {
+                        let _ = std::fs::copy(e.path(), new.join(e.file_name()));
+                    }
                 }
             }
         }
-    }
+    });
     let _ = std::fs::create_dir_all(&new);
     new
 }
@@ -44,11 +48,22 @@ pub fn db_path() -> PathBuf {
 }
 
 pub fn open() -> rusqlite::Result<Connection> {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    // tables and column upgrades run once per process: later opens (cover workers, scan, other threads) skip them. The flag is set only after a clean run.
+    static SCHEMA_DONE: AtomicBool = AtomicBool::new(false);
     let c = Connection::open(db_path())?;
+    // WAL is stored in the database file (sqlite.org/wal.html, 3.3); `synchronous` belongs to the connection
+    c.execute_batch("PRAGMA journal_mode=WAL; PRAGMA synchronous=NORMAL;")?;
+    if !SCHEMA_DONE.load(Ordering::Acquire) {
+        schema(&c)?;
+        SCHEMA_DONE.store(true, Ordering::Release);
+    }
+    Ok(c)
+}
+
+fn schema(c: &Connection) -> rusqlite::Result<()> {
     c.execute_batch(
-        "PRAGMA journal_mode=WAL;
-         PRAGMA synchronous=NORMAL;
-         CREATE TABLE IF NOT EXISTS songs(
+        "CREATE TABLE IF NOT EXISTS songs(
             path TEXT PRIMARY KEY, title TEXT, artist TEXT, album TEXT, genre TEXT,
             track INTEGER, dur REAL, size INTEGER, mtime INTEGER, year TEXT NOT NULL DEFAULT '', piclen INTEGER NOT NULL DEFAULT -1, lrc INTEGER NOT NULL DEFAULT 0);
          CREATE TABLE IF NOT EXISTS folders(path TEXT PRIMARY KEY);
@@ -85,7 +100,7 @@ pub fn open() -> rusqlite::Result<Connection> {
     if c.execute("ALTER TABLE official ADD COLUMN asked INTEGER NOT NULL DEFAULT 0", []).is_ok() {
         let _ = c.execute("UPDATE official SET asked=CAST(strftime('%s','now') AS INTEGER)", []);
     }
-    Ok(c)
+    Ok(())
 }
 
 pub fn folders(c: &Connection) -> Vec<String> {

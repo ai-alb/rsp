@@ -1873,14 +1873,17 @@ impl App {
         self.songs = db::all_songs(&self.db).into_iter().map(Arc::new).collect();
         {
             use crate::trans::Lib;
-            let names: Vec<(String, Lib)> = self
-                .songs
-                .iter()
-                .flat_map(|s| {
-                    let lib = |album: bool| Lib { artist: s.artist.clone(), album, album_tag: s.album.clone(), year: s.year.clone(), track: if album { 0 } else { s.track }, secs: if album { 0 } else { s.dur.round() as u32 } };
-                    [(s.title.clone(), lib(false)), (s.album.clone(), lib(true))]
-                })
-                .collect();
+            // `set_artists` keeps only texts the lookup wants, from songs with an artist: copy only those, not every song's strings
+            let mut names: Vec<(String, Lib)> = Vec::new();
+            for s in self.songs.iter().filter(|s| !s.artist.trim().is_empty()) {
+                let lib = |album: bool| Lib { artist: s.artist.clone(), album, album_tag: s.album.clone(), year: s.year.clone(), track: if album { 0 } else { s.track }, secs: if album { 0 } else { s.dur.round() as u32 } };
+                if crate::trans::wants(&s.title) {
+                    names.push((s.title.clone(), lib(false)));
+                }
+                if crate::trans::wants(&s.album) {
+                    names.push((s.album.clone(), lib(true)));
+                }
+            }
             crate::trans::set_artists(&names);
         }
         // the queue keeps its own Arc<Song> copies (restored at start, before the scan filled in piclen etc.): point them at the fresh rows
