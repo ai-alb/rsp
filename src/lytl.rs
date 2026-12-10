@@ -88,6 +88,16 @@ fn ly_tl_stamp(secs: f64) -> String {
     format!("{:02}:{:02}.{:02}", cs / 6000, (cs % 6000) / 100, cs % 100)
 }
 
+/// Hash of the lyric lines that went to the LLM. Only compared inside one run of the app.
+fn ly_tl_hash(lines: &[(usize, String)]) -> u64 {
+    use std::hash::{Hash, Hasher};
+    let mut h = std::collections::hash_map::DefaultHasher::new();
+    for (_, t) in lines {
+        t.hash(&mut h);
+    }
+    h.finish()
+}
+
 impl App {
     /// The synced lines that get a translation: `(index in the doc, text)`, without empty lines and the note mark.
     fn ly_tl_lines(&self) -> Vec<(usize, String)> {
@@ -110,6 +120,7 @@ impl App {
         for (n, (_, t)) in lines.iter().enumerate() {
             text.push_str(&format!("{} | {}\n", n + 1, t.replace(['\r', '\n', '|'], " ")));
         }
+        self.ly.tl_src = self.ly.path.clone().map(|p| (p, ly_tl_hash(&lines)));
         ctx.copy_text(text);
         self.say(&format!("Copied {} lyric lines with the prompt. Paste them into your LLM, copy its answer, then press Ctrl+V here", lines.len()));
     }
@@ -128,20 +139,34 @@ impl App {
         if lines.is_empty() {
             return Err("This song has no timed lyrics".to_string());
         }
+        // R278: the answer must be for the lyrics that were copied (an answer takes a while: the song may have changed since)
+        if let Some((p, h)) = &self.ly.tl_src {
+            if *p != path || *h != ly_tl_hash(&lines) {
+                return Err("These lyrics are not the ones that were copied. Press LLM copy again for this song".to_string());
+            }
+        }
         let mut by: std::collections::HashMap<usize, String> = std::collections::HashMap::new();
         for (n, t) in ly_tl_parse(text) {
-            by.entry(n).or_insert(t);
+            by.insert(n, t); // a chat copy holds the question first and the answer after it: the last text of a number wins (R277)
         }
         let mut out = String::new();
         let mut hit = 0;
-        for (n, (i, _)) in lines.iter().enumerate() {
+        let mut same = 0;
+        for (n, (i, orig)) in lines.iter().enumerate() {
             if let Some(t) = by.get(&(n + 1)).filter(|t| !t.is_empty()) {
+                if *t == orig.replace(['\r', '\n', '|'], " ").trim() {
+                    same += 1;
+                }
                 out.push_str(&format!("[{}]{}\n", ly_tl_stamp(self.ly.doc.synced[*i].0), t));
                 hit += 1;
             }
         }
         if hit * 2 < lines.len() {
             return Err(format!("Only {hit} of {} lines found. Copy the whole answer of the LLM, with the line numbers", lines.len()));
+        }
+        // R277: the clipboard still holds the lyrics copied for the LLM, not its answer
+        if hit >= 3 && same * 10 >= hit * 9 {
+            return Err("The pasted text is the lyrics themselves, not a translation. Copy the answer of the LLM first".to_string());
         }
         self.ly_store_tl(&path, &out);
         self.ly_reload();

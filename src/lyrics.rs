@@ -335,6 +335,7 @@ pub struct State {
     pub wheel_lock: f64,
     pub tl_on: bool,                  // English line under each lyric line that has one in `doc.trans` (menu, setting `lytr`)
     pub tl_wait: Option<std::time::Instant>, // `LLM paste` asked the clipboard, the answer arrives as a paste event
+    pub tl_src: Option<(String, u64)>, // song path + hash of its lines at the last `LLM copy`: a paste for other lyrics is refused (R278)
 }
 
 impl State {
@@ -365,6 +366,7 @@ impl State {
             wheel_lock: 0.0,
             tl_on: true,
             tl_wait: None,
+            tl_src: None,
         }
     }
 }
