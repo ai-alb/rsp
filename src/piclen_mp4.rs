@@ -67,44 +67,19 @@ fn mp4(r: &mut Reader, res: &mut Tags) -> Result<(), Fail> {
     let mut p = ilst.pos + ilst.hl;
     let end = ilst.pos + ilst.sz;
     for _ in 0..200 {
-        if p + 8 > end {
+        // the cover is all the callers need: stop once it is found
+        if res.pic.is_some() || p + 8 > end {
             break;
         }
         let Some(it) = atom(r, p)? else { break };
         if it.sz < 8 {
             break;
         }
-        if matches!(&it.kind, b"\xa9nam" | b"\xa9ART" | b"\xa9alb" | b"\xa9gen" | b"gnre" | b"covr") {
+        // only the cover matters (the callers use `pic`; the text atoms were decoded here once and never used)
+        if &it.kind == b"covr" && res.pic.is_none() {
             if let Some(d) = atom(r, it.pos + it.hl)? {
                 if &d.kind == b"data" && d.sz > 16 {
-                    let (off, len) = (d.pos + 16, d.sz - 16);
-                    match &it.kind {
-                        b"covr" => {
-                            if res.pic.is_none() {
-                                res.pic = Some(Ref { kind: Kind::Raw, off, len });
-                            }
-                        }
-                        b"gnre" => {
-                            if res.genre.is_empty() && len >= 2 {
-                                let b = r.get(off, 2, false)?;
-                                if b.len() >= 2 {
-                                    let n = ((b[0] as i64) << 8 | b[1] as i64) - 1;
-                                    if n >= 0 {
-                                        res.genre = GENRES.get(n as usize).copied().unwrap_or("").to_string();
-                                    }
-                                }
-                            }
-                        }
-                        _ => {
-                            let slot = match &it.kind {
-                                b"\xa9nam" => &mut res.title,
-                                b"\xa9ART" => &mut res.artist,
-                                b"\xa9gen" => &mut res.genre,
-                                _ => &mut res.album,
-                            };
-                            first(slot, || Ok(trim(&utf8(&r.get(off, len.min(2048), false)?))))?;
-                        }
-                    }
+                    res.pic = Some(Ref { kind: Kind::Raw, off: d.pos + 16, len: d.sz - 16 });
                 }
             }
         }
