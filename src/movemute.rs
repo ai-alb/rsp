@@ -44,10 +44,20 @@ fn cursor_points(ctx: &egui::Context) -> Option<egui::Pos2> {
 /// Muted repaint wakes come back this long after the window stopped moving.
 const MOVE_WAKE: Duration = Duration::from_millis(130);
 
-/// `ctx.request_repaint()` that stays quiet while the system moves the window (asks again 130 ms later).
+/// A minimized window is not seen: the playback timers (viz, seek wave, eq) ask for a frame this often instead of at every frame
+/// (eframe only sleeps 10 ms per frame there, so the whole UI was laid out about 100 times a second for nothing).
+const MIN_WAKE: Duration = Duration::from_millis(100);
+
+fn minimized(ctx: &egui::Context) -> bool {
+    ctx.input(|i| i.viewport().minimized) == Some(true)
+}
+
+/// `ctx.request_repaint()` that stays quiet while the system moves the window (asks again 130 ms later) or the window is minimized (100 ms).
 pub(crate) fn rp(ctx: &egui::Context) {
     if egui_winit::move_active() {
         ctx.request_repaint_after(MOVE_WAKE);
+    } else if minimized(ctx) {
+        ctx.request_repaint_after(MIN_WAKE);
     } else {
         ctx.request_repaint();
     }
@@ -58,6 +68,8 @@ pub(crate) fn rp(ctx: &egui::Context) {
 pub(crate) fn rp_after(ctx: &egui::Context, d: Duration) {
     if egui_winit::move_active() {
         ctx.request_repaint_after(d.max(MOVE_WAKE));
+    } else if minimized(ctx) {
+        ctx.request_repaint_after(d.max(MIN_WAKE));
     } else {
         ctx.request_repaint_after(d);
     }
