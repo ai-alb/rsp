@@ -167,6 +167,17 @@ fn tf_new(single: bool, paths: Vec<String>, cur: Vec<Option<[String; 5]>>, prov:
     }
 }
 
+/// What the window asked for while it was drawn (acted on after the draw, see `tf_act`).
+struct TfOut {
+    close: bool,
+    apply: bool,
+    write: bool,
+    toggle_all: bool,
+    search: bool,
+    touched: bool,
+    prov: Option<usize>,
+}
+
 impl App {
     fn tf_prov(&self) -> usize {
         let s = db::get_setting(&self.db, "tag_src").unwrap_or_default();
@@ -216,8 +227,8 @@ impl App {
         self.tf = Some(p);
     }
 
-    fn tf_ui(&mut self, ctx: &egui::Context) {
-        let Some(mut p) = self.tf.take() else { return };
+    /// Answers that arrived (one-song search, many-song search, finished write). False = the window is done.
+    fn tf_poll(&mut self, ctx: &egui::Context, p: &mut TagFind) -> bool {
         // one song: the answer of the search
         let res = p.rx1.as_ref().map(|rx| rx.try_recv());
         match res {
@@ -278,7 +289,7 @@ impl App {
                     self.taged_saved(ctx, &paths);
                 }
                 if done.errs.is_empty() {
-                    return;
+                    return false;
                 }
                 p.msg = Some(format!("Saved {} of {} songs. {} failed, first problem: {}", done.ok, done.total, done.errs.len(), done.errs[0]));
             }
@@ -288,6 +299,14 @@ impl App {
                 p.msg = Some("The write stopped unexpectedly".to_string());
             }
             None => {}
+        }
+        true
+    }
+
+    fn tf_ui(&mut self, ctx: &egui::Context) {
+        let Some(mut p) = self.tf.take() else { return };
+        if !self.tf_poll(ctx, &mut p) {
+            return;
         }
 
         let use_f = p.use_f;
@@ -535,6 +554,13 @@ impl App {
             }
         });
 
+        let o = TfOut { close, apply: do_apply, write: do_write, toggle_all, search: do_search, touched, prov: new_prov };
+        self.tf_act(ctx, p, o, use_f, saving);
+    }
+
+    /// What the clicks of this frame ask for: source change, search, apply, check all, write, close.
+    fn tf_act(&mut self, ctx: &egui::Context, mut p: TagFind, o: TfOut, use_f: [bool; 5], saving: bool) {
+        let TfOut { mut close, apply: do_apply, write: do_write, toggle_all, search: do_search, touched, prov: new_prov } = o;
         if let Some(k) = new_prov {
             p.prov = k;
             self.put("tag_src", crate::tagsearch::SOURCES[k]);
