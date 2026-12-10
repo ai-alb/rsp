@@ -201,6 +201,15 @@ fn lyp_item(ui: &mut egui::Ui, c: &crate::lysearch::Cand, sel: bool, dur: u32, t
     resp
 }
 
+/// The picked candidate as the dialog draws it: kind, whether it has lyrics, whether it has a translation, instrumental flag.
+#[derive(Clone, Copy)]
+struct LySel {
+    kind: &'static str,
+    has_text: bool,
+    has_trans: bool,
+    instr: bool,
+}
+
 impl App {
     /// Find lyrics: for the song that is loaded. Asks for consent on the first use (HTML lyConsent).
     fn lyp_open(&mut self) {
@@ -343,9 +352,10 @@ impl App {
         let narrow = screen.width() <= 640.0;
         let mut act: Option<LyAct> = None;
         let to_sel = std::mem::take(&mut p.to_sel);
-        let sel_cand = p.cands.get(p.sel).cloned();
+        // what the dialog needs of the picked candidate, four small values: not a clone of its whole lyrics text every frame
+        let sel_cand = p.cands.get(p.sel).map(|c| LySel { kind: c.kind(), has_text: !c.synced.trim().is_empty() || !c.plain.trim().is_empty(), has_trans: !c.trans.trim().is_empty(), instr: c.instr });
         let list = matches!(p.body, LyBody::List);
-        let can_save = list && sel_cand.as_ref().is_some_and(|c| !c.synced.trim().is_empty() || !c.plain.trim().is_empty());
+        let can_save = list && sel_cand.is_some_and(|c| c.has_text);
 
         egui::Area::new(egui::Id::new("lyp")).order(egui::Order::Foreground).fixed_pos(screen.min).constrain(false).show(ctx, |ui| {
             ui.allocate_rect(screen, egui::Sense::click_and_drag());
@@ -461,15 +471,15 @@ impl App {
             }
 
             // right: info line + preview
-            let info = match (&sel_cand, list) {
+            let info = match (sel_cand, list) {
                 (Some(c), true) => {
-                    let ty = c.kind();
+                    let ty = c.kind;
                     let n = p.preview.synced.len();
                     let mut t = ty.to_string();
                     if n > 0 {
                         t.push_str(&format!(" \u{b7} {n} lines"));
                     }
-                    if n > 0 && !c.trans.trim().is_empty() {
+                    if n > 0 && c.has_trans {
                         t.push_str(" \u{b7} with translation");
                     }
                     t.push_str(" \u{b7} ");
@@ -528,7 +538,7 @@ impl App {
                 rows.push((tg, g, y, h));
                 y += h;
             }
-            let msg = if list && n == 0 { sel_cand.as_ref().map(|c| if c.instr { "lrclib.net lists this as an instrumental." } else { "This entry has no lyrics." }) } else { None };
+            let msg = if list && n == 0 { sel_cand.map(|c| if c.instr { "lrclib.net lists this as an instrumental." } else { "This entry has no lyrics." }) } else { None };
             let content_h = y + 40.0;
             let max_off = (content_h - pv.height()).max(0.0);
             let (scr, press, pp) = b.ctx().input(|i| (i.smooth_scroll_delta.y != 0.0, i.pointer.any_pressed(), i.pointer.hover_pos()));
@@ -611,8 +621,8 @@ impl App {
 
             // footer: note, Cancel, Save / Replace
             let mut parts: Vec<String> = vec![];
-            if let Some(c) = &sel_cand {
-                if list && has && (!c.synced.trim().is_empty() || !c.plain.trim().is_empty()) {
+            if let Some(c) = sel_cand {
+                if list && has && c.has_text {
                     parts.push("This song already has lyrics; saving replaces them.".into());
                 }
             }

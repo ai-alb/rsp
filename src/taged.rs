@@ -17,6 +17,7 @@ struct TagField {
     text: String,      // what the box shows
     n_orig: usize,     // how many values the song had (a field with several values is written back as ONE value when edited)
     clear: bool,       // many-songs mode: remove this field from every song
+    can_en: Option<bool>, // single song: the English button works (worked out once on first draw, `orig` does not change after the load)
 }
 
 struct TagExtra {
@@ -165,6 +166,7 @@ fn taged_fill(e: &mut TagEd, info: crate::tagedit::Info, addable: Vec<(ItemKey, 
         for f in e.basic.iter_mut() {
             if let Some(it) = info.items.iter().find(|i| i.key == f.key) {
                 f.orig = it.values.join("; ");
+                f.can_en = None;
                 f.text = f.orig.clone();
                 f.n_orig = it.values.len();
             }
@@ -260,7 +262,7 @@ impl App {
         let basic = crate::tagedit::BASIC
             .iter()
             .zip(TAG_BASIC_NAMES.iter())
-            .map(|(k, n)| TagField { key: *k, name: *n, orig: String::new(), text: String::new(), n_orig: 0, clear: false })
+            .map(|(k, n)| TagField { key: *k, name: *n, orig: String::new(), text: String::new(), n_orig: 0, clear: false, can_en: None })
             .collect();
         let mut e = TagEd {
             paths,
@@ -593,7 +595,7 @@ impl App {
                     } else if i <= 3 {
                         // Title / Artist / Album / Album artist: fill the box with the English text (nothing is written until Save tags)
                         let pr = egui::Rect::from_min_size(egui::pos2(area.right() - right_slot, top + 3.0), egui::vec2(right_slot, 26.0));
-                        let can_en = if i == 1 || i == 3 { crate::roman::english_artist(&f.orig).0.is_some() } else { crate::trans::wants(&f.orig) };
+                        let can_en = *f.can_en.get_or_insert_with(|| if i == 1 || i == 3 { crate::roman::english_artist(&f.orig).0.is_some() } else { crate::trans::wants(&f.orig) });
                         if lyp_pill(ui, &format!("taged_en{i}"), pr, "English", false, 12.0, can_en).clicked() {
                             want_en = Some(i);
                         }

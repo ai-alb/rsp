@@ -16,8 +16,8 @@ struct TlRow {
     far: bool,
     st: [u8; 2], // where the English title / album came from: 0 unknown, 1 official (web), 2 machine (ML), 3 typed by hand, 4 LLM
     on: bool,
-    llm: bool,        // row made from pasted LLM text: the fields in `lshow` are shown, whatever the translator says
-    lshow: [bool; 3], // title, album, artist
+    llm: bool,       // row made from pasted LLM text: its `show` fields come from the text, whatever the translator says
+    show: [bool; 3], // title, album, artist: which fields are shown and written (set at open, the artist one when its lookup settles)
 }
 
 struct TlPick {
@@ -46,13 +46,10 @@ fn tlp_edit(r: &TlRow) -> Vec<(ItemKey, Vec<String>)> {
     set
 }
 
-/// Which fields of a row are shown and written: title, album, artist.
+/// Which fields of a row are shown and written: title, album, artist. Read from the row: the translator and name locks
+/// run once per row (at open, and when the artist lookup settles), not at every use in every frame.
 fn tlp_show(r: &TlRow) -> [bool; 3] {
-    if r.llm {
-        r.lshow
-    } else {
-        [crate::trans::wants(&r.t), crate::trans::wants(&r.a), tlp_art(&r.ar)]
-    }
+    r.show
 }
 
 /// Lines of the LLM answer: `number | artist | album | title`, a trailing ` ?` (the LLM was not sure) is dropped. Returns (number,
@@ -143,7 +140,7 @@ impl App {
             }
             let p = &paths[n - 1];
             let name = Path::new(p).file_name().map(|x| x.to_string_lossy().into_owned()).unwrap_or_default();
-            rows.push((n, TlRow { path: p.clone(), name, t: ct, a: cb, ar: ca, et, ea, ear, ft: true, fa: true, far: true, st: [4; 2], on: false, llm: true, lshow }));
+            rows.push((n, TlRow { path: p.clone(), name, t: ct, a: cb, ar: ca, et, ea, ear, ft: true, fa: true, far: true, st: [4; 2], on: false, llm: true, show: lshow }));
         }
         let skipped = if bad > 0 { format!(", {bad} line{} skipped", if bad == 1 { "" } else { "s" }) } else { String::new() };
         if rows.is_empty() {
@@ -174,7 +171,7 @@ impl App {
                 continue;
             }
             let name = Path::new(p).file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
-            rows.push(TlRow { path: p.clone(), name, t: s.title.clone(), a: s.album.clone(), ar: s.artist.clone(), et: String::new(), ea: String::new(), ear: String::new(), ft: !wt, fa: !wa, far: !wr, st: [0; 2], on: true, llm: false, lshow: [false; 3] });
+            rows.push(TlRow { path: p.clone(), name, t: s.title.clone(), a: s.album.clone(), ar: s.artist.clone(), et: String::new(), ea: String::new(), ear: String::new(), ft: !wt, fa: !wa, far: !wr, st: [0; 2], on: true, llm: false, show: [wt, wa, wr] });
         }
         if rows.is_empty() {
             self.say("No Korean, Chinese or Japanese titles, albums or artists in these songs");
@@ -244,6 +241,7 @@ impl App {
                 if pend {
                     waiting = true;
                 } else {
+                    r.show[2] = en.is_some(); // same test as `tlp_art`, once the official lookup has answered
                     r.ear = en.unwrap_or_default();
                     r.far = true;
                 }
