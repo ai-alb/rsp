@@ -68,7 +68,7 @@ impl SeekWave {
         let mut nv = None;
         if enabled && (resp.is_pointer_button_down_on() || resp.dragged() || resp.clicked()) {
             if let Some(pp) = resp.interact_pointer_pos() {
-                nv = Some(((pp.x - l - 8.0) / (w - 16.0)).clamp(0.0, 1.0));
+                nv = Some(((pp.x - l - 8.0) / (w - 16.0).max(1.0)).clamp(0.0, 1.0)); // bar squeezed to nothing: no NaN (R312)
             }
         }
         if enabled {

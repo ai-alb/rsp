@@ -418,7 +418,7 @@ fn decoder_thread(rx: Receiver<Cmd>, mut prod: rtrb::Producer<Frame>, sh: Arc<Sh
     // the preload's file read, done on a helper thread (a slow disk must not stall the decoder while the ring drains)
     type PreRead = std::sync::mpsc::Receiver<Result<Box<dyn symphonia::core::io::MediaSource>, String>>;
     let mut next_rx: Option<(PathBuf, PreRead)> = None;
-    // only one read runs at a time (up to 300 MB each): `busy` is set while the helper thread lives, `held` is the wanted song waiting for it
+    // only one read runs at a time (up to `RAM_MAX` = 48 MB each): `busy` is set while the helper thread lives, `held` is the wanted song waiting for it
     struct Busy(Arc<AtomicBool>);
     impl Drop for Busy {
         fn drop(&mut self) {
@@ -578,9 +578,11 @@ fn decoder_thread(rx: Receiver<Cmd>, mut prod: rtrb::Producer<Frame>, sh: Arc<Sh
                     let gone_on = sh.tl().bound.is_some();
                     if !gone_on && act.is_some() {
                         if let Some(a) = act.as_mut() {
-                            let at = seek(a, s).unwrap_or(s);
-                            flush(&sh, at);
-                            pushed = 0;
+                            // a failed seek leaves decoder, ring and position as they are (R198)
+                            if let Ok(at) = seek(a, s) {
+                                flush(&sh, at);
+                                pushed = 0;
+                            }
                         }
                     } else {
                         let later = if gone_on { cur.take() } else { None };
@@ -605,6 +607,10 @@ fn decoder_thread(rx: Receiver<Cmd>, mut prod: rtrb::Producer<Frame>, sh: Arc<Sh
                                 flush(&sh, 0.0);
                                 pushed = 0;
                                 cur = None;
+                                act = None; // else the decoder keeps filling the ring with the song it went on into (R199)
+                                next = None;
+                                next_rx = None;
+                                held = None;
                                 if let Ok(mut g) = sh.err.lock() {
                                     *g = Some(e);
                                 }
@@ -802,16 +808,15 @@ fn mix_weights(c: &symphonia::core::audio::Channels) -> Vec<[f32; 2]> {
     w
 }
 
-/// Seeks `a` to `secs`; returns the position actually reached.
-fn seek(a: &mut Active, secs: f64) -> Option<f64> {
+/// Seeks `a` to `secs`; returns the position actually reached. Err = the decoder did not move (R198): the caller keeps playing and keeps
+/// the ring. When the seek worked but the reached time cannot be worked out (no time base), `secs` is taken as reached.
+fn seek(a: &mut Active, secs: f64) -> Result<f64, ()> {
     let whole = secs.floor() as i64;
     let nanos = ((secs - secs.floor()) * 1e9) as u32;
-    let time = Time::try_new(whole, nanos.min(999_999_999))?;
+    let time = Time::try_new(whole, nanos.min(999_999_999)).ok_or(())?;
     let to = SeekTo::Time { time, track_id: Some(a.track_id) };
-    let r = a.fmt.seek(SeekMode::Accurate, to).ok()?;
+    let r = a.fmt.seek(SeekMode::Accurate, to).map_err(|_| ())?;
     a.dec.reset();
     a.rs = None;
-    let t = a.tb?.calc_time(r.actual_ts)?;
-    let (s, ns) = (t.as_secs_f64(), 0.0);
-    Some(s + ns)
+    Ok(a.tb.and_then(|tb| tb.calc_time(r.actual_ts)).map_or(secs, |t| t.as_secs_f64()))
 }

@@ -1,5 +1,5 @@
 //! Album art, loaded lazily and off the UI thread.
-//! Order: cover file in the song's folder (cover / folder / front / album), else the art embedded in the song.
+//! Order: the art embedded in the song, else a cover file in the song's folder (cover / folder / front / album).
 //! Thumbnails (96 px) are cached in the SQLite table `art`; the Now Playing picture is decoded at up to 640 px (1200 px when the cover on screen is bigger, see `get_hi`) and not cached.
 use crate::db;
 use eframe::egui;

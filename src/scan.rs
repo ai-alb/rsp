@@ -117,6 +117,9 @@ fn walk(dir: &Path, out: &mut Vec<Found>, bad: &mut Vec<String>, fail: &mut Vec<
                 drop_stale_tmp(&path);
                 continue;
             }
+            if name.starts_with("._") {
+                continue; // macOS AppleDouble sidecar (`._Song.mp3`): not audio, would become a junk row (R308)
+            }
             let ext = name.rsplit_once('.').map(|x| x.1.to_lowercase()).unwrap_or_default();
             if AUDIO.contains(&ext.as_str()) {
                 let md = if linked { std::fs::metadata(&path) } else { e.metadata() };

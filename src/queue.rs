@@ -5,8 +5,12 @@ impl App {
     fn queue_play_next_many(&mut self, list: Vec<Arc<Song>>) {
         let cur_path = self.cur.and_then(|c| self.queue.get(c)).map(|s| s.path.clone());
         let mut seen: std::collections::HashSet<String> = std::collections::HashSet::new();
+        let had = !list.is_empty();
         let list: Vec<Arc<Song>> = list.into_iter().filter(|s| Some(&s.path) != cur_path.as_ref() && seen.insert(s.path.clone())).collect();
         if list.is_empty() {
+            if had {
+                self.say("Already playing"); // R303
+            }
             return;
         }
         if self.queue.is_empty() {

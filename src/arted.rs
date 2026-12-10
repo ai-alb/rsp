@@ -68,7 +68,10 @@ impl App {
     fn art_open_many(&mut self, ctx: &egui::Context, paths: Vec<String>) {
         let Some(path) = paths.first().cloned() else { return };
         let path = path.as_str();
-        let Some(s) = self.songs.iter().chain(self.queue.iter()).find(|s| s.path == path).cloned() else { return };
+        let Some(s) = self.songs.iter().chain(self.queue.iter()).find(|s| s.path == path).cloned() else {
+            self.say("Song not in the library any more"); // R213
+            return;
+        };
         let (cur, cur_info) = match crate::art::cover_bytes(path).and_then(|b| image::load_from_memory(&b).ok()) {
             Some(img) => {
                 let (w, h) = (img.width(), img.height());

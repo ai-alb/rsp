@@ -202,7 +202,7 @@ fn det_build(s: &Song, path: &str, plays: u32, last: i64, added: i64) -> DetBuil
                 tags.push(("Title".into(), nz(t.title().map(|x| crate::tagread::fixed(&rep, &x)))));
                 tags.push(("Artist".into(), nz(t.artist().map(|x| crate::tagread::fixed(&rep, &x)))));
                 tags.push(("Album".into(), nz(t.album().map(|x| crate::tagread::fixed(&rep, &x)))));
-                tags.push(("Album artist".into(), nz(t.get_string(ItemKey::AlbumArtist).map(|x| x.to_string()))));
+                tags.push(("Album artist".into(), nz(t.get_string(ItemKey::AlbumArtist).map(|x| crate::tagread::fixed(&rep, x)))));
                 tags.push(("Track".into(), nz(n(t.track()))));
                 tags.push(("Disc".into(), nz(n(t.disk()))));
                 tags.push(("Year".into(), nz(n(t.date().map(|d| d.year as u32)))));
