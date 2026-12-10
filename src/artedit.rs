@@ -298,6 +298,14 @@ pub fn id3_check(path: &Path, tmp: &Path) -> Result<(), String> {
     let mut lost: Vec<String> = a.iter().filter(|id| !b.contains(id) && !OK_GONE.contains(id)).map(|id| String::from_utf8_lossy(id).into_owned()).collect();
     lost.sort();
     lost.dedup();
+    // frames that come in several copies and are never merged by lofty: a cut count is a loss too (R184)
+    const COUNTED: [&[u8; 4]; 6] = [b"PRIV", b"GEOB", b"CHAP", b"CTOC", b"UFID", b"POPM"];
+    for id in COUNTED {
+        let (na, nb) = (a.iter().filter(|x| *x == id).count(), b.iter().filter(|x| *x == id).count());
+        if nb > 0 && nb < na {
+            lost.push(format!("{} ({na} -> {nb})", String::from_utf8_lossy(id)));
+        }
+    }
     if lost.is_empty() {
         Ok(())
     } else {
@@ -391,6 +399,14 @@ fn write_and_swap(tf: &lofty::file::TaggedFile, path: &Path, tmp: &Path, before:
     check_and_swap(path, tmp, before, cover)
 }
 
+/// The new bytes must be on disk before they replace the song (power loss between rename and flush would leave a cut file).
+/// Open or flush error (full disk, share, drive error: the write may not have reached the disk): the song is not replaced (R183, R189).
+/// Windows `sync_all` = `FlushFileBuffers`, needs a write handle (std `File::sync_all` docs, same in `libfreemkv` `file_durable`).
+pub(crate) fn flush_tmp(tmp: &Path) -> Result<(), String> {
+    let f = std::fs::OpenOptions::new().write(true).open(tmp).map_err(|e| format!("cannot flush the copy to disk ({e}); the song was not changed"))?;
+    f.sync_all().map_err(|e| format!("cannot flush the copy to disk ({e}); the song was not changed"))
+}
+
 /// Reads the finished copy back, compares it with the original (cover bytes, duration, rate, channels, item count) and swaps it in.
 fn check_and_swap(path: &Path, tmp: &Path, before: &Fingerprint, cover: &[u8]) -> Result<(), String> {
     // read the copy back and compare
@@ -410,10 +426,7 @@ fn check_and_swap(path: &Path, tmp: &Path, before: &Fingerprint, cover: &[u8]) -
         ));
     }
     id3_check(path, tmp)?; // R27
-    // the new bytes must be on disk before they replace the song (power loss between rename and flush would leave a cut file)
-    if let Ok(f) = std::fs::OpenOptions::new().write(true).open(tmp) {
-        let _ = f.sync_all();
-    }
+    flush_tmp(tmp)?; // R183
     // swap in (rename replaces the original; the file may be open in the player, std opens files with full sharing)
     std::fs::rename(tmp, path).map_err(|e| format!("cannot replace the song ({e}); is the file read-only?"))?;
     Ok(())

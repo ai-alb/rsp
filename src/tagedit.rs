@@ -291,10 +291,7 @@ fn write_and_swap(tf: &TaggedFile, path: &Path, tmp: &Path, before: &Fp, pics: &
     if before.ms.abs_diff(after.ms) > 50 || before.rate != after.rate || before.ch != after.ch {
         return Err(format!("check failed: the written file differs from the original ({before:?} vs {after:?}); the song was not changed"));
     }
-    // the new bytes must be on disk before they replace the song (power loss between rename and flush would leave a cut file)
-    if let Ok(f) = std::fs::OpenOptions::new().write(true).open(tmp) {
-        let _ = f.sync_all();
-    }
+    crate::artedit::flush_tmp(tmp)?; // R189
     std::fs::rename(tmp, path).map_err(|e| format!("cannot replace the song ({e}); is the file read-only?"))?;
     Ok(())
 }
