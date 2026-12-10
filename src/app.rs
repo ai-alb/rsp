@@ -379,6 +379,9 @@ pub struct App {
 
 include!("appstyle.rs");
 include!("widgets.rs");
+include!("rows.rs");
+include!("tagline.rs");
+include!("menus.rs");
 include!("appnew.rs");
 include!("libpane.rs");
 include!("qpane.rs");
