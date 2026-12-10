@@ -240,146 +240,161 @@ impl App {
             let cur_song = self.cur.and_then(|i| self.queue.get(i)).cloned();
             let full = ui.max_rect();
             self.bar_rect = full;
-            let (cx, top) = (full.center().x, full.top());
-            let none = egui::Color32::TRANSPARENT;
-            let ink = MUTED;
-            let weak = MUTED;
             let (playing, dur, shown) = self.bar_times(&cur_song);
-
-            // left: cover and titles
-            let lr = egui::Rect::from_min_size(egui::pos2(full.left() + 12.0, top + 19.0), egui::vec2(56.0, 56.0));
-            ui.painter().rect_filled(lr, 4.0, egui::Color32::from_gray(38));
-            if let Some(s) = &cur_song {
-                if let Some(t) = art_of(&self.art, s, false) {
-                    egui::Image::new((t.id(), lr.size())).corner_radius(4.0).paint_at(ui, lr);
-                }
-            }
-            let tx = lr.right() + 12.0;
-            // HTML #bar grid 1fr 2fr 1fr, padding 12, gap 12: the title may use the left column only, then it ends with an ellipsis
-            let fr = (full.width() - 48.0) / 4.0;
-            let clip = egui::Rect::from_min_max(egui::pos2(tx, top), egui::pos2((full.left() + 12.0 + fr).max(tx + 40.0), top + 94.0));
-            let p = ui.painter().with_clip_rect(clip);
-            match &cur_song {
-                Some(s) => {
-                    let g = lay_ell(&p, &s.title, &semibold(16.0), egui::Color32::WHITE, clip.width());
-                    p.galley(egui::pos2(tx, lr.center().y - 7.5 - g.size().y / 2.0), g, egui::Color32::WHITE);
-                }
-                None => {
-                    p.text(egui::pos2(tx, lr.center().y), egui::Align2::LEFT_CENTER, "Nothing playing", egui::FontId::proportional(14.0), weak);
-                }
-            }
-
-            // right-click on the song in the bar: the same menu (HTML #mini contextmenu)
-            if let Some(s) = cur_song.as_ref() {
-                let mr = egui::Rect::from_min_max(lr.min, egui::pos2(clip.right(), lr.bottom()));
-                let mini = ui.interact(mr, ui.make_persistent_id("mini_ctx"), egui::Sense::click());
-                let pinned = self.pins.contains(&format!("t:{}", s.path));
-                let fav = self.favs.contains(&s.path);
-                let has_art = art_of(&self.art, s, false).is_some();
-                let mut act: Option<u8> = None;
-                mini.context_menu(|ui| act = cur_menu(ui, pinned, fav, has_art));
-                if act.is_some() {
-                    let path = s.path.clone();
-                    self.cur_menu_act(ctx, act, &path);
-                }
-                // artist / album links (HTML #ms): after the song's hit area so they get the click
-                if let Some((t, n)) = tag_line(ui, "ms_tag", s, egui::pos2(tx, lr.center().y + 10.0), egui::FontId::proportional(12.8), weak, clip, true) {
-                    self.open_tag(t, &n, now);
-                }
-            }
-
-            // centre: transport buttons and seek bar
-            let by = top + 34.0; // HTML: 44 buttons at y12, play 48 at y10 -> centre 34
-            if icon_at(ui, egui::pos2(cx - 126.0, by), 44.0, "svg:shuf", false, none, if self.shuffle { ac } else { ink }, "Shuffle").clicked() {
-                self.toggle_shuffle();
-            }
-            if icon_at(ui, egui::pos2(cx - 64.0, by), 44.0, "svg:prev", true, none, ink, "Previous (P)").clicked() {
-                self.prev();
-            }
-            let (pfs, pfb) = self.play_fx.update(playing, ui.input(|i| i.time));
-            if pfb {
-                rp(ui.ctx());
-            }
-            if icon_at_sz(ui, egui::pos2(cx, by), 48.0 * pfs, 26.0 * pfs, if playing { "svg:pause" } else { "svg:play" }, true, egui::Color32::WHITE, egui::Color32::BLACK, "Play / pause (Space)").clicked() {
-                self.toggle_play();
-            }
-            if icon_at(ui, egui::pos2(cx + 64.0, by), 44.0, "svg:next", true, none, ink, "Next (N)").clicked() {
-                self.next(false);
-            }
-            let (ricon, rink, rtip) = match self.repeat {
-                Repeat::Off => ("svg:rep", ink, "Repeat: off"),
-                Repeat::All => ("svg:rep", ac, "Repeat: all"),
-                Repeat::One => ("svg:rep1", ac, "Repeat: one"),
-            };
-            if icon_at(ui, egui::pos2(cx + 126.0, by), 44.0, ricon, false, none, rink, rtip).clicked() {
-                self.cycle_repeat();
-            }
-            if self.shuffle {
-                ui.painter().circle_filled(egui::pos2(cx - 126.0, by + 19.0), 2.0, ac);
-            }
-            if self.repeat != Repeat::Off {
-                ui.painter().circle_filled(egui::pos2(cx + 126.0, by + 19.0), 2.0, ac);
-            }
-            let half = (full.width() * 0.25 - 12.0).clamp(110.0, 300.0);
-            let sy = top + 74.0; // HTML #sqw y58..90
-            let sr = egui::Rect::from_min_max(egui::pos2(cx - half + 34.0, sy - 16.0), egui::pos2(cx + half - 34.0, sy + 16.0)); // #sqw 32 px high
-            ui.painter().text(egui::pos2(cx - half, sy), egui::Align2::LEFT_CENTER, fmt_time(shown), egui::FontId::proportional(12.0), weak);
-            ui.painter().text(egui::pos2(cx + half, sy), egui::Align2::RIGHT_CENTER, fmt_time(dur), egui::FontId::proportional(12.0), weak);
-            self.bar_seek(ui, ctx, sr, shown, dur, playing, now, ac);
-
-            // right: volume
-            let right = full.right() - 12.0;
-            let hot = ctx.animate_bool_with_time(egui::Id::new("volp_hot"), now < self.vhud_t + 0.9, 0.15); // #volp.hot: green while it changes (.15 s)
-            let volp_col = egui::Color32::from_rgb(
-                (MUTED.r() as f32 + (ACCENT.r() as f32 - MUTED.r() as f32) * hot) as u8,
-                (MUTED.g() as f32 + (ACCENT.g() as f32 - MUTED.g() as f32) * hot) as u8,
-                (MUTED.b() as f32 + (ACCENT.b() as f32 - MUTED.b() as f32) * hot) as u8,
-            );
-            ui.painter().text(egui::pos2(right, top + 47.0), egui::Align2::RIGHT_CENTER, format!("{}%", (self.volume * 100.0).round() as i32), bold(12.8), volp_col);
-            let sw = (fr - 235.5).clamp(40.0, 110.0); // HTML #vol: flex 1, max 110; the three buttons on its left (Show in queue, Show in Directory tab, Add to playlist) take the space first
-            let vr = egui::Rect::from_min_max(egui::pos2(right - 37.5 - sw, top + 39.0), egui::pos2(right - 37.5, top + 55.0));
-            let vicon = if self.volume <= 0.001 { ph::SPEAKER_X } else if self.volume < 0.5 { ph::SPEAKER_LOW } else { ph::SPEAKER_HIGH };
-            if icon_at(ui, egui::pos2(vr.left() - 21.0, top + 47.0), 44.0, vicon, false, none, ink, "Mute").clicked() {
-                if self.volume > 0.0 {
-                    self.vol_before = self.volume;
-                    self.volume = 0.0;
-                } else {
-                    self.volume = self.vol_before.max(0.1);
-                }
-                if let Some(e) = &self.engine {
-                    e.set_volume(self.volume);
-                }
-                self.put_volume(self.volume);
-            }
-            // HTML #addpl (44 px button, gap 8, left of the speaker) and, to its left, "Show in Directory tab" (the exe's own button)
-            let (pl_c, dir_c, q_c) = (egui::pos2(vr.left() - 64.0, top + 47.0), egui::pos2(vr.left() - 116.0, top + 47.0), egui::pos2(vr.left() - 168.0, top + 47.0));
-            if icon_at(ui, q_c, 44.0, ph::QUEUE, false, none, ink, "Show in queue").clicked() {
-                self.show_in_queue();
-            }
-            if icon_at(ui, dir_c, 44.0, ph::FOLDER, false, none, ink, "Show in Directory tab").clicked() {
-                match &cur_song {
-                    Some(s) => {
-                        let path = s.path.clone();
-                        self.loc_action(ctx, 1, &path);
-                    }
-                    None => self.say("Play a song first"),
-                }
-            }
-            if icon_at(ui, pl_c, 44.0, ph::LIST_PLUS, false, none, ink, "Add to playlist").clicked() {
-                match &cur_song {
-                    Some(s) => self.pl_open_up(vec![s.clone()], egui::pos2(pl_c.x + 22.0, pl_c.y - 22.0 - 4.0)),
-                    None => self.say("Play a song first"),
-                }
-            }
-            let (vv, _) = bar(ui, "vol", vr, self.volume as f64, 1.0, true, ac);
-            if let Some(v) = vv {
-                self.volume = v as f32;
-                if let Some(e) = &self.engine {
-                    e.set_volume(self.volume);
-                }
-                self.put_volume(self.volume);
-                self.vhud_t = now; // the pop-up also shows while the slider is dragged
-            }
+            self.bar_left(ui, ctx, now, full, &cur_song);
+            self.bar_centre(ui, ctx, now, ac, full, playing, dur, shown);
+            self.bar_right(ui, ctx, now, ac, full, &cur_song);
         });
+    }
+
+    /// Left third of the bottom bar: cover, title, artist / album links, right-click menu.
+    fn bar_left(&mut self, ui: &mut egui::Ui, ctx: &egui::Context, now: f64, full: egui::Rect, cur_song: &Option<Arc<Song>>) {
+        let top = full.top();
+        let weak = MUTED;
+        let lr = egui::Rect::from_min_size(egui::pos2(full.left() + 12.0, top + 19.0), egui::vec2(56.0, 56.0));
+        ui.painter().rect_filled(lr, 4.0, egui::Color32::from_gray(38));
+        if let Some(s) = cur_song {
+            if let Some(t) = art_of(&self.art, s, false) {
+                egui::Image::new((t.id(), lr.size())).corner_radius(4.0).paint_at(ui, lr);
+            }
+        }
+        let tx = lr.right() + 12.0;
+        // HTML #bar grid 1fr 2fr 1fr, padding 12, gap 12: the title may use the left column only, then it ends with an ellipsis
+        let fr = (full.width() - 48.0) / 4.0;
+        let clip = egui::Rect::from_min_max(egui::pos2(tx, top), egui::pos2((full.left() + 12.0 + fr).max(tx + 40.0), top + 94.0));
+        let p = ui.painter().with_clip_rect(clip);
+        match cur_song {
+            Some(s) => {
+                let g = lay_ell(&p, &s.title, &semibold(16.0), egui::Color32::WHITE, clip.width());
+                p.galley(egui::pos2(tx, lr.center().y - 7.5 - g.size().y / 2.0), g, egui::Color32::WHITE);
+            }
+            None => {
+                p.text(egui::pos2(tx, lr.center().y), egui::Align2::LEFT_CENTER, "Nothing playing", egui::FontId::proportional(14.0), weak);
+            }
+        }
+
+        // right-click on the song in the bar: the same menu (HTML #mini contextmenu)
+        if let Some(s) = cur_song.as_ref() {
+            let mr = egui::Rect::from_min_max(lr.min, egui::pos2(clip.right(), lr.bottom()));
+            let mini = ui.interact(mr, ui.make_persistent_id("mini_ctx"), egui::Sense::click());
+            let pinned = self.pins.contains(&format!("t:{}", s.path));
+            let fav = self.favs.contains(&s.path);
+            let has_art = art_of(&self.art, s, false).is_some();
+            let mut act: Option<u8> = None;
+            mini.context_menu(|ui| act = cur_menu(ui, pinned, fav, has_art));
+            if act.is_some() {
+                let path = s.path.clone();
+                self.cur_menu_act(ctx, act, &path);
+            }
+            // artist / album links (HTML #ms): after the song's hit area so they get the click
+            if let Some((t, n)) = tag_line(ui, "ms_tag", s, egui::pos2(tx, lr.center().y + 10.0), egui::FontId::proportional(12.8), weak, clip, true) {
+                self.open_tag(t, &n, now);
+            }
+        }
+    }
+
+    /// Middle third of the bottom bar: transport buttons, times and seek bar.
+    fn bar_centre(&mut self, ui: &mut egui::Ui, ctx: &egui::Context, now: f64, ac: egui::Color32, full: egui::Rect, playing: bool, dur: f64, shown: f64) {
+        let (cx, top) = (full.center().x, full.top());
+        let none = egui::Color32::TRANSPARENT;
+        let ink = MUTED;
+        let weak = MUTED;
+        let by = top + 34.0; // HTML: 44 buttons at y12, play 48 at y10 -> centre 34
+        if icon_at(ui, egui::pos2(cx - 126.0, by), 44.0, "svg:shuf", false, none, if self.shuffle { ac } else { ink }, "Shuffle").clicked() {
+            self.toggle_shuffle();
+        }
+        if icon_at(ui, egui::pos2(cx - 64.0, by), 44.0, "svg:prev", true, none, ink, "Previous (P)").clicked() {
+            self.prev();
+        }
+        let (pfs, pfb) = self.play_fx.update(playing, ui.input(|i| i.time));
+        if pfb {
+            rp(ui.ctx());
+        }
+        if icon_at_sz(ui, egui::pos2(cx, by), 48.0 * pfs, 26.0 * pfs, if playing { "svg:pause" } else { "svg:play" }, true, egui::Color32::WHITE, egui::Color32::BLACK, "Play / pause (Space)").clicked() {
+            self.toggle_play();
+        }
+        if icon_at(ui, egui::pos2(cx + 64.0, by), 44.0, "svg:next", true, none, ink, "Next (N)").clicked() {
+            self.next(false);
+        }
+        let (ricon, rink, rtip) = match self.repeat {
+            Repeat::Off => ("svg:rep", ink, "Repeat: off"),
+            Repeat::All => ("svg:rep", ac, "Repeat: all"),
+            Repeat::One => ("svg:rep1", ac, "Repeat: one"),
+        };
+        if icon_at(ui, egui::pos2(cx + 126.0, by), 44.0, ricon, false, none, rink, rtip).clicked() {
+            self.cycle_repeat();
+        }
+        if self.shuffle {
+            ui.painter().circle_filled(egui::pos2(cx - 126.0, by + 19.0), 2.0, ac);
+        }
+        if self.repeat != Repeat::Off {
+            ui.painter().circle_filled(egui::pos2(cx + 126.0, by + 19.0), 2.0, ac);
+        }
+        let half = (full.width() * 0.25 - 12.0).clamp(110.0, 300.0);
+        let sy = top + 74.0; // HTML #sqw y58..90
+        let sr = egui::Rect::from_min_max(egui::pos2(cx - half + 34.0, sy - 16.0), egui::pos2(cx + half - 34.0, sy + 16.0)); // #sqw 32 px high
+        ui.painter().text(egui::pos2(cx - half, sy), egui::Align2::LEFT_CENTER, fmt_time(shown), egui::FontId::proportional(12.0), weak);
+        ui.painter().text(egui::pos2(cx + half, sy), egui::Align2::RIGHT_CENTER, fmt_time(dur), egui::FontId::proportional(12.0), weak);
+        self.bar_seek(ui, ctx, sr, shown, dur, playing, now, ac);
+    }
+
+    /// Right third of the bottom bar: volume, mute, show in queue / Directory, add to playlist.
+    fn bar_right(&mut self, ui: &mut egui::Ui, ctx: &egui::Context, now: f64, ac: egui::Color32, full: egui::Rect, cur_song: &Option<Arc<Song>>) {
+        let top = full.top();
+        let none = egui::Color32::TRANSPARENT;
+        let ink = MUTED;
+        let fr = (full.width() - 48.0) / 4.0;
+        let right = full.right() - 12.0;
+        let hot = ctx.animate_bool_with_time(egui::Id::new("volp_hot"), now < self.vhud_t + 0.9, 0.15); // #volp.hot: green while it changes (.15 s)
+        let volp_col = egui::Color32::from_rgb(
+            (MUTED.r() as f32 + (ACCENT.r() as f32 - MUTED.r() as f32) * hot) as u8,
+            (MUTED.g() as f32 + (ACCENT.g() as f32 - MUTED.g() as f32) * hot) as u8,
+            (MUTED.b() as f32 + (ACCENT.b() as f32 - MUTED.b() as f32) * hot) as u8,
+        );
+        ui.painter().text(egui::pos2(right, top + 47.0), egui::Align2::RIGHT_CENTER, format!("{}%", (self.volume * 100.0).round() as i32), bold(12.8), volp_col);
+        let sw = (fr - 235.5).clamp(40.0, 110.0); // HTML #vol: flex 1, max 110; the three buttons on its left (Show in queue, Show in Directory tab, Add to playlist) take the space first
+        let vr = egui::Rect::from_min_max(egui::pos2(right - 37.5 - sw, top + 39.0), egui::pos2(right - 37.5, top + 55.0));
+        let vicon = if self.volume <= 0.001 { ph::SPEAKER_X } else if self.volume < 0.5 { ph::SPEAKER_LOW } else { ph::SPEAKER_HIGH };
+        if icon_at(ui, egui::pos2(vr.left() - 21.0, top + 47.0), 44.0, vicon, false, none, ink, "Mute").clicked() {
+            if self.volume > 0.0 {
+                self.vol_before = self.volume;
+                self.volume = 0.0;
+            } else {
+                self.volume = self.vol_before.max(0.1);
+            }
+            if let Some(e) = &self.engine {
+                e.set_volume(self.volume);
+            }
+            self.put_volume(self.volume);
+        }
+        // HTML #addpl (44 px button, gap 8, left of the speaker) and, to its left, "Show in Directory tab" (the exe's own button)
+        let (pl_c, dir_c, q_c) = (egui::pos2(vr.left() - 64.0, top + 47.0), egui::pos2(vr.left() - 116.0, top + 47.0), egui::pos2(vr.left() - 168.0, top + 47.0));
+        if icon_at(ui, q_c, 44.0, ph::QUEUE, false, none, ink, "Show in queue").clicked() {
+            self.show_in_queue();
+        }
+        if icon_at(ui, dir_c, 44.0, ph::FOLDER, false, none, ink, "Show in Directory tab").clicked() {
+            match cur_song {
+                Some(s) => {
+                    let path = s.path.clone();
+                    self.loc_action(ctx, 1, &path);
+                }
+                None => self.say("Play a song first"),
+            }
+        }
+        if icon_at(ui, pl_c, 44.0, ph::LIST_PLUS, false, none, ink, "Add to playlist").clicked() {
+            match cur_song {
+                Some(s) => self.pl_open_up(vec![s.clone()], egui::pos2(pl_c.x + 22.0, pl_c.y - 22.0 - 4.0)),
+                None => self.say("Play a song first"),
+            }
+        }
+        let (vv, _) = bar(ui, "vol", vr, self.volume as f64, 1.0, true, ac);
+        if let Some(v) = vv {
+            self.volume = v as f32;
+            if let Some(e) = &self.engine {
+                e.set_volume(self.volume);
+            }
+            self.put_volume(self.volume);
+            self.vhud_t = now; // the pop-up also shows while the slider is dragged
+        }
     }
 }
