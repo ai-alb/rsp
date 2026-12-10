@@ -151,8 +151,8 @@ impl App {
         Ok(())
     }
 
-    fn tlp_ui(&mut self, ctx: &egui::Context) {
-        let Some(mut p) = self.tlp.take() else { return };
+    /// A write that finished: reports errors in the list, or ends the list (false) when all songs were written.
+    fn tlp_poll(&mut self, ctx: &egui::Context, p: &mut TlPick) -> bool {
         // a write that finished
         let res = p.save.as_ref().map(|rx| rx.try_recv());
         match res {
@@ -163,7 +163,7 @@ impl App {
                     self.taged_saved(ctx, &paths);
                 }
                 if done.errs.is_empty() {
-                    return;
+                    return false;
                 }
                 p.msg = Some(format!("Saved {} of {} songs. {} failed, first problem: {}", done.ok, done.total, done.errs.len(), done.errs[0]));
             }
@@ -173,6 +173,15 @@ impl App {
                 p.msg = Some("The write stopped unexpectedly".to_string());
             }
             None => {}
+        }
+        true
+    }
+
+    fn tlp_ui(&mut self, ctx: &egui::Context) {
+        let Some(mut p) = self.tlp.take() else { return };
+        // a write that finished
+        if !self.tlp_poll(ctx, &mut p) {
+            return;
         }
         let saving = p.save.is_some();
         let n_write = p.rows.iter().filter(|r| r.on && !tlp_edit(r).is_empty()).count();
@@ -248,62 +257,7 @@ impl App {
             }
             let mut gb = b.new_child(egui::UiBuilder::new().max_rect(gr));
             gb.set_clip_rect(gr);
-            let total: f32 = heights.iter().sum();
-            egui::ScrollArea::vertical().id_salt("tlp_sc").auto_shrink([false, false]).show_viewport(&mut gb, |ui, viewport| {
-                let w = ui.available_width();
-                let (area, _) = ui.allocate_exact_size(egui::vec2(w, total), egui::Sense::hover());
-                let ow = ((w - 36.0) * 0.40).max(60.0);
-                let mut y = 0.0f32;
-                for (i, r) in p.rows.iter_mut().enumerate() {
-                    let h = heights[i];
-                    if y + h < viewport.min.y - 4.0 || y > viewport.max.y + 4.0 {
-                        y += h;
-                        continue;
-                    }
-                    let top = area.top() + y;
-                    let cb = egui::Rect::from_min_size(egui::pos2(area.left(), top + 6.0), egui::vec2(24.0, 24.0));
-                    if ui.put(cb, egui::Checkbox::without_text(&mut r.on)).changed() {
-                        touched = true;
-                    }
-                    let mut line = 0.0f32;
-                    let wants3 = tlp_show(r);
-                    for field in 0..3 {
-                        let (want, orig, id) = match field {
-                            0 => (wants3[0], r.t.clone(), format!("tlp_t{i}")),
-                            1 => (wants3[1], r.a.clone(), format!("tlp_a{i}")),
-                            _ => (wants3[2], r.ar.clone(), format!("tlp_r{i}")),
-                        };
-                        if !want {
-                            continue;
-                        }
-                        let ry = top + 4.0 + line * 40.0;
-                        let tag = ["Title", "Album", "Artist"][field];
-                        let lab = if field < 2 { ["", "official", "ML", "edited", "LLM"][r.st[field] as usize] } else { "" };
-                        let head = if lab.is_empty() { tag.to_string() } else { format!("{tag} ({lab})") };
-                        let g = art_line(ui, &format!("{head}: {orig}"), egui::FontId::proportional(13.0), MUTED, ow);
-                        ui.painter().galley(egui::pos2(area.left() + 32.0, ry + 16.0 - g.size().y / 2.0), g, egui::Color32::WHITE);
-                        let fr = egui::Rect::from_min_size(egui::pos2(area.left() + 32.0 + ow + 8.0, ry), egui::vec2((w - 32.0 - ow - 8.0).max(60.0), 32.0));
-                        let (text, settled) = match field {
-                            0 => (&mut r.et, &mut r.ft),
-                            1 => (&mut r.ea, &mut r.fa),
-                            _ => (&mut r.ear, &mut r.far),
-                        };
-                        let before = text.clone();
-                        art_field(ui, fr, &id, text, if *settled { "" } else { "waiting for the translator..." });
-                        let changed = *text != before;
-                        if changed {
-                            *settled = true; // typed by hand: the translation must not overwrite it
-                            touched = true;
-                        }
-                        if changed && field < 2 {
-                            r.st[field] = 3;
-                        }
-                        line += 1.0;
-                    }
-                    ui.painter().hline(area.left()..=area.right(), top + h - 2.0, egui::Stroke::new(1.0, LYP_LINE));
-                    y += h;
-                }
-            });
+            tlp_list(&mut p, &mut gb, &heights, &mut touched);
         });
         if touched || toggle_all {
             p.touched = true;
@@ -315,28 +269,7 @@ impl App {
             }
         }
         if do_write && !saving {
-            let jobs: Vec<(std::path::PathBuf, crate::tagedit::Edit)> =
-                p.rows.iter().filter(|r| r.on).map(|r| (std::path::PathBuf::from(&r.path), crate::tagedit::Edit { set: tlp_edit(r) })).filter(|(_, e)| !e.set.is_empty()).collect();
-            let names: Vec<String> = p.rows.iter().filter(|r| r.on && !tlp_edit(r).is_empty()).map(|r| r.name.clone()).collect();
-            if !jobs.is_empty() {
-                let (tx, rx) = channel();
-                let c2 = ctx.clone();
-                std::thread::spawn(move || {
-                    let total = jobs.len();
-                    let mut ok = 0;
-                    let mut errs = Vec::new();
-                    for (i, (path, edit)) in jobs.iter().enumerate() {
-                        match crate::tagedit::write(path, edit) {
-                            Ok(()) => ok += 1,
-                            Err(m) => errs.push(format!("{}: {m}", names.get(i).cloned().unwrap_or_default())),
-                        }
-                    }
-                    let _ = tx.send(TagDone { ok, total, errs });
-                    c2.request_repaint();
-                });
-                p.save = Some(rx);
-                p.msg = None;
-            }
+            tlp_start_write(&mut p, ctx);
         }
         if esc_key(ctx, "tlp") {
             close = true;
@@ -349,5 +282,91 @@ impl App {
             self.say("Checks and edits not written yet. Close again to discard them, or Write.");
         }
         self.tlp = Some(p);
+    }
+}
+
+/// "English tags" list: one block per song with its check box and the editable text.
+fn tlp_list(p: &mut TlPick, gb: &mut egui::Ui, heights: &[f32], touched: &mut bool) {
+    let total: f32 = heights.iter().sum();
+    egui::ScrollArea::vertical().id_salt("tlp_sc").auto_shrink([false, false]).show_viewport(gb, |ui, viewport| {
+        let w = ui.available_width();
+        let (area, _) = ui.allocate_exact_size(egui::vec2(w, total), egui::Sense::hover());
+        let ow = ((w - 36.0) * 0.40).max(60.0);
+        let mut y = 0.0f32;
+        for (i, r) in p.rows.iter_mut().enumerate() {
+            let h = heights[i];
+            if y + h < viewport.min.y - 4.0 || y > viewport.max.y + 4.0 {
+                y += h;
+                continue;
+            }
+            let top = area.top() + y;
+            let cb = egui::Rect::from_min_size(egui::pos2(area.left(), top + 6.0), egui::vec2(24.0, 24.0));
+            if ui.put(cb, egui::Checkbox::without_text(&mut r.on)).changed() {
+                *touched = true;
+            }
+            let mut line = 0.0f32;
+            let wants3 = tlp_show(r);
+            for field in 0..3 {
+                let (want, orig, id) = match field {
+                    0 => (wants3[0], r.t.clone(), format!("tlp_t{i}")),
+                    1 => (wants3[1], r.a.clone(), format!("tlp_a{i}")),
+                    _ => (wants3[2], r.ar.clone(), format!("tlp_r{i}")),
+                };
+                if !want {
+                    continue;
+                }
+                let ry = top + 4.0 + line * 40.0;
+                let tag = ["Title", "Album", "Artist"][field];
+                let lab = if field < 2 { ["", "official", "ML", "edited", "LLM"][r.st[field] as usize] } else { "" };
+                let head = if lab.is_empty() { tag.to_string() } else { format!("{tag} ({lab})") };
+                let g = art_line(ui, &format!("{head}: {orig}"), egui::FontId::proportional(13.0), MUTED, ow);
+                ui.painter().galley(egui::pos2(area.left() + 32.0, ry + 16.0 - g.size().y / 2.0), g, egui::Color32::WHITE);
+                let fr = egui::Rect::from_min_size(egui::pos2(area.left() + 32.0 + ow + 8.0, ry), egui::vec2((w - 32.0 - ow - 8.0).max(60.0), 32.0));
+                let (text, settled) = match field {
+                    0 => (&mut r.et, &mut r.ft),
+                    1 => (&mut r.ea, &mut r.fa),
+                    _ => (&mut r.ear, &mut r.far),
+                };
+                let before = text.clone();
+                art_field(ui, fr, &id, text, if *settled { "" } else { "waiting for the translator..." });
+                let changed = *text != before;
+                if changed {
+                    *settled = true; // typed by hand: the translation must not overwrite it
+                    *touched = true;
+                }
+                if changed && field < 2 {
+                    r.st[field] = 3;
+                }
+                line += 1.0;
+            }
+            ui.painter().hline(area.left()..=area.right(), top + h - 2.0, egui::Stroke::new(1.0, LYP_LINE));
+            y += h;
+        }
+    });
+}
+
+/// Writes the checked songs on a background thread; the result comes back through `p.save`.
+fn tlp_start_write(p: &mut TlPick, ctx: &egui::Context) {
+    let jobs: Vec<(std::path::PathBuf, crate::tagedit::Edit)> =
+        p.rows.iter().filter(|r| r.on).map(|r| (std::path::PathBuf::from(&r.path), crate::tagedit::Edit { set: tlp_edit(r) })).filter(|(_, e)| !e.set.is_empty()).collect();
+    let names: Vec<String> = p.rows.iter().filter(|r| r.on && !tlp_edit(r).is_empty()).map(|r| r.name.clone()).collect();
+    if !jobs.is_empty() {
+        let (tx, rx) = channel();
+        let c2 = ctx.clone();
+        std::thread::spawn(move || {
+            let total = jobs.len();
+            let mut ok = 0;
+            let mut errs = Vec::new();
+            for (i, (path, edit)) in jobs.iter().enumerate() {
+                match crate::tagedit::write(path, edit) {
+                    Ok(()) => ok += 1,
+                    Err(m) => errs.push(format!("{}: {m}", names.get(i).cloned().unwrap_or_default())),
+                }
+            }
+            let _ = tx.send(TagDone { ok, total, errs });
+            c2.request_repaint();
+        });
+        p.save = Some(rx);
+        p.msg = None;
     }
 }
