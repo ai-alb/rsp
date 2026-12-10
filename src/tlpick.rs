@@ -1,4 +1,4 @@
-// "Corrected tags": the check list after "Paste from LLM" in the tag editor (several songs). Left: the tag now, right: the text from the
+// "Corrected tags": the check list after "LLM paste" in the tag editor (several songs). Left: the tag now, right: the text from the
 // LLM (editable). The user checks what to write; nothing is written before "Write".
 // Writing uses `tagedit::write` per song (temp copy, read back, rename). Included in app.rs.
 

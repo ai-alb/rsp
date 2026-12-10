@@ -50,7 +50,7 @@ struct TagEd {
     add_filter: String,
     save: Option<Receiver<TagDone>>,
     msg: Option<String>,
-    paste_wait: Option<Instant>,    // many songs: "Paste from LLM" asked the clipboard, the text arrives as a paste event
+    paste_wait: Option<Instant>,    // many songs: "LLM paste" asked the clipboard, the text arrives as a paste event
 }
 
 include!("tagfns.rs");
@@ -89,7 +89,7 @@ fn taged_head(b: &mut egui::Ui, e: &TagEd, bx: egui::Rect, busy: bool, o: &mut T
     }
     let head = if single { format!("Tags of \u{201c}{}\u{201d}", e.title) } else { format!("Tags of {}", e.title) };
     // pills left of the close button, right to left
-    let labels: &[&str] = &["Find online", "Paste from LLM", "Copy for LLM"];
+    let labels: &[&str] = &["Find online", "LLM paste", "LLM copy"];
     let mut x_right = cr.left() - 8.0;
     for lab in labels.iter() {
         let w = lyp_tw(&b, lab, 12.0) + 26.0;
@@ -97,7 +97,7 @@ fn taged_head(b: &mut egui::Ui, e: &TagEd, bx: egui::Rect, busy: bool, o: &mut T
         if lyp_pill(b, &format!("taged_hdr_{lab}"), er, lab, false, 12.0, !busy).clicked() {
             match *lab {
                 "Find online" => o.find_online = true,
-                "Paste from LLM" => o.want_paste = true,
+                "LLM paste" => o.want_paste = true,
                 _ => o.copy_llm = true,
             }
         }
@@ -424,7 +424,7 @@ impl App {
         }
     }
 
-    /// "Paste from LLM": the clipboard text arrives as a paste event, then the review list opens. True = the editor closes.
+    /// "LLM paste": the clipboard text arrives as a paste event, then the review list opens. True = the editor closes.
     fn taged_paste(&mut self, ctx: &egui::Context, e: &mut TagEd) -> bool {
         if let Some(t0) = e.paste_wait {
             let got = ctx.input(|i| i.events.iter().find_map(|ev| if let egui::Event::Paste(t) = ev { Some(t.clone()) } else { None }));
