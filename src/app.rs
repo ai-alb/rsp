@@ -384,6 +384,7 @@ include!("tagline.rs");
 include!("menus.rs");
 include!("appnew.rs");
 include!("libpane.rs");
+include!("librows.rs");
 include!("qpane.rs");
 include!("nppane.rs");
 
