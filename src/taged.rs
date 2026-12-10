@@ -414,13 +414,10 @@ impl App {
                 }
             }
         }
-        if self.scan_rx.is_some() {
-            self.say("Tags saved. A scan is running: rescan the folder afterwards to show them everywhere.");
-        } else if dirs.is_empty() {
+        if self.rescan_dirs(ctx, dirs) {
             self.say("Tags saved");
         } else {
-            self.start_scan_of(ctx, dirs, false);
-            self.say("Tags saved");
+            self.say("Tags saved. They show everywhere after the running scan.");
         }
     }
 

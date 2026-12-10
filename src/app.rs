@@ -258,6 +258,7 @@ pub struct App {
     vol_before: f32,
     seeking: Option<f64>,
     scan_rx: Option<Receiver<scan::Msg>>,
+    rescan_later: Vec<String>,       // folders to rescan when the running scan ends
     lib_job: Option<LibJob>, // library reload after a scan, running on a worker thread (R98)
     status: String,
     rng: u64,
@@ -483,6 +484,7 @@ impl eframe::App for App {
             };
             let known: std::collections::HashSet<String> = self.songs.iter().map(|s| s.path.clone()).collect();
             self.reload_songs_bg(ctx, was, known);
+            self.rescan_held(ctx); // folders written to while this scan ran (R214)
         }
         if let Some(m) = crate::art::take_msg() {
             self.say(&m);

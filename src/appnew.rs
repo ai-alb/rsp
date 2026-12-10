@@ -98,6 +98,7 @@ impl App {
             vol_before: if volume > 0.0 { volume } else { 0.8 },
             seeking: None,
             scan_rx: None,
+            rescan_later: Vec::new(),
             lib_job: None,
             status: String::new(),
             q_drag: None,

@@ -115,6 +115,27 @@ impl App {
         self.start_scan_of(ctx, folders, force);
     }
 
+    /// Rescan of folders whose files the player just wrote. While a scan runs they wait for it to end (R214): false then.
+    fn rescan_dirs(&mut self, ctx: &egui::Context, dirs: Vec<String>) -> bool {
+        if self.scan_rx.is_none() {
+            self.start_scan_of(ctx, dirs, false);
+            return true;
+        }
+        for d in dirs {
+            if !self.rescan_later.contains(&d) {
+                self.rescan_later.push(d);
+            }
+        }
+        false
+    }
+
+    /// Starts the rescan that `rescan_dirs` held back. A folder removed from the library meanwhile is left out.
+    fn rescan_held(&mut self, ctx: &egui::Context) {
+        let mut dirs = std::mem::take(&mut self.rescan_later);
+        dirs.retain(|d| self.folders.iter().any(|f| Path::new(d).starts_with(f)));
+        self.start_scan_of(ctx, dirs, false);
+    }
+
     /// Scans only `folders` (the HTML "Rescan folder": a root or any folder below it); songs outside them are left alone.
     fn start_scan_of(&mut self, ctx: &egui::Context, folders: Vec<String>, force: bool) {
         if self.scan_rx.is_some() || folders.is_empty() {

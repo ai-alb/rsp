@@ -7,6 +7,12 @@ const MUTED: egui::Color32 = theme::MUTED;
 /// dark background, picture fitted to the window) opened by the default browser = the HTML's new tab. Paint only when no default
 /// browser is set.
 fn open_image(f: &Path, viewer: &str) {
+    // on its own thread: the registry queries below wait for a child process (R209)
+    let (f, viewer) = (f.to_path_buf(), viewer.to_string());
+    std::thread::spawn(move || open_image_now(&f, &viewer));
+}
+
+fn open_image_now(f: &Path, viewer: &str) {
     // the viewer the user chose (setting `viewer_path`, e.g. JPEGView.exe) comes first
     if !viewer.is_empty() && Path::new(viewer).is_file() && std::process::Command::new(viewer).arg(f).spawn().is_ok() {
         return;
@@ -23,12 +29,21 @@ fn open_image(f: &Path, viewer: &str) {
                 return;
             }
         }
-        let has_browser = std::process::Command::new("reg")
-            .args(["query", r"HKCU\Software\Microsoft\Windows\Shell\Associations\UrlAssociations\http\UserChoice", "/v", "ProgId"])
-            .creation_flags(NO_WINDOW)
-            .output()
-            .map(|o| o.status.success())
-            .unwrap_or(false);
+        let prog_id = |key: &str| -> Option<String> {
+            let o = std::process::Command::new("reg").args(["query", key, "/v", "ProgId"]).creation_flags(NO_WINDOW).output().ok()?;
+            if !o.status.success() {
+                return None;
+            }
+            let text = String::from_utf8_lossy(&o.stdout);
+            let line = text.lines().find(|l| l.trim_start().starts_with("ProgId"))?;
+            line.split_whitespace().last().map(str::to_string)
+        };
+        // the page below is opened by whatever owns `.html`: it must be the browser, not an editor (R209).
+        // No `.html` choice of the user = the system default, which is a browser. Firefox names the two differently.
+        let has_browser = prog_id(r"HKCU\Software\Microsoft\Windows\Shell\Associations\UrlAssociations\http\UserChoice").is_some_and(|http| {
+            prog_id(r"HKCU\Software\Microsoft\Windows\CurrentVersion\Explorer\FileExts\.html\UserChoice")
+                .is_none_or(|html| html == http || (http.starts_with("FirefoxURL") && html.starts_with("FirefoxHTML")))
+        });
         if has_browser {
             if let (Some(dir), Some(name)) = (f.parent(), f.file_name().and_then(|n| n.to_str())) {
                 let page = format!(

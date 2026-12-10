@@ -36,6 +36,8 @@ struct Req {
 
 struct Done {
     key: String,
+    base: String,
+    since: usize, // `Shared::epoch` when the read began
     img: Option<(usize, usize, Vec<u8>)>,
 }
 
@@ -55,6 +57,32 @@ struct Shared {
     hold: AtomicBool, // a forced scan is reading the tags: cover workers wait (only the Now Playing cover is made)
     epoch: AtomicUsize, // raised by `forget` / `clear`: workers drop their folder-cover memory when it changes
     full_busy: AtomicUsize, // Now Playing covers being made right now: other workers start no new disk read meanwhile
+    gone: Mutex<HashMap<String, usize>>, // album key -> `epoch` of its last `forget`: an older read is dropped (R221)
+}
+
+/// True when `base` was forgotten after a read that began at epoch `since`: its picture is the old one.
+fn is_stale(gone: &HashMap<String, usize>, base: &str, since: usize) -> bool {
+    gone.get(base).is_some_and(|&at| since < at)
+}
+
+/// A job of the thumbnail writer: key and picture bytes (empty = "no cover"); None = delete the stored row.
+type ThumbJob = (String, Option<Vec<u8>>);
+
+/// Where a worker stores the thumbnail it made.
+struct Store<'a> {
+    shared: &'a Shared,
+    wtx: &'a Sender<ThumbJob>,
+    since: usize,
+}
+
+impl Store<'_> {
+    fn put(&self, base: &str, data: Vec<u8>) {
+        // the send stays under the lock: a `forget` comes either before the check or after the job is in the queue
+        let gone = self.shared.gone.lock().unwrap_or_else(|e| e.into_inner());
+        if !is_stale(&gone, base, self.since) {
+            let _ = self.wtx.send((base.to_string(), Some(data)));
+        }
+    }
 }
 
 enum Slot {
@@ -67,6 +95,7 @@ pub struct ArtCache {
     map: RefCell<HashMap<String, (Slot, Cell<u64>)>>,
     shared: Arc<Shared>,
     rx: Receiver<Done>,
+    wtx: Sender<ThumbJob>,
     frame: Cell<u64>,
     px32: RefCell<HashMap<String, Vec<u8>>>, // 32x32 RGBA of thumbnails, for the cover colour
 }
@@ -113,7 +142,7 @@ impl ArtCache {
         // reading covers waits on the disk, so use more threads than cores (like the thumbpack CLI)
         let workers = (std::thread::available_parallelism().map_or(4, |n| n.get()) * 2).clamp(8, 24);
         // one writer thread stores thumbnails in batches (one transaction per batch)
-        let (wtx, wrx) = channel::<(String, Vec<u8>)>();
+        let (wtx, wrx) = channel::<ThumbJob>();
         let _ = std::thread::Builder::new().name("art-write".into()).spawn(move || writer(wrx));
         for n in 0..workers {
             let shared = shared.clone();
@@ -122,7 +151,7 @@ impl ArtCache {
             let ctx = ctx.clone();
             let _ = std::thread::Builder::new().name(format!("art-{n}")).spawn(move || worker(shared, tx, wtx, ctx));
         }
-        ArtCache { map: RefCell::new(HashMap::new()), shared, rx, frame: Cell::new(0), px32: RefCell::new(HashMap::new()) }
+        ArtCache { map: RefCell::new(HashMap::new()), shared, rx, wtx, frame: Cell::new(0), px32: RefCell::new(HashMap::new()) }
     }
 
     /// Called once per frame: turns finished images into textures and forgets old ones when there are many.
@@ -130,6 +159,9 @@ impl ArtCache {
         self.frame.set(self.frame.get() + 1);
         let mut got = false;
         while let Ok(d) = self.rx.try_recv() {
+            if is_stale(&self.shared.gone.lock().unwrap_or_else(|e| e.into_inner()), &d.base, d.since) {
+                continue; // `forget` removed the slot; a newer request brings the new picture
+            }
             got = true;
             let slot = match d.img {
                 Some((w, h, px)) => {
@@ -315,13 +347,19 @@ impl ArtCache {
 
     /// Forget the pictures of one album key (`base_key`): after a cover was written into a song, the next draw loads it again.
     pub fn forget(&self, base: &str) {
-        self.shared.epoch.fetch_add(1, Ordering::Relaxed);
+        let at = self.shared.epoch.fetch_add(1, Ordering::Relaxed) + 1;
+        self.shared.gone.lock().unwrap_or_else(|e| e.into_inner()).insert(base.to_string(), at);
         self.map.borrow_mut().retain(|k, _| k.get(1..) != Some(base));
         let mut q = self.shared.q.lock().unwrap_or_else(|e| e.into_inner());
         if q.hover.as_ref().is_some_and(|r| r.base == base) {
             q.hover = None;
         }
         self.px32.borrow_mut().remove(&format!("T{base}"));
+    }
+
+    /// Deletes the stored thumbnail of `base` after the writes already queued: call after `forget`, so none of them brings it back.
+    pub fn forget_thumb(&self, base: &str) {
+        let _ = self.wtx.send((base.to_string(), None));
     }
 
     /// Forget everything (after a database rebuild).
@@ -342,7 +380,7 @@ pub fn take_msg() -> Option<String> {
 }
 
 /// Stores thumbnails: takes everything that is waiting (up to 64) and writes it in one transaction.
-fn writer(rx: Receiver<(String, Vec<u8>)>) {
+fn writer(rx: Receiver<ThumbJob>) {
     crate::prio::set(crate::prio::Prio::Low);
     let mut conn = match db::open() {
         Ok(c) => c,
@@ -356,14 +394,23 @@ fn writer(rx: Receiver<(String, Vec<u8>)>) {
     };
     let _ = conn.busy_timeout(std::time::Duration::from_secs(5));
     while let Ok(first) = rx.recv() {
-        let mut batch = vec![first];
-        while batch.len() < 64 {
-            match rx.try_recv() {
-                Ok(x) => batch.push(x),
-                Err(_) => break,
-            }
+        let mut batch: Vec<(String, Vec<u8>)> = Vec::new();
+        let mut del = None;
+        let mut next = Some(first);
+        while let Some((key, data)) = next {
+            let Some(data) = data else {
+                del = Some(key); // the puts before it are stored first
+                break;
+            };
+            batch.push((key, data));
+            next = if batch.len() < 64 { rx.try_recv().ok() } else { None };
         }
-        db::art_put_many(&mut conn, &batch);
+        if !batch.is_empty() {
+            db::art_put_many(&mut conn, &batch);
+        }
+        if let Some(key) = del {
+            db::art_del(&conn, &key);
+        }
     }
 }
 
@@ -377,7 +424,7 @@ impl Drop for Busy {
     }
 }
 
-fn worker(shared: Arc<Shared>, tx: std::sync::mpsc::Sender<Done>, wtx: Sender<(String, Vec<u8>)>, ctx: egui::Context) {
+fn worker(shared: Arc<Shared>, tx: std::sync::mpsc::Sender<Done>, wtx: Sender<ThumbJob>, ctx: egui::Context) {
     crate::prio::set(crate::prio::Prio::Low);
     let conn = db::open().ok();
     if let Some(c) = &conn {
@@ -430,8 +477,9 @@ fn worker(shared: Arc<Shared>, tx: std::sync::mpsc::Sender<Done>, wtx: Sender<(S
             covers.clear(); // a cover file added or changed later is found again
             epoch = g;
         }
+        let store = Store { shared: &shared, wtx: &wtx, since: g };
         if req.warm {
-            let _ = load_safe(conn.as_ref(), &wtx, &mut covers, &req);
+            let _ = load_safe(conn.as_ref(), &store, &mut covers, &req);
             // a request of an older round (its queue was replaced by a newer `warm`) must not count down the new round's total
             if req.round == shared.warm_gen.load(Ordering::Relaxed) {
                 let _ = shared.left.fetch_update(Ordering::Relaxed, Ordering::Relaxed, |v| Some(v.saturating_sub(1)));
@@ -439,15 +487,15 @@ fn worker(shared: Arc<Shared>, tx: std::sync::mpsc::Sender<Done>, wtx: Sender<(S
             continue;
         }
         let _busy = if req.full { Some(Busy(shared.clone())) } else { None }; // counted at pop time; released when this pass ends, even on a panic
-        let img = load_safe(conn.as_ref(), &wtx, &mut covers, &req);
-        let _ = tx.send(Done { key: req.key, img });
+        let img = load_safe(conn.as_ref(), &store, &mut covers, &req);
+        let _ = tx.send(Done { key: req.key, base: req.base, since: g, img });
         crate::app::rp(&ctx);
     }
 }
 
 /// `load` that cannot take the worker down: a panic on a bad image gives "no image" and the request is answered as usual.
-fn load_safe(conn: Option<&rusqlite::Connection>, wtx: &Sender<(String, Vec<u8>)>, covers: &mut HashMap<PathBuf, Option<PathBuf>>, req: &Req) -> Option<(usize, usize, Vec<u8>)> {
-    std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| load(conn, wtx, covers, req))).unwrap_or(None)
+fn load_safe(conn: Option<&rusqlite::Connection>, store: &Store<'_>, covers: &mut HashMap<PathBuf, Option<PathBuf>>, req: &Req) -> Option<(usize, usize, Vec<u8>)> {
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| load(conn, store, covers, req))).unwrap_or(None)
 }
 
 pub(crate) fn find_cover(dir: &Path) -> Option<PathBuf> {
@@ -592,7 +640,7 @@ fn rgba(img: &DynamicImage) -> (usize, usize, Vec<u8>) {
     (r.width() as usize, r.height() as usize, r.into_raw())
 }
 
-fn load(conn: Option<&rusqlite::Connection>, wtx: &Sender<(String, Vec<u8>)>, covers: &mut HashMap<PathBuf, Option<PathBuf>>, req: &Req) -> Option<(usize, usize, Vec<u8>)> {
+fn load(conn: Option<&rusqlite::Connection>, store: &Store<'_>, covers: &mut HashMap<PathBuf, Option<PathBuf>>, req: &Req) -> Option<(usize, usize, Vec<u8>)> {
     if !req.full && !req.warm {
         if let Some(c) = conn {
             if let Some(b) = db::art_get(c, &req.base) {
@@ -636,7 +684,7 @@ fn load(conn: Option<&rusqlite::Connection>, wtx: &Sender<(String, Vec<u8>)>, co
     let img = bytes.and_then(|b| decode(&b, if req.full { side } else { side * 2 })).map(square);
     let Some(img) = img else {
         if !req.full && !read_failed {
-            let _ = wtx.send((req.base.clone(), Vec::new()));
+            store.put(&req.base, Vec::new());
         }
         return None;
     };
@@ -645,7 +693,7 @@ fn load(conn: Option<&rusqlite::Connection>, wtx: &Sender<(String, Vec<u8>)>, co
         let mut out = Vec::new();
         let ok = jpeg_encoder::Encoder::new(&mut out, 82).encode(rgb.as_raw(), rgb.width() as u16, rgb.height() as u16, jpeg_encoder::ColorType::Rgb).is_ok();
         if ok {
-            let _ = wtx.send((req.base.clone(), out)); // stored by the writer thread
+            store.put(&req.base, out); // stored by the writer thread
         }
     }
     let img = DynamicImage::ImageRgb8(rgb);

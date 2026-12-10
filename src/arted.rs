@@ -5,14 +5,29 @@
 
 use crate::artsearch::{ArtCand, Msg};
 
-type ArtThumb = (usize, usize, usize, Option<Vec<u8>>); // item index, width, height, RGBA of the grid picture; None = the width / height are the size of the full picture
+type ArtThumb = (usize, usize, usize, Option<Vec<u8>>); // item index, width, height, RGBA of the grid picture; None = the width / height are the size of the full picture, 0 x 0 = no preview
 
 struct ArtItem {
     c: ArtCand,
     local: Option<Arc<Vec<u8>>>, // a picture chosen from disk
-    dim: Option<(u32, u32)>,     // pixel size of the picture that Save would use
+    dim: Option<String>,         // pill text: pixel size of the picture that Save would use
     tex: Option<egui::TextureHandle>,
+    bad: bool,                   // the grid picture could not be fetched or read
+    sub: String,                 // second line of the card, built once (R218)
 }
+
+/// Second line of a card: source, artist, extra info.
+fn art_sub(c: &ArtCand) -> String {
+    [c.src, c.artist.as_str(), c.info.as_str()].iter().filter(|s| !s.is_empty()).copied().collect::<Vec<_>>().join(" \u{b7} ")
+}
+
+/// Pill text with the pixel size of a picture.
+fn art_dim(w: u32, h: u32) -> String {
+    format!("{w} \u{d7} {h}")
+}
+
+/// The song's current cover, read and decoded by a worker (R212): size, grid picture (width, height, RGBA). None = no cover.
+type ArtCur = Option<(u32, u32, usize, usize, Vec<u8>)>;
 
 /// Result of a finished save: the songs that got the cover, one line per song that failed.
 struct ArtDone {
@@ -41,6 +56,7 @@ struct ArtEd {
     album: String,
     cur: Option<egui::TextureHandle>,
     cur_info: String,
+    crx: Option<Receiver<ArtCur>>, // the current cover, being read
     items: Vec<ArtItem>,
     sel: Option<usize>,
     srx: Option<Receiver<Msg>>,
@@ -72,22 +88,26 @@ impl App {
             self.say("Song not in the library any more"); // R213
             return;
         };
-        let (cur, cur_info) = match crate::art::cover_bytes(path).and_then(|b| image::load_from_memory(&b).ok()) {
-            Some(img) => {
-                let (w, h) = (img.width(), img.height());
+        // a big embedded cover takes a while to decode: not on the UI thread (R212)
+        let (ctx2, file) = (ctx.clone(), path.to_string());
+        let (ctx_tx, crx) = channel::<ArtCur>();
+        std::thread::spawn(move || {
+            let cur = crate::art::cover_bytes(&file).and_then(|b| image::load_from_memory(&b).ok()).map(|img| {
                 let (tw, th, px) = art_rgba(&img);
-                (Some(ctx.load_texture("arted_cur", egui::ColorImage::from_rgba_unmultiplied([tw, th], &px), egui::TextureOptions::LINEAR)), format!("{w} \u{d7} {h}"))
-            }
-            None => (None, "none".to_string()),
-        };
+                (img.width(), img.height(), tw, th, px)
+            });
+            let _ = ctx_tx.send(cur);
+            ctx2.request_repaint();
+        });
         let title = if paths.len() > 1 { format!("{} songs", paths.len()) } else { s.title.clone() };
         let mut e = ArtEd {
             paths,
             title,
             artist: s.artist.clone(),
             album: s.album.clone(),
-            cur,
-            cur_info,
+            cur: None,
+            cur_info: String::new(),
+            crx: Some(crx),
             items: Vec::new(),
             sel: None,
             srx: None,
@@ -128,19 +148,17 @@ impl App {
                 self.art.forget(&base);
                 if s.album.is_empty() {
                     db::art_del(&self.db, &base);
+                    self.art.forget_thumb(&base);
                 }
             }
             if !dir.is_empty() && seen.insert(dir.clone()) {
                 dirs.push(dir);
             }
         }
-        if self.scan_rx.is_some() {
-            self.say("Album art saved. A scan is running: rescan the folder afterwards to show it everywhere.");
-        } else if dirs.is_empty() {
+        if self.rescan_dirs(ctx, dirs) {
             self.say("Album art saved");
         } else {
-            self.start_scan_of(ctx, dirs, false);
-            self.say("Album art saved");
+            self.say("Album art saved. It shows everywhere after the running scan.");
         }
     }
 

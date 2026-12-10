@@ -38,13 +38,16 @@ fn art_spawn_thumb(pool: &Arc<ArtPool>, tx: std::sync::mpsc::Sender<ArtThumb>, c
             }
         };
         let mut gone = false;
-        if let Ok(b) = crate::artsearch::fetch(&url) {
-            if let Ok(img) = image::load_from_memory(&b) {
+        let img = crate::artsearch::fetch(&url).ok().and_then(|b| image::load_from_memory(&b).ok());
+        let (w, h, px) = match img {
+            Some(img) => {
                 let (w, h, px) = art_rgba(&img);
-                gone |= tx.send((idx, w, h, Some(px))).is_err();
-                ctx.request_repaint();
+                (w, h, Some(px))
             }
-        }
+            None => (0, 0, None), // the card says "no preview" instead of waiting for ever (R217)
+        };
+        gone |= tx.send((idx, w, h, px)).is_err();
+        ctx.request_repaint();
         if let Some((w, h)) = crate::artsearch::probe_size(&full) {
             gone |= tx.send((idx, w as usize, h as usize, None)).is_err();
             ctx.request_repaint();
@@ -150,22 +153,40 @@ fn art_poll(ctx: &egui::Context, e: &mut ArtEd) -> Option<Result<ArtDone, String
     }
     for c in found {
         let idx = e.items.len();
+        let mut bad = true;
         if let (Some(tx), Some(pool)) = (&e.ttx, &e.pool) {
             let u = if !c.thumb.is_empty() { c.thumb.clone() } else { c.full.first().cloned().unwrap_or_default() };
             if !u.is_empty() {
                 art_spawn_thumb(pool, tx.clone(), ctx.clone(), idx, u, c.full.clone());
+                bad = false;
             }
         }
-        e.items.push(ArtItem { c, local: None, dim: None, tex: None });
+        let sub = art_sub(&c);
+        e.items.push(ArtItem { c, local: None, dim: None, tex: None, bad, sub });
     }
     if let Some(rx) = &e.trx {
         while let Ok((i, w, h, px)) = rx.try_recv() {
             if let Some(it) = e.items.get_mut(i) {
                 match px {
                     Some(px) => it.tex = Some(ctx.load_texture(format!("arted_t{i}"), egui::ColorImage::from_rgba_unmultiplied([w, h], &px), egui::TextureOptions::LINEAR)),
-                    None => it.dim = Some((w as u32, h as u32)),
+                    None if w == 0 => it.bad = true,
+                    None => it.dim = Some(art_dim(w as u32, h as u32)),
                 }
             }
+        }
+    }
+    if let Some(rx) = &e.crx {
+        match rx.try_recv() {
+            Ok(Some((w, h, tw, th, px))) => {
+                e.crx = None;
+                e.cur = Some(ctx.load_texture("arted_cur", egui::ColorImage::from_rgba_unmultiplied([tw, th], &px), egui::TextureOptions::LINEAR));
+                e.cur_info = art_dim(w, h);
+            }
+            Ok(None) | Err(TryRecvError::Disconnected) => {
+                e.crx = None;
+                e.cur_info = "none".to_string();
+            }
+            Err(TryRecvError::Empty) => ctx.request_repaint_after(Duration::from_millis(100)),
         }
     }
     if let Some(rx) = &e.frx {
@@ -175,7 +196,9 @@ fn art_poll(ctx: &egui::Context, e: &mut ArtEd) -> Option<Result<ArtDone, String
                 match r {
                     Ok((name, bytes, w, h, tw, th, px)) => {
                         let tex = ctx.load_texture("arted_file", egui::ColorImage::from_rgba_unmultiplied([tw, th], &px), egui::TextureOptions::LINEAR);
-                        e.items.push(ArtItem { c: ArtCand { src: "File", album: name, ..Default::default() }, local: Some(Arc::new(bytes)), dim: Some((w, h)), tex: Some(tex) });
+                        let c = ArtCand { src: "File", album: name, ..Default::default() };
+                        let sub = art_sub(&c);
+                        e.items.push(ArtItem { c, local: Some(Arc::new(bytes)), dim: Some(art_dim(w, h)), tex: Some(tex), bad: false, sub });
                         e.sel = Some(e.items.len() - 1);
                         e.msg = None;
                     }
@@ -330,14 +353,14 @@ fn art_grid(b: &mut egui::Ui, gr: egui::Rect, e: &mut ArtEd) {
                     ui.painter().image(t.id(), egui::Rect::from_center_size(thumb.center(), s * k), egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0)), egui::Color32::WHITE);
                 }
                 None => {
-                    ui.painter().text(thumb.center(), egui::Align2::CENTER_CENTER, "...", egui::FontId::proportional(14.0), MUTED);
+                    ui.painter().text(thumb.center(), egui::Align2::CENTER_CENTER, if it.bad { "no preview" } else { "..." }, egui::FontId::proportional(14.0), MUTED);
                 }
             }
             if resp.hovered() {
                 ui.painter().rect_filled(thumb, 6.0, egui::Color32::from_black_alpha(40));
             }
-            if let Some((pw, ph)) = it.dim {
-                let g = ui.painter().layout_no_wrap(format!("{pw} \u{d7} {ph}"), egui::FontId::proportional(11.0), egui::Color32::WHITE);
+            if let Some(dim) = &it.dim {
+                let g = ui.painter().layout_no_wrap(dim.clone(), egui::FontId::proportional(11.0), egui::Color32::WHITE);
                 let pill = egui::Rect::from_min_size(egui::pos2(thumb.right() - g.size().x - 14.0, thumb.bottom() - g.size().y - 10.0), g.size() + egui::vec2(10.0, 4.0));
                 ui.painter().rect_filled(pill, 4.0, egui::Color32::from_black_alpha(170));
                 ui.painter().galley(pill.min + egui::vec2(5.0, 2.0), g, egui::Color32::WHITE);
@@ -348,14 +371,7 @@ fn art_grid(b: &mut egui::Ui, gr: egui::Rect, e: &mut ArtEd) {
             let t1 = if it.c.album.is_empty() { "(no title)" } else { it.c.album.as_str() };
             let l1 = art_line(ui, t1, egui::FontId::proportional(12.5), egui::Color32::WHITE, cw);
             ui.painter().galley(egui::pos2(rect.left(), thumb.bottom() + 4.0), l1, egui::Color32::WHITE);
-            let mut parts: Vec<&str> = vec![it.c.src];
-            if !it.c.artist.is_empty() {
-                parts.push(&it.c.artist);
-            }
-            if !it.c.info.is_empty() {
-                parts.push(&it.c.info);
-            }
-            let l2 = art_line(ui, &parts.join(" \u{b7} "), egui::FontId::proportional(11.5), MUTED, cw);
+            let l2 = art_line(ui, &it.sub, egui::FontId::proportional(11.5), MUTED, cw);
             ui.painter().galley(egui::pos2(rect.left(), thumb.bottom() + 21.0), l2, egui::Color32::WHITE);
             if resp.clicked() {
                 e.sel = Some(i);
@@ -443,7 +459,8 @@ fn arted_cover(b: &egui::Ui, bx: egui::Rect, e: &ArtEd, many: bool, cy: f32) {
     let tw = bx.right() - 18.0 - tx;
     let g1 = art_line(b, if many { "Current cover (first song)" } else { "Current cover" }, semibold(13.6), egui::Color32::WHITE, tw);
     b.painter().galley(egui::pos2(tx, cy + 8.0), g1, egui::Color32::WHITE);
-    let g2 = art_line(b, &format!("{} px", e.cur_info.replace(" px", "")), egui::FontId::proportional(12.5), MUTED, tw);
+    let size = if e.crx.is_some() { "Reading...".to_string() } else { format!("{} px", e.cur_info.replace(" px", "")) };
+    let g2 = art_line(b, &size, egui::FontId::proportional(12.5), MUTED, tw);
     b.painter().galley(egui::pos2(tx, cy + 28.0), g2, egui::Color32::WHITE);
     let g3 = art_line(b, if many { "The chosen cover replaces the cover of every selected song. Saved into the tags, longest side 1200 px." } else { "The chosen cover replaces it. Saved into the song's tags, longest side 1200 px." }, egui::FontId::proportional(12.5), MUTED, tw);
     b.painter().galley(egui::pos2(tx, cy + 44.0), g3, egui::Color32::WHITE);
@@ -498,7 +515,8 @@ fn arted_footer(b: &mut egui::Ui, bx: egui::Rect, e: &ArtEd, many: bool, saving:
             acts.close = true;
         }
     }
-    if lyp_pill(b, "arted_save", sv, sl, true, 13.6, e.sel.is_some() && !saving).clicked() {
+    // not before the current cover is read: the save replaces the file that is being read
+    if lyp_pill(b, "arted_save", sv, sl, true, 13.6, e.sel.is_some() && !saving && e.crx.is_none()).clicked() {
         acts.do_save = true;
     }
     if lyp_pill(b, "arted_file", ch, chl, false, 13.6, !saving && !busy_file).clicked() {
