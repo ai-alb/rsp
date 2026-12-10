@@ -1,5 +1,5 @@
 //! Own tag + duration reader for the library scan (replaces lofty there). std only; picture bytes are never read.
-//! `read` returns None for anything it does not handle exactly (unknown format, unsynchronised ID3, odd frame flags,
+//! `read` / `read_from` return None for anything it does not handle exactly (unknown format, unsynchronised ID3, odd frame flags,
 //! damaged file); the caller then uses lofty. Handled: mp3 (ID3v2 / ID3v1), flac, m4a/mp4, ogg/oga/opus.
 //! Semantics follow what scan.rs took from lofty: first value of a field, trimmed; year = first 4 digits of the date;
 //! duration like lofty (Xing/Info/VBRI frame count, else stream length / first-frame bitrate).
@@ -20,9 +20,25 @@ pub struct Info {
     pub fixes: Vec<(String, String)>,
 }
 
+/// Opens and reads `path` (Song details / tag editor repairs). The scan uses `read_from` on its already open file.
 pub fn read(path: &str) -> Option<Info> {
+    let mut f = File::open(path).ok()?;
+    let size = f.metadata().ok()?.len();
+    let head = read_at(&mut f, 0, size.min(65536) as usize)?;
+    read_from(path, f, size, head)
+}
+
+/// Reads a file the caller already opened (the scan opens each file once, R3): `head` = the first 64 KB
+/// (or the whole file if smaller), `size` = file length. A short head (read error) gives None.
+pub fn read_from(path: &str, f: File, size: u64, head: Vec<u8>) -> Option<Info> {
+    if head.len() as u64 != size.min(65536) {
+        return None;
+    }
+    read_rd(path, Rd { f, size, head, win: (0, Vec::new()) })
+}
+
+fn read_rd(path: &str, mut r: Rd) -> Option<Info> {
     let ext = path.rsplit_once('.').map(|x| x.1.to_lowercase()).unwrap_or_default();
-    let mut r = Rd::open(path)?;
     match ext.as_str() {
         "mp3" => mp3(&mut r),
         "flac" => flac(&mut r),
@@ -54,14 +70,6 @@ struct Rd {
 }
 
 impl Rd {
-    fn open(path: &str) -> Option<Rd> {
-        let mut f = File::open(path).ok()?;
-        let size = f.metadata().ok()?.len();
-        let n = (size.min(65536)) as usize;
-        let head = read_at(&mut f, 0, n)?;
-        Some(Rd { f, size, head, win: (0, Vec::new()) })
-    }
-
     /// Exactly `len` bytes at `pos`; None if that lies outside the file.
     fn get(&mut self, pos: u64, len: usize) -> Option<Vec<u8>> {
         let end = pos.checked_add(len as u64)?;

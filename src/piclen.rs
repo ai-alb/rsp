@@ -240,6 +240,12 @@ pub fn read_tags(path: &Path) -> Result<Tags, Fail> {
     let mut f = File::open(path)?;
     let size = f.metadata()?.len();
     let head = read_at(&mut f, 0, HEAD as u64)?;
+    read_tags_from(f, size, head)
+}
+
+/// Same as `read_tags`, on a file the caller already opened: `head` = the first 64 KB (or the whole file if smaller), `size` = file length.
+/// The scan opens each file once and shares the handle and the head with `tagread::read_from` (R3).
+pub fn read_tags_from(f: File, size: u64, head: Vec<u8>) -> Result<Tags, Fail> {
     let mut r = Reader { f, size, head, win: None };
     let mut res = Tags::default();
     let magic = r.get(0, 8, false)?;

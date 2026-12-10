@@ -135,14 +135,24 @@ fn walk(dir: &Path, out: &mut Vec<Found>, bad: &mut Vec<String>, fail: &mut Vec<
     }
 }
 
-/// Raw bytes of an ID3 picture frame (`off`, `len` from `piclen`), read from the file.
-fn read_frame(path: &str, off: u64, len: u64) -> Option<Vec<u8>> {
+/// Raw bytes of an ID3 picture frame (`off`, `len` from `piclen`), read from the already open file.
+fn read_frame(f: &mut std::fs::File, off: u64, len: u64) -> Option<Vec<u8>> {
     use std::io::{Read, Seek, SeekFrom};
-    let mut f = std::fs::File::open(path).ok()?;
     f.seek(SeekFrom::Start(off)).ok()?;
     let mut v = Vec::with_capacity(len as usize);
-    f.take(len).read_to_end(&mut v).ok()?;
+    f.by_ref().take(len).read_to_end(&mut v).ok()?;
     (v.len() as u64 == len).then_some(v)
+}
+
+/// The file opened once for the scan (R3): handle, length, first 64 KB (or the whole file if smaller).
+/// `piclen`, `tagread` and the thumbnail read share it; each read seeks first, so the shared cursor is harmless.
+fn open_head(path: &str) -> Option<(std::fs::File, u64, Vec<u8>)> {
+    use std::io::Read;
+    let mut f = std::fs::File::open(path).ok()?;
+    let size = f.metadata().ok()?.len();
+    let mut head = Vec::with_capacity(size.min(65536) as usize);
+    f.by_ref().take(65536).read_to_end(&mut head).ok()?;
+    Some((f, size, head))
 }
 
 /// Fallback for files the own reader cannot parse (wav, aac, weba, unsynchronised ID3, damage): lofty, relaxed, no cover bytes.
@@ -180,7 +190,14 @@ fn fallback_song(f: &Found) -> Song {
 fn read_song(f: &Found, claimed: &std::sync::Mutex<HashSet<String>>) -> (Song, Option<(String, Vec<u8>)>) {
     let stem = Path::new(&f.path).file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
     // the HTML player's picture length (-1 unknown, 0 none, else the picture length), keeping the picture's position
-    let ptags = crate::piclen::read_tags(Path::new(&f.path));
+    let mut opened = open_head(&f.path);
+    let ptags = match &opened {
+        Some((fh, size, head)) => match fh.try_clone() {
+            Ok(c) => crate::piclen::read_tags_from(c, *size, head.clone()),
+            Err(_) => Err(crate::piclen::Fail::Bad),
+        },
+        None => Err(crate::piclen::Fail::Bad),
+    };
     let piclen = match &ptags {
         Ok(t) => t.pic.as_ref().map_or(0, |r| r.len as i64),
         Err(_) => -1,
@@ -192,7 +209,8 @@ fn read_song(f: &Found, claimed: &std::sync::Mutex<HashSet<String>>) -> (Song, O
     };
     let mut s = Song { path: f.path.clone(), title: stem, size: f.size, mtime: f.mtime, piclen, lrc: Path::new(&f.path).with_extension("lrc").is_file(), ..Default::default() };
     // own reader (never reads the picture bytes); a file it cannot read keeps the file name as title
-    if let Some(o) = crate::tagread::read(&f.path).or_else(|| lofty_read(&f.path)) {
+    let own = opened.as_ref().and_then(|(fh, size, head)| crate::tagread::read_from(&f.path, fh.try_clone().ok()?, *size, head.clone()));
+    if let Some(o) = own.or_else(|| lofty_read(&f.path)) {
         if !o.title.is_empty() {
             s.title = o.title;
         }
@@ -209,7 +227,7 @@ fn read_song(f: &Found, claimed: &std::sync::Mutex<HashSet<String>>) -> (Song, O
         let dir = Path::new(&s.path).parent().map(|p| p.to_string_lossy().into_owned()).unwrap_or_default();
         let key = crate::art::base_key(&s.path, &dir, &s.album, s.piclen);
         if claimed.lock().unwrap_or_else(|e| e.into_inner()).insert(key.clone()) {
-            let jpg = read_frame(&s.path, off, len).and_then(|b| crate::art::thumb_from_id3_frame(&b));
+            let jpg = opened.as_mut().and_then(|(fh, _, _)| read_frame(fh, off, len)).and_then(|b| crate::art::thumb_from_id3_frame(&b));
             if let Some(j) = jpg {
                 thumb = Some((key, j));
             }
