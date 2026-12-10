@@ -44,16 +44,29 @@ fn lyed_stamp(text: &mut String, cursor: usize, secs: f64) -> usize {
     pos
 }
 
-/// Writes `<song>.lrc` through a temp file + rename: a crash or a full disk cannot leave a cut `.lrc`. True when the file is written.
-/// File calls only (no `self`): the bulk lookup runs it on its worker threads.
-fn ly_file_write(path: &str, text: &str) -> bool {
-    let file = std::path::Path::new(path).with_extension("lrc");
+/// Writes `file` through a temp file (`<file>.rsmus-tmp`): bytes flushed to disk, then rename. A crash, a power loss or a full disk
+/// cannot leave a cut or empty file (R259). True when the file is written. The temp file is removed on failure.
+fn write_synced(file: &std::path::Path, text: &str) -> bool {
+    use std::io::Write;
     let tmp = file.with_extension("lrc.rsmus-tmp");
-    let filed = std::fs::write(&tmp, text).is_ok() && std::fs::rename(&tmp, &file).is_ok();
-    if !filed {
+    let done = (|| -> std::io::Result<()> {
+        let mut f = std::fs::File::create(&tmp)?;
+        f.write_all(text.as_bytes())?;
+        f.sync_all()?;
+        drop(f); // closed before the rename
+        std::fs::rename(&tmp, file)
+    })()
+    .is_ok();
+    if !done {
         let _ = std::fs::remove_file(&tmp);
     }
-    filed
+    done
+}
+
+/// Writes `<song>.lrc` (see `write_synced`). True when the file is written.
+/// File calls only (no `self`): the bulk lookup runs it on its worker threads.
+fn ly_file_write(path: &str, text: &str) -> bool {
+    write_synced(&std::path::Path::new(path).with_extension("lrc"), text)
 }
 
 impl App {
@@ -64,10 +77,11 @@ impl App {
         let title = if s.title.is_empty() { stem } else { s.title.clone() };
         let orig = crate::lyrics::read_text(&s.path, db::get_setting(&self.db, &format!("lrc:{}", s.path))).replace("\r\n", "\n");
         let mut text = orig.clone();
-        let kept = LYED_KEEP.lock().ok().and_then(|mut g| g.take());
+        // the draft of another song stays kept (R257)
+        let kept = LYED_KEEP.lock().ok().and_then(|mut g| if g.as_ref().is_some_and(|(p, _)| *p == s.path) { g.take() } else { None });
         let mut restored = false;
-        if let Some((p, t)) = kept {
-            if p == s.path && t != orig {
+        if let Some((_, t)) = kept {
+            if t != orig {
                 text = t;
                 restored = true;
             }
@@ -117,7 +131,7 @@ impl App {
             self.put(&key, "");
             return gone;
         }
-        let filed = std::fs::write(&file, tl).is_ok();
+        let filed = write_synced(&file, tl); // temp + flush + rename (R259)
         self.put(&key, if filed { "" } else { tl });
         true
     }
