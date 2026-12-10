@@ -64,6 +64,7 @@ impl TipExt for egui::Response {
         // hides as soon as the pointer moves after it appeared (it stays hidden until the pointer leaves the widget)
         let id = self.id.with("tip_st");
         let mut st: (Option<egui::Pos2>, bool) = self.ctx.data(|d| d.get_temp(id)).unwrap_or_default();
+        let st_old = st;
         if !self.hovered() {
             st = (None, false);
         } else if !st.1 && t.popup.is_open() {
@@ -74,7 +75,9 @@ impl TipExt for egui::Response {
                 _ => {}
             }
         }
-        self.ctx.data_mut(|d| d.insert_temp(id, st));
+        if st != st_old {
+            self.ctx.data_mut(|d| d.insert_temp(id, st)); // not every frame: insert_temp boxes the value (R207)
+        }
         if st.1 {
             return self;
         }
@@ -199,7 +202,8 @@ fn setup_fonts(ctx: &egui::Context) {
 }
 
 fn bold(sz: f32) -> egui::FontId {
-    egui::FontId::new(sz, egui::FontFamily::Name("bold".into()))
+    static FAM: std::sync::OnceLock<egui::FontFamily> = std::sync::OnceLock::new(); // one Arc<str>, not one per call (R211)
+    egui::FontId::new(sz, FAM.get_or_init(|| egui::FontFamily::Name("bold".into())).clone())
 }
 
 static PRE_GEN: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
@@ -224,7 +228,8 @@ fn prefetch_file(path: String) {
 }
 
 fn semibold(sz: f32) -> egui::FontId {
-    egui::FontId::new(sz, egui::FontFamily::Name("semibold".into()))
+    static FAM: std::sync::OnceLock<egui::FontFamily> = std::sync::OnceLock::new();
+    egui::FontId::new(sz, FAM.get_or_init(|| egui::FontFamily::Name("semibold".into())).clone())
 }
 
 /// One-line text cut with an ellipsis at `max_w` (CSS `white-space:nowrap; overflow:hidden; text-overflow:ellipsis`).

@@ -8,7 +8,7 @@ use std::sync::mpsc::Sender;
 use std::sync::{Arc, Mutex, OnceLock};
 
 // MusicBrainz asks for a User-Agent in the form `AppName/version ( contact URL or e-mail )`. Plain documented form since v1.4g.
-const UA_MB: &str = "rsmus/5.17 ( https://github.com/ai-alb/rsp )";
+const UA_MB: &str = "rsmus/5.18 ( https://github.com/ai-alb/rsp )";
 const NE: &str = "https://music.163.com/";
 const PER_SOURCE: usize = 8;
 /// A download larger than this is refused.
@@ -37,7 +37,7 @@ pub fn search(artist: &str, album: &str, on: &[&'static str], tx: Sender<Msg>, w
     let artist = if artist.trim().eq_ignore_ascii_case("various artists") { String::new() } else { artist.trim().to_string() };
     let album = album.trim().to_string();
     type Src = fn(&str, &str) -> Result<Vec<ArtCand>, String>;
-    let list: [(&'static str, Src); 4] = [("MusicBrainz", musicbrainz as Src), ("iTunes", itunes as Src), ("Deezer", deezer as Src), ("NetEase", netease as Src)];
+    let list: [(&'static str, Src); SOURCES.len()] = [("MusicBrainz", musicbrainz as Src), ("iTunes", itunes as Src), ("Deezer", deezer as Src), ("NetEase", netease as Src)];
     for (name, f) in list.into_iter().filter(|(n, _)| on.contains(n)) {
         let (a, b, tx, wake) = (artist.clone(), album.clone(), tx.clone(), wake.clone());
         std::thread::spawn(move || {

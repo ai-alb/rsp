@@ -65,21 +65,24 @@ fn art_line(ui: &egui::Ui, text: &str, font: egui::FontId, color: egui::Color32,
     ui.painter().layout_job(j)
 }
 
+/// Number of art sources (one flag each in `ArtEd::on`).
+const NSRC: usize = crate::artsearch::SOURCES.len();
+
 /// Names of the sources that are switched on.
-fn art_on_names(on: &[bool; 4]) -> Vec<&'static str> {
+fn art_on_names(on: &[bool; NSRC]) -> Vec<&'static str> {
     crate::artsearch::SOURCES.iter().zip(on.iter()).filter(|(_, o)| **o).map(|(n, _)| *n).collect()
 }
 
 /// Reads setting `art_src` (comma separated names). Missing or empty = all sources.
-fn art_on_parse(s: Option<String>) -> [bool; 4] {
-    let mut on = [false; 4];
+fn art_on_parse(s: Option<String>) -> [bool; NSRC] {
+    let mut on = [false; NSRC];
     if let Some(s) = s {
         for (i, n) in crate::artsearch::SOURCES.iter().enumerate() {
             on[i] = s.split(',').any(|x| x == *n);
         }
     }
     if !on.iter().any(|o| *o) {
-        on = [true; 4];
+        on = [true; NSRC];
     }
     on
 }
@@ -212,11 +215,15 @@ fn art_save(ctx: &egui::Context, e: &mut ArtEd) {
     std::thread::spawn(move || {
         use std::sync::atomic::Ordering;
         let r = (|| -> Result<ArtDone, String> {
-            let bytes = match local {
-                Some(b) => (*b).clone(),
-                None => crate::artsearch::fetch_first(&full)?,
+            let fetched;
+            let bytes: &[u8] = match &local {
+                Some(b) => b.as_slice(), // the picked file is not copied again (R216)
+                None => {
+                    fetched = crate::artsearch::fetch_first(&full)?;
+                    &fetched
+                }
             };
-            let prep = crate::artedit::prepare(&bytes)?;
+            let prep = crate::artedit::prepare(bytes)?;
             // the picture is fetched and prepared once; every song is written one after the other, a failed song stays unchanged
             let mut done = ArtDone { ok: Vec::new(), errs: Vec::new(), cancelled: false };
             for p in &paths {
@@ -251,6 +258,10 @@ fn art_choose_file(ctx: &egui::Context, e: &mut ArtEd) {
     let c2 = ctx.clone();
     std::thread::spawn(move || {
         let r = (|| -> ArtFile {
+            // size first: the dialog accepts any typed file name (video, GBs) (R215)
+            if std::fs::metadata(&f).is_ok_and(|m| m.len() > crate::artedit::MAX_SOURCE as u64) {
+                return Err("That picture is too large (over 40 MB).".into());
+            }
             let bytes = std::fs::read(&f).map_err(|err| format!("Cannot read the file ({err})"))?;
             if bytes.len() > crate::artedit::MAX_SOURCE {
                 return Err("That picture is too large (over 40 MB).".into());

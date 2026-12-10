@@ -46,7 +46,7 @@ struct ArtEd {
     srx: Option<Receiver<Msg>>,
     pending: usize, // sources that have not answered yet
     fails: Vec<String>,
-    on: [bool; 4], // which sources are searched (same order as artsearch::SOURCES), remembered in setting `art_src`
+    on: [bool; NSRC], // which sources are searched (same order as artsearch::SOURCES), remembered in setting `art_src`
     trx: Option<Receiver<ArtThumb>>,
     ttx: Option<std::sync::mpsc::Sender<ArtThumb>>,
     save: Option<Receiver<Result<ArtDone, String>>>,
@@ -210,14 +210,14 @@ impl App {
         }
         if let Some(k) = acts.src_click {
             if k == 0 {
-                e.on = [true; 4];
+                e.on = [true; NSRC];
             } else if e.on.iter().all(|o| *o) {
-                e.on = [false; 4]; // all on, one clicked: only that one
+                e.on = [false; NSRC]; // all on, one clicked: only that one
                 e.on[k - 1] = true;
             } else {
                 e.on[k - 1] = !e.on[k - 1];
                 if !e.on.iter().any(|o| *o) {
-                    e.on = [true; 4];
+                    e.on = [true; NSRC];
                 }
             }
             db::set_setting(&self.db, "art_src", &art_on_names(&e.on).join(","));
