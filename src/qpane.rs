@@ -90,28 +90,7 @@ impl App {
         let q_file = self.name_file == Some(true);
         // centre the playing song: nothing to do near the top (offset stays 0), in the middle of the view once past the middle,
         // and the natural end of the list near the bottom (clamped); runs at start and whenever the playing row changes
-        let mut q_want = self.q_req.take();
-        if let Some(c) = self.cur.filter(|_| qn > 0 && !filtering) {
-            if self.q_prev != Some(c) {
-                self.q_center = true;
-                self.q_prev = Some(c);
-            }
-            if self.q_center && self.q_view_h > 0.0 && self.q_drag.is_none() {
-                let max_off = (qn as f32 * row_h - self.q_view_h).max(0.0);
-                q_want = Some((c as f32 * row_h - (self.q_view_h - row_h) / 2.0).clamp(0.0, max_off));
-                self.q_center = false;
-            } else if self.q_center {
-                rp(ui.ctx());
-            }
-        } else if !filtering {
-            self.q_prev = None;
-        }
-        if q_changed && filtering {
-            q_want = Some(0.0);
-        }
-        if scroll_by.is_some() {
-            q_want = scroll_by;
-        }
+        let q_want = self.q_scroll_to(ui, qn, row_h, filtering, q_changed, scroll_by);
         let mut q_sa = egui::ScrollArea::vertical().id_salt("queue_scroll").auto_shrink(false).scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysHidden);
         if let Some(y) = self.q_sc.pre(ui.ctx(), q_want) {
             q_sa = q_sa.vertical_scroll_offset(y);
@@ -226,22 +205,7 @@ impl App {
             }
             // the dragged row on top: #2c2c2c, radius 6, shadow 0 8px 24px rgba(0,0,0,.55), scale 1.02
             if let Some(j) = drag_j {
-                let s = self.queue[j].clone();
-                let (off, scale) = self.q_drag.as_mut().map_or((0.0, 1.0), |d| (d.offset(j, now), d.scale(now)));
-                let r = row_rect(j).translate(egui::vec2(0.0, off));
-                let tf = egui::emath::TSTransform::new(r.center().to_vec2() * (1.0 - scale), scale);
-                let playing = self.cur == Some(j);
-                ui.with_visual_transform(tf, |ui| {
-                    let pt = ui.painter();
-                    pt.add(egui::Shadow { offset: [0, 8], blur: 24, spread: 0, color: egui::Color32::from_black_alpha(140) }.as_shape(r, 6.0));
-                    pt.rect_filled(r, 6.0, egui::Color32::from_rgb(44, 44, 44));
-                    let art = art_of(&self.art, &s, false);
-                    row_draw(ui, r, 24.0, 84.0, &shown_title(&s, q_file), &artist_of(&s), playing, false, art.as_ref());
-                    if playing {
-                        row_eq(ui, r, &self.eq);
-                    }
-                    icons::paint(ui.painter(), egui::pos2(r.left() + 12.0, r.center().y), 16.0, "grip", MUTED);
-                });
+                self.q_drag_row(ui, j, row_rect(j), now, q_file);
             }
             });
         });
@@ -432,6 +396,53 @@ impl App {
             self.queue_sort();
         }
         q_changed
+    }
+
+    /// Scroll target for the queue list this frame (centre the playing song, search reset, pointer scroll, scrollbar request).
+    fn q_scroll_to(&mut self, ui: &egui::Ui, qn: usize, row_h: f32, filtering: bool, q_changed: bool, scroll_by: Option<f32>) -> Option<f32> {
+        let mut q_want = self.q_req.take();
+        if let Some(c) = self.cur.filter(|_| qn > 0 && !filtering) {
+            if self.q_prev != Some(c) {
+                self.q_center = true;
+                self.q_prev = Some(c);
+            }
+            if self.q_center && self.q_view_h > 0.0 && self.q_drag.is_none() {
+                let max_off = (qn as f32 * row_h - self.q_view_h).max(0.0);
+                q_want = Some((c as f32 * row_h - (self.q_view_h - row_h) / 2.0).clamp(0.0, max_off));
+                self.q_center = false;
+            } else if self.q_center {
+                rp(ui.ctx());
+            }
+        } else if !filtering {
+            self.q_prev = None;
+        }
+        if q_changed && filtering {
+            q_want = Some(0.0);
+        }
+        if scroll_by.is_some() {
+            q_want = scroll_by;
+        }
+        q_want
+    }
+
+    /// The dragged queue row, drawn on top of the list.
+    fn q_drag_row(&mut self, ui: &mut egui::Ui, j: usize, row: egui::Rect, now: f64, q_file: bool) {
+        let s = self.queue[j].clone();
+        let (off, scale) = self.q_drag.as_mut().map_or((0.0, 1.0), |d| (d.offset(j, now), d.scale(now)));
+        let r = row.translate(egui::vec2(0.0, off));
+        let tf = egui::emath::TSTransform::new(r.center().to_vec2() * (1.0 - scale), scale);
+        let playing = self.cur == Some(j);
+        ui.with_visual_transform(tf, |ui| {
+            let pt = ui.painter();
+            pt.add(egui::Shadow { offset: [0, 8], blur: 24, spread: 0, color: egui::Color32::from_black_alpha(140) }.as_shape(r, 6.0));
+            pt.rect_filled(r, 6.0, egui::Color32::from_rgb(44, 44, 44));
+            let art = art_of(&self.art, &s, false);
+            row_draw(ui, r, 24.0, 84.0, &shown_title(&s, q_file), &artist_of(&s), playing, false, art.as_ref());
+            if playing {
+                row_eq(ui, r, &self.eq);
+            }
+            icons::paint(ui.painter(), egui::pos2(r.left() + 12.0, r.center().y), 16.0, "grip", MUTED);
+        });
     }
 
     /// Queue pointer work before the list: drag-to-reorder, select cleanup, right-drag select.
