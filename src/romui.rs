@@ -1,22 +1,6 @@
-// Switches of the online translation (trans.rs): on / off and the cache. Included in app.rs.
+// Switches of the online lyrics translation (trans.rs) and the cache. Included in app.rs.
 
 impl App {
-    fn trans_toggle(&mut self, ctx: &egui::Context) {
-        let on = !crate::trans::is_on();
-        crate::trans::set_on(on);
-        self.put("trans", if on { "1" } else { "0" });
-        self.say(if on { "English titles and albums on \u{b7} online (Google / Edge)" } else { "English titles and albums off" });
-        ctx.request_repaint();
-    }
-
-    fn trans_official_toggle(&mut self, ctx: &egui::Context) {
-        let on = !crate::trans::official_tags_on();
-        crate::trans::set_official_tags(on);
-        self.put("offt", if on { "1" } else { "0" });
-        self.say(if on { "Official English titles and albums on \u{b7} iTunes first, then the machine translation" } else { "Official English titles and albums off \u{b7} machine translation only" });
-        ctx.request_repaint();
-    }
-
     fn trans_lyrics_toggle(&mut self, ctx: &egui::Context) {
         let on = !crate::trans::lyrics_on();
         crate::trans::set_lyrics(on);
@@ -52,11 +36,9 @@ impl App {
     }
 
     fn trans_clear_cache(&mut self, ctx: &egui::Context) {
-        crate::trans::set_on(false);
-        self.put("trans", "0");
         db::trans_clear(&self.db);
         crate::trans::clear();
-        self.say("Translation cache cleared, English titles off");
+        self.say("Translation cache cleared");
         ctx.request_repaint();
     }
 }

@@ -1,9 +1,9 @@
-//! English translation of song titles and album names (online, no key, no card). Two unofficial web endpoints, tried in
-//! this order: Microsoft Edge (`edge.microsoft.com/translate/translatetext`, no token, a list of texts in and a list back, so
-//! one request translates a whole batch) and Google (`translate.googleapis.com`, client gtx, one text per request, fallback
-//! only). Both may break or block at any time; then translation pauses for a while and says so. The text of the titles goes to Google / Microsoft. Only Korean, Chinese and Japanese text is sent.
-//! The drawing code asks `get`; a text that is not known yet is queued for one background thread and shows up when done.
-//! Results are kept in memory and in the database (table `trans`, written by the app from `take_fresh`).
+//! English translation of lyric lines (online, no key, no card). Two unofficial web endpoints, tried in this order: Microsoft
+//! Edge (`edge.microsoft.com/translate/translatetext`, no token, a list of texts in and a list back, so one request translates a
+//! whole batch) and Google (`translate.googleapis.com`, client gtx, one text per request, fallback only). Both may break or block
+//! at any time; then translation pauses for a while and says so. The lyric text goes to Google / Microsoft. Only Korean, Chinese
+//! and Japanese text is sent. The drawing code asks `ask`; a text that is not known yet is queued for one background thread and
+//! shows up when done. Results are kept in memory and in the database (table `trans`, written by the app from `take_fresh`).
 use serde_json::Value;
 use std::collections::{HashMap, HashSet};
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
@@ -19,18 +19,12 @@ const BATCH_CHARS: usize = 4000; // characters per Edge request
 const PAUSE: Duration = Duration::from_secs(120); // after both endpoints failed
 const BAD: Duration = Duration::from_secs(600); // an endpoint that failed is left alone this long
 
-static ON: AtomicBool = AtomicBool::new(false);
-/// Set once `ask` was used: the worker then translates even while the display switch (`ON`) is off.
-static FORCE: AtomicBool = AtomicBool::new(false);
 /// Lyrics are translated as one text (the translator sees the whole song) instead of line by line. Menu, default on.
 static CONTEXT: AtomicBool = AtomicBool::new(true);
 /// Under the lyric lines the NetEase human translation is used when the song has one (else the online translator). Menu, default on.
 static NETEASE: AtomicBool = AtomicBool::new(true);
-/// English line under each lyric line (Korean / Chinese / Japanese lines). Menu, default on. Independent of O and G.
+/// English line under each lyric line (Korean / Chinese / Japanese lines). Menu, default on.
 static LYRICS: AtomicBool = AtomicBool::new(true);
-/// Titles and albums: the official English text from the web (iTunes first, then MusicBrainz, NetEase, Deezer) before the machine translation. Menu, default on.
-static OFFICIAL_TAGS: AtomicBool = AtomicBool::new(true);
-
 struct Shared {
     done: RwLock<HashMap<String, String>>,
     pending: Mutex<HashSet<String>>,
@@ -41,10 +35,6 @@ struct Shared {
     paused_until: Mutex<Option<Instant>>,
     google_bad: Mutex<Option<Instant>>,
     edge_bad: Mutex<Option<Instant>>,
-    ctx: RwLock<HashMap<String, Lib>>, // library title / album text -> its song's tags: what the official lookup searches for and checks an answer against
-    off: RwLock<HashSet<String>>,   // texts whose answer is official (web), not machine translation
-    off_fresh: Mutex<Vec<String>>,  // official answers not yet written to the database
-    otx: Mutex<Option<mpsc::Sender<String>>>,     // queue of the official-name thread
     songs: Mutex<HashMap<u64, u8>>, // whole-song jobs by text hash: 0 working, 1 done, 2 failed (lines are then asked one by one)
 }
 
@@ -60,20 +50,8 @@ fn sh() -> &'static Shared {
         paused_until: Default::default(),
         google_bad: Default::default(),
         edge_bad: Default::default(),
-        ctx: Default::default(),
-        off: Default::default(),
-        off_fresh: Default::default(),
-        otx: Default::default(),
         songs: Default::default(),
     })
-}
-
-pub fn is_on() -> bool {
-    ON.load(Ordering::Relaxed)
-}
-
-pub fn set_on(on: bool) {
-    ON.store(on, Ordering::Relaxed);
 }
 
 
@@ -97,9 +75,6 @@ pub fn seed(items: HashMap<String, String>) {
 pub fn clear() {
     if let Ok(mut d) = sh().done.write() {
         d.clear();
-    }
-    if let Ok(mut o) = sh().off.write() {
-        o.clear();
     }
     if let Ok(mut f) = sh().fresh.lock() {
         f.clear();
@@ -174,79 +149,12 @@ fn needs(s: &str) -> bool {
     s.chars().count() <= MAX_CHARS && cjk(s)
 }
 
-/// The English text for `s`, when translation is on and it is known. Otherwise `None`; an unknown text is queued.
-pub fn get(s: &str) -> Option<String> {
-    if !is_on() || !needs(s) {
-        return None;
-    }
-    if let Some(t) = sh().done.read().ok().and_then(|d| d.get(s).cloned()) {
-        return (!t.is_empty() && !t.eq_ignore_ascii_case(s)).then(|| marked(s, t));
-    }
-    request(s);
-    None
-}
-
 pub fn context_on() -> bool {
     CONTEXT.load(Ordering::Relaxed)
 }
 
 pub fn set_context(on: bool) {
     CONTEXT.store(on, Ordering::Relaxed);
-}
-
-/// Fills the set of texts with an official answer (from the database).
-pub fn seed_official(items: HashSet<String>) {
-    if let Ok(mut o) = sh().off.write() {
-        o.extend(items);
-    }
-}
-
-/// Texts that got an official answer since the last call (the app writes them to the database).
-pub fn take_fresh_official() -> Vec<String> {
-    sh().off_fresh.lock().map(|mut f| std::mem::take(&mut *f)).unwrap_or_default()
-}
-
-/// A machine answer gets a small raised `ML` behind it, an official one none.
-fn marked(src: &str, en: String) -> String {
-    if sh().off.read().is_ok_and(|o| o.contains(src)) {
-        en
-    } else {
-        format!("{en} \u{1d39}\u{1d38}")
-    }
-}
-
-pub fn official_tags_on() -> bool {
-    OFFICIAL_TAGS.load(Ordering::Relaxed)
-}
-
-pub fn set_official_tags(on: bool) {
-    OFFICIAL_TAGS.store(on, Ordering::Relaxed);
-}
-
-/// The tags of the library song a title / album text comes from. The official lookup searches with the artist and checks the
-/// web answer against all of them (`confidence`).
-#[derive(Clone, Default)]
-pub struct Lib {
-    pub artist: String,
-    pub album: bool, // the text is an album name, not a title
-    pub album_tag: String,
-    pub year: String,
-    pub track: u32,
-    pub secs: u32, // 0 = unknown
-}
-
-/// The library's Korean / Chinese / Japanese titles and albums with their song's tags: `(text, tags)`. A text that is a title
-/// somewhere counts as a title. The official lookup searches with it.
-pub fn set_artists(items: &[(String, Lib)]) {
-    let mut m: HashMap<String, Lib> = HashMap::new();
-    for (t, l) in items.iter().filter(|i| !i.1.album).chain(items.iter().filter(|i| i.1.album)) {
-        if wants(t) && !l.artist.trim().is_empty() {
-            m.entry(t.clone()).or_insert_with(|| l.clone());
-        }
-    }
-    if let Ok(mut c) = sh().ctx.write() {
-        *c = m;
-    }
 }
 
 pub fn lyrics_on() -> bool {
@@ -297,7 +205,6 @@ pub fn song(lines: &[&str]) -> bool {
             }
         }
     }
-    FORCE.store(true, Ordering::Relaxed);
     std::thread::spawn(move || {
         let r = song_job(&ls);
         if let Ok(mut m) = sh().songs.lock() {
@@ -354,12 +261,11 @@ pub fn wants(s: &str) -> bool {
     needs(s)
 }
 
-/// Like `get`, but also while the display switch is off (tag editor, "English tags" list). Unknown text is queued.
+/// The English text for `s` when it is known. Unknown text is queued.
 pub fn ask(s: &str) -> Option<String> {
     if !wants(s) {
         return None;
     }
-    FORCE.store(true, Ordering::Relaxed);
     if let Some(t) = sh().done.read().ok().and_then(|d| d.get(s).cloned()) {
         return (!t.is_empty() && !t.eq_ignore_ascii_case(s)).then_some(t);
     }
@@ -379,10 +285,6 @@ fn request(s: &str) {
     if !first {
         return;
     }
-    if official_tags_on() && sh().ctx.read().is_ok_and(|c| c.contains_key(s)) {
-        official_request(s);
-        return;
-    }
     let Ok(mut tx) = sh().tx.lock() else { return };
     if tx.is_none() {
         let (t, rx) = mpsc::channel::<String>();
@@ -391,181 +293,6 @@ fn request(s: &str) {
     }
     if let Some(t) = tx.as_ref() {
         let _ = t.send(s.to_string());
-    }
-}
-
-/// Text with letters and none of Korean / Chinese / Japanese: an English (Latin) text.
-fn latin(s: &str) -> bool {
-    let s = s.trim();
-    s.chars().any(|c| c.is_ascii_alphabetic()) && !cjk(s)
-}
-
-/// Letters and digits of every script, lower case.
-fn norm(s: &str) -> String {
-    s.chars().filter(|c| c.is_alphanumeric()).flat_map(char::to_lowercase).collect()
-}
-
-/// Least confidence an answer needs: the artist (3) and at least two more points from the other tags.
-const MIN_CONF: u32 = 5;
-
-/// How sure we are that a web answer is the library song. The artist must match (else 0, a start of 3). More tags that agree =
-/// more points; a tag that clearly disagrees takes points off. Tags the library or the answer lacks give nothing. Album names
-/// only count when both are in the same script (a Korean album tag cannot equal an English answer).
-///   album equal +2 · year equal +2, one year off +1, more off -3 · track equal +1, different -1
-///   length within 3 s +3, within 10 s +1, more than 30 s off -3
-fn confidence(lib: &Lib, c: &crate::tagsearch::TagCand) -> u32 {
-    if !same_artist(&lib.artist, &c.artist) {
-        return 0;
-    }
-    let mut pts: i32 = 3;
-    let (la, ca) = (norm(&lib.album_tag), norm(&c.album));
-    if !la.is_empty() && la == ca {
-        pts += 2;
-    }
-    if let (Ok(a), Ok(b)) = (lib.year.trim().parse::<i32>(), c.year.trim().parse::<i32>()) {
-        pts += match (a - b).abs() {
-            0 => 2,
-            1 => 1,
-            _ => -3,
-        };
-    }
-    if !lib.album {
-        if let (true, Ok(t)) = (lib.track > 0, c.track.trim().parse::<u32>()) {
-            pts += if t == lib.track { 1 } else { -1 };
-        }
-        if lib.secs > 0 && c.secs > 0 {
-            pts += match lib.secs.abs_diff(c.secs) {
-                0..=3 => 3,
-                4..=10 => 1,
-                31.. => -3,
-                _ => 0,
-            };
-        }
-    }
-    pts.max(0) as u32
-}
-
-/// The artist of a web answer is the library artist: equal letters / digits (case ignored) of the tagged name, for any name of a
-/// credit on either side. Short names (under 3 characters) must be equal.
-fn same_artist(lib: &str, cand: &str) -> bool {
-    let split = |s: &str| -> Vec<String> { s.split([';', '/', ',', '&']).map(norm).filter(|n| !n.is_empty()).collect() };
-    let cands = split(cand);
-    if cands.is_empty() {
-        return false;
-    }
-    let names = split(lib);
-    let long = |s: &str| s.chars().count() >= 3;
-    names.iter().any(|n| cands.iter().any(|c| n == c || (long(n) && c.contains(n.as_str())) || (long(c) && n.contains(c.as_str()))))
-}
-
-/// The official English text of a library title / album: the sources of the tag finder in this order, the first answer of a
-/// source counts when its text is English, not the original, and its artist is the library artist (`same_artist`). Gaps (`pace`) keep the sources' rate limits (iTunes about 20 / minute,
-/// MusicBrainz 1 / second). `None` = nothing found (or the switch went off).
-fn official_lookup(text: &str) -> Option<String> {
-    let lib = sh().ctx.read().ok()?.get(text).cloned()?;
-    let (artist, album) = (lib.artist.clone(), lib.album);
-    // MusicBrainz keeps its own 1.1 s spacing inside `artsearch::mb_get`, so it gets no gap here
-    for (i, (src, gap)) in [("iTunes", Duration::from_millis(3000)), ("MusicBrainz", Duration::ZERO), ("NetEase", GAP), ("Deezer", GAP)].into_iter().enumerate() {
-        if !official_tags_on() {
-            return None;
-        }
-        pace(i, gap);
-        let found = crate::tagsearch::search(src, &artist, text);
-        if let Ok(c) = found {
-            // strict (user decision 2026-12-09): best answer by `confidence` (more tags equal = more sure), at least `MIN_CONF`
-            let mut best: Option<(u32, &str)> = None;
-            for f in &c {
-                let t = if album { &f.album } else { &f.title };
-                if !latin(t) || t.trim().eq_ignore_ascii_case(text.trim()) {
-                    continue;
-                }
-                let s = confidence(&lib, f);
-                if s >= MIN_CONF && best.is_none_or(|b| s > b.0) {
-                    best = Some((s, t.trim()));
-                }
-            }
-            if let Some((_, t)) = best {
-                return Some(t.to_string());
-            }
-        }
-    }
-    None
-}
-
-/// Waits until `gap` has passed since the last request to source number `src` of `official_lookup`, then marks the request. The
-/// pause comes only before a request that follows another one too soon: no sleep after the last request, none after an answer (R52).
-fn pace(src: usize, gap: Duration) {
-    static LAST: [Mutex<Option<Instant>>; 4] = [Mutex::new(None), Mutex::new(None), Mutex::new(None), Mutex::new(None)];
-    let mut last = LAST[src % 4].lock().unwrap_or_else(|e| e.into_inner());
-    if let Some(t) = *last {
-        if t.elapsed() < gap {
-            std::thread::sleep(gap - t.elapsed());
-        }
-    }
-    *last = Some(Instant::now());
-}
-
-fn store(done: Vec<(String, String)>) {
-    if done.is_empty() {
-        return;
-    }
-    if let Ok(mut d) = sh().done.write() {
-        for (k, v) in &done {
-            d.insert(k.clone(), v.clone());
-        }
-    }
-    if let Ok(mut f) = sh().fresh.lock() {
-        f.extend(done);
-    }
-}
-
-/// Queues a library title / album for the official-name thread (own thread: the slow web sources must not hold up the batches).
-fn official_request(s: &str) {
-    let Ok(mut tx) = sh().otx.lock() else { return };
-    if tx.is_none() {
-        let (t, rx) = mpsc::channel::<String>();
-        *tx = Some(t);
-        std::thread::spawn(move || official_worker(rx));
-    }
-    if let Some(t) = tx.as_ref() {
-        let _ = t.send(s.to_string());
-    }
-}
-
-fn official_worker(rx: mpsc::Receiver<String>) {
-    while let Ok(text) = rx.recv() {
-        if (!is_on() && !FORCE.load(Ordering::Relaxed)) || paused() {
-            if let Ok(mut p) = sh().pending.lock() {
-                p.remove(&text);
-            }
-            continue;
-        }
-        match official_lookup(&text) {
-            Some(en) => {
-                if let Ok(mut o) = sh().off.write() {
-                    o.insert(text.clone());
-                }
-                if let Ok(mut f) = sh().off_fresh.lock() {
-                    f.push(text.clone());
-                }
-                store(vec![(text.clone(), en)]);
-            }
-            None => {
-                // nothing official: the machine translation, as before
-                let (done, err) = translate_batch(std::slice::from_ref(&text));
-                store(done);
-                if let Some(e) = err {
-                    if let Ok(mut p) = sh().paused_until.lock() {
-                        *p = Some(Instant::now() + PAUSE);
-                    }
-                    say(format!("Translation paused for 2 minutes: {e}"));
-                }
-            }
-        }
-        if let Ok(mut p) = sh().pending.lock() {
-            p.remove(&text);
-        }
-        wake();
     }
 }
 
@@ -610,7 +337,7 @@ fn worker(rx: mpsc::Receiver<String>) {
                 }
             }
         };
-        if (!is_on() && !FORCE.load(Ordering::Relaxed)) || paused() {
+        if paused() {
             drop_all(&batch);
             continue;
         }

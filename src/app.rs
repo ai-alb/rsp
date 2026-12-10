@@ -482,10 +482,6 @@ impl eframe::App for App {
         if !fresh.is_empty() {
             db::trans_put_many(&self.db, &fresh);
         }
-        let off = crate::trans::take_fresh_official();
-        if !off.is_empty() {
-            db::off_put_many(&self.db, &off);
-        }
         if let Some(m) = crate::trans::take_msg() {
             self.say(&m);
         }
@@ -571,9 +567,6 @@ impl eframe::App for App {
             }
             if Keymap::is(pk, Act::Names) {
                 self.toggle_name_mode();
-            }
-            if Keymap::is(pk, Act::Trans) {
-                self.trans_toggle(ctx);
             }
         }
     }
@@ -784,7 +777,7 @@ impl eframe::App for App {
         let mut q_rect = egui::Rect::NOTHING;
         let q_w0 = if phone { q_w0 } else { q_w0 + (ui.available_width() - q_w0).max(0.0) * full_t };
         {
-        egui::Panel::right("queue").resizable(false).exact_size(q_w0).frame(egui::Frame::NONE).show(ui, |ui| self.queue_pane(ui, &ctx, now, phone, &th, ac, np_a, np_b, q_a, q_b, tools_gap, &mut q_rect));
+        egui::Panel::right("queue").resizable(false).exact_size(q_w0).frame(egui::Frame::NONE).show(ui, |ui| self.queue_pane(ui, &ctx, phone, &th, ac, np_a, np_b, q_a, q_b, tools_gap, &mut q_rect));
         }
 
         // splitters (HTML .split: 10 px grab area, 2 px green line on hover/drag fading in .15 s, double-click resets)

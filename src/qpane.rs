@@ -1,7 +1,7 @@
 // Moved out of `fn ui` in app.rs in v1.9zs (split): the panel closure body as a method, captured locals passed as arguments.
 impl App {
     #[allow(clippy::too_many_arguments)]
-    fn queue_pane(&mut self, ui: &mut egui::Ui, ctx: &egui::Context, now: f64, phone: bool, th: &theme::Theme, ac: egui::Color32, np_a: egui::Color32, np_b: egui::Color32, q_a: egui::Color32, q_b: egui::Color32, tools_gap: f32, q_rect: &mut egui::Rect) {
+    fn queue_pane(&mut self, ui: &mut egui::Ui, ctx: &egui::Context, phone: bool, th: &theme::Theme, ac: egui::Color32, np_a: egui::Color32, np_b: egui::Color32, q_a: egui::Color32, q_b: egui::Color32, tools_gap: f32, q_rect: &mut egui::Rect) {
         *q_rect = ui.max_rect();
         // phone: the pane is inset 16 px on the player-gradient background (HTML #now padding 16, #lyc)
         let q_area = if phone {

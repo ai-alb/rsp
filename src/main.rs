@@ -14,7 +14,6 @@ mod art;
 mod artedit;
 mod artsearch;
 mod tagedit;
-mod tagsearch;
 mod audio;
 mod db;
 mod direct;

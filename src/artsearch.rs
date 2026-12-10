@@ -8,7 +8,7 @@ use std::sync::mpsc::Sender;
 use std::sync::{Arc, Mutex, OnceLock};
 
 // MusicBrainz asks for a User-Agent in the form `AppName/version ( contact URL or e-mail )`. Plain documented form since v1.4g.
-const UA_MB: &str = "rsmus/1.9zv ( https://github.com/ai-alb/rsp )";
+const UA_MB: &str = "rsmus/1.9zw ( https://github.com/ai-alb/rsp )";
 const NE: &str = "https://music.163.com/";
 const PER_SOURCE: usize = 8;
 /// A download larger than this is refused.
@@ -87,10 +87,6 @@ fn text(v: &Value) -> String {
 /// One MusicBrainz request. MusicBrainz allows 1 request per second for the whole app: all calls queue here, 1.1 s apart.
 /// It also sheds load: a share of the requests gets 503 / 429 with `Retry-After: 1` (seen 2026-12, about 2 of 3 failed). Its advice
 /// is to retry, at least 1 s apart, until one gets through. So up to 8 tries, 1.5 to 3 s apart. A timeout or network error is retried the same way.
-pub(crate) fn mb_fetch(url: &str) -> Result<(u16, String), String> {
-    mb_get(url)
-}
-
 fn mb_get(url: &str) -> Result<(u16, String), String> {
     use std::time::{Duration, Instant};
     static LAST: Mutex<Option<Instant>> = Mutex::new(None);

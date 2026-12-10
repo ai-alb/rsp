@@ -59,13 +59,7 @@ impl App {
                         self.help_open = true;
                         ui.close();
                     }
-                    if mitem(ui, Some("svg:img"), "English titles and albums", crate::trans::is_on()).tip("Show an English translation after Korean, Chinese and Japanese titles and albums (G). Online: the texts are sent to Microsoft Edge translate (or Google). Results are kept in the database").clicked() {
-                        self.trans_toggle(ctx);
-                    }
-                    if mitem(ui, Some("svg:img"), "Official English titles and albums (web)", crate::trans::official_tags_on()).tip("On: an English title or album is looked up on the web first: iTunes, then MusicBrainz, NetEase, Deezer. The first source with an English answer wins. Nothing found: the machine translation. Slow (a few seconds per text), in the background. Files are not changed: write them in the English tags list after you check them. Already translated texts stay: use Clear translation cache to look them up again").clicked() {
-                        self.trans_official_toggle(ctx);
-                    }
-                    if mitem(ui, Some("svg:img"), "Lyrics: English translation", crate::trans::lyrics_on()).tip("Show a small English line under each lyric line that has Korean, Chinese or Japanese text. Works with O and G off. Online: the lines are sent to Microsoft Edge translate (or Google)").clicked() {
+                    if mitem(ui, Some("svg:img"), "Lyrics: English translation", crate::trans::lyrics_on()).tip("Show a small English line under each lyric line that has Korean, Chinese or Japanese text. Online: the lines are sent to Microsoft Edge translate (or Google)").clicked() {
                         self.trans_lyrics_toggle(ctx);
                     }
                     if mitem(ui, Some("svg:img"), "Lyrics: translate the whole song (context)", crate::trans::context_on()).tip("On: all lines of a song go to the translator as one text, so it sees the context (better for dropped subjects and repeated phrases). If the line count of the answer does not match, the song is translated line by line. Off: line by line, only the lines with Korean, Chinese or Japanese text. Needs O on").clicked() {
@@ -74,7 +68,7 @@ impl App {
                     if mitem(ui, Some("svg:img"), "Lyrics: use NetEase translation", crate::trans::netease_on()).tip("On: when a song has a NetEase human translation (found with the lyrics, shown with a Translation mark in the lyrics picker), it is shown under the lines, in English. Off: every line is translated by the online translator instead").clicked() {
                         self.trans_netease_toggle(ctx);
                     }
-                    if mitem(ui, Some(ph::TRASH), "Clear translation cache", false).tip("Forget all translated titles and albums and turn them off").clicked() {
+                    if mitem(ui, Some(ph::TRASH), "Clear translation cache", false).tip("Forget all translated lyric lines").clicked() {
                         self.trans_clear_cache(ctx);
                         ui.close();
                     }

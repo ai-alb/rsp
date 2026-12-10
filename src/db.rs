@@ -77,10 +77,10 @@ fn schema(c: &Connection) -> rusqlite::Result<()> {
          CREATE TABLE IF NOT EXISTS pl_items(pl INTEGER NOT NULL, pos INTEGER NOT NULL, path TEXT NOT NULL, PRIMARY KEY(pl, pos));
          CREATE TABLE IF NOT EXISTS quality(path TEXT PRIMARY KEY, size INTEGER, mtime INTEGER, headline TEXT, detail TEXT, flag INTEGER);
          CREATE TABLE IF NOT EXISTS trans(src TEXT PRIMARY KEY, out TEXT NOT NULL);
-         CREATE TABLE IF NOT EXISTS offsrc(src TEXT PRIMARY KEY);
          DROP TABLE IF EXISTS roman;
          DROP TABLE IF EXISTS names_miss;
-         DROP TABLE IF EXISTS official;",
+         DROP TABLE IF EXISTS official;
+         DROP TABLE IF EXISTS offsrc;",
     )?;
     // older databases have no year column: add it and mark every song as changed so the next scan reads the year tags
     if c.execute("ALTER TABLE songs ADD COLUMN year TEXT NOT NULL DEFAULT ''", []).is_ok() {
@@ -265,21 +265,6 @@ pub fn trans_del_many(c: &Connection, srcs: &[String]) {
 
 pub fn trans_clear(c: &Connection) {
     let _ = c.execute("DELETE FROM trans", []);
-    let _ = c.execute("DELETE FROM offsrc", []);
-}
-
-/// Texts whose English answer in `trans` is an official one from the web (iTunes, MusicBrainz, ...). Any other answer is machine translation.
-pub fn off_load(c: &Connection) -> std::collections::HashSet<String> {
-    let Ok(mut st) = c.prepare("SELECT src FROM offsrc") else { return Default::default() };
-    st.query_map([], |r| r.get::<_, String>(0)).map(|it| it.flatten().collect()).unwrap_or_default()
-}
-
-pub fn off_put_many(c: &Connection, items: &[String]) {
-    let Ok(tx) = c.unchecked_transaction() else { return };
-    for s in items {
-        let _ = tx.execute("INSERT OR IGNORE INTO offsrc(src) VALUES(?1)", params![s]);
-    }
-    let _ = tx.commit();
 }
 
 /// Pins ("t:<song path>", "d:<folder path>") and favourites (song paths).

@@ -13,21 +13,6 @@ impl App {
     /// Runs on the UI thread (`reload_songs`) or on a worker thread with its own connection (`reload_songs_bg`, R98).
     fn build_lib(c: &Connection, stats: &HashMap<String, (u32, i64)>, added: &HashMap<String, i64>) -> LibBuilt {
         let songs: Vec<Arc<Song>> = db::all_songs(c).into_iter().map(Arc::new).collect();
-        {
-            use crate::trans::Lib;
-            // `set_artists` keeps only texts the lookup wants, from songs with an artist: copy only those, not every song's strings
-            let mut names: Vec<(String, Lib)> = Vec::new();
-            for s in songs.iter().filter(|s| !s.artist.trim().is_empty()) {
-                let lib = |album: bool| Lib { artist: s.artist.clone(), album, album_tag: s.album.clone(), year: s.year.clone(), track: if album { 0 } else { s.track }, secs: if album { 0 } else { s.dur.round() as u32 } };
-                if crate::trans::wants(&s.title) {
-                    names.push((s.title.clone(), lib(false)));
-                }
-                if crate::trans::wants(&s.album) {
-                    names.push((s.album.clone(), lib(true)));
-                }
-            }
-            crate::trans::set_artists(&names);
-        }
         let hay: Vec<String> = songs.iter().map(|s| format!("{} {} {} {}", s.title, s.artist, s.album, s.path).to_lowercase()).collect();
         // Title order and group rows depend only on the songs: built here, not on every search key
         let title_ord = qsort::order(&songs, QSort::Title, false, stats, added);

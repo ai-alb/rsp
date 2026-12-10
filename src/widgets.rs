@@ -462,17 +462,7 @@ fn row_draw_p(ui: &egui::Ui, rect: egui::Rect, thumb_x: f32, text_x: f32, title:
     let tc = if playing { ACCENT } else { egui::Color32::WHITE };
     // typed words are green (HTML mark{color:var(--g)}); in the playing (green) title they are white (li.on .rt mark)
     let mt = if playing { egui::Color32::WHITE } else { ACCENT };
-    let tw = hl_text(&p, egui::pos2(rect.left() + text_x, rect.center().y - 10.0), title, 0, title.len(), terms, egui::FontId::proportional(16.0), tc, mt, clip.width());
-    // English translation (menu / G): after the title, small and grey, only when there is room for it
-    if !folder {
-        if let Some(en) = crate::trans::get(title) {
-            let x = rect.left() + text_x + tw + 10.0;
-            if x + 24.0 < clip.right() {
-                let g = lay_ell(&p, &en, &egui::FontId::proportional(13.5), weak, clip.right() - x);
-                p.galley(egui::pos2(x, rect.center().y - 10.0 - g.size().y / 2.0), g, weak);
-            }
-        }
-    }
+    hl_text(&p, egui::pos2(rect.left() + text_x, rect.center().y - 10.0), title, 0, title.len(), terms, egui::FontId::proportional(16.0), tc, mt, clip.width());
     hl_text(&p, egui::pos2(rect.left() + text_x, rect.center().y + 10.0), sub, sub_from, sub_hl, terms, egui::FontId::proportional(12.8), weak, ACCENT, clip.width());
 }
 
