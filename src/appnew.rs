@@ -213,6 +213,7 @@ impl App {
             sqw: crate::seekwave::SeekWave::new(),
             tint_key: String::new(),
             tint_ready: false,
+            tint_song: None,
             seek_to: None,
             playlists: playlists0,
             pl_pop: None,
@@ -238,6 +239,15 @@ impl App {
     /// Picks the cover colour of the playing song and starts the .8 s colour fade (setTint in the HTML).
     fn update_tint(&mut self, ctx: &egui::Context, now: f64) {
         let song = self.cur.and_then(|i| self.queue.get(i)).cloned();
+        let same = match (&song, &self.tint_song) {
+            (Some(a), Some(b)) => Arc::ptr_eq(a, b),
+            (None, None) => true,
+            _ => false,
+        };
+        if same && self.tint_ready {
+            return; // no per-frame key strings (R195)
+        }
+        self.tint_song = song.clone();
         let key = match &song {
             Some(s) => {
                 let dir = Path::new(&s.path).parent().map(|p| p.to_string_lossy().into_owned()).unwrap_or_default();
@@ -273,7 +283,7 @@ impl App {
                         self.tint.set(t, ac, now);
                         self.tint_ready = true;
                     }
-                    None => ctx.request_repaint_after(Duration::from_millis(60)),
+                    None => rp_after(ctx, Duration::from_millis(60)),
                 }
             }
         }

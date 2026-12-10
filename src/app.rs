@@ -371,6 +371,7 @@ pub struct App {
     sqw: crate::seekwave::SeekWave, // wavy seek bar (HTML sqDraw)
     tint_key: String,
     tint_ready: bool,
+    tint_song: Option<Arc<Song>>, // song `tint_key` was built for: same Arc and tint ready = nothing to do (R195)
     seek_to: Option<(f64, Instant)>, // last seek: the bar keeps showing the target until playback has reached it
     playlists: Vec<Playlist>,
     pl_pop: Option<PlPop>,
