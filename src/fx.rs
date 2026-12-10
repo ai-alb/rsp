@@ -280,6 +280,11 @@ impl ArtFx {
         ArtFx { scale: Tw::at(0.92, EASE_Q), dim: Tw::at(0.25, EASE), prev: false, flash: None }
     }
 
+    /// Pane not drawn this frame: follow play / pause without an icon pop, so none starts when the pane comes back (R244).
+    pub fn sync(&mut self, playing: bool) {
+        self.prev = playing;
+    }
+
     /// Returns (cover scale, black overlay opacity, animating).
     pub fn update(&mut self, playing: bool, pressed: bool, ended: bool, now: f64) -> (f32, f32, bool) {
         if playing != self.prev {

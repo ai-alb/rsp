@@ -80,7 +80,7 @@ impl App {
                 }
                 hits.push((rank(&name), name.to_lowercase(), FolderRow { agg: Agg::default(), art_song: Some(first), sub: format!("{} - {}", plural(n), parent), name, path: d.to_string(), recursive: false }));
             }
-            hits.sort_by(|a, b| (a.0, &a.1).cmp(&(b.0, &b.1)));
+            hits.sort_by(|a, b| (a.0, &a.1).cmp(&(b.0, &b.1)).then_with(|| a.2.path.cmp(&b.2.path)));
             let best = hits.first().map_or(9, |h| h.0);
             secs.push((Tab::Dir, "Folders", hits.into_iter().map(|h| h.2).collect(), best));
         }

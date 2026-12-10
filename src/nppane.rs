@@ -10,6 +10,8 @@ impl App {
         self.np_rect = ui.max_rect();
         if ui.max_rect().width() < 152.0 {
             self.viz_rect = egui::Rect::NOTHING;
+            let playing = self.engine.as_ref().is_some_and(|e| e.is_playing());
+            self.art_fx.sync(playing); // cover not drawn: keep the icon-pop state current (R244)
             return;
         }
         // phone portrait (HTML 552-565): padding 0 16 6, full-width square cover without rounding or shadow

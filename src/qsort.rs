@@ -92,7 +92,38 @@ pub const FOLDERS: [(QSort, &str); 8] = [
     (QSort::LastPlayed, "Last played"),
 ];
 
-/// HTML `skey`: lower case, digit runs padded to 12 so "2" sorts before "10". (Accents are not stripped.)
+/// Sort form of one lower-case char: accented Latin letter -> base letter, full-width digit -> ASCII digit. Same fold the A-Z strip
+/// uses, so the list order and the strip letters agree (R233).
+pub fn fold_char(c: char) -> char {
+    if c.is_ascii() {
+        return c;
+    }
+    match c {
+        'à'..='å' | 'æ' | 'ā' | 'ă' | 'ą' => 'a',
+        'ç' | 'ć' | 'č' => 'c',
+        'ď' | 'đ' => 'd',
+        'è'..='ë' | 'ē' | 'ę' | 'ě' => 'e',
+        'ì'..='ï' | 'ī' => 'i',
+        'ł' => 'l',
+        'ñ' | 'ń' | 'ň' => 'n',
+        'ò'..='ö' | 'ø' | 'ō' | 'ő' => 'o',
+        'ř' => 'r',
+        'ś' | 'š' | 'ş' | 'ß' => 's',
+        'ť' => 't',
+        'ù'..='ü' | 'ū' | 'ů' | 'ű' => 'u',
+        'ý' | 'ÿ' => 'y',
+        'ź' | 'ż' | 'ž' => 'z',
+        '\u{ff10}'..='\u{ff19}' => (b'0' + (c as u32 - 0xff10) as u8) as char,
+        c => c,
+    }
+}
+
+/// Lower case + `fold_char`, no digit padding (group names of the Albums / Artists / Genres tabs).
+pub fn lower_fold(s: &str) -> String {
+    s.chars().flat_map(char::to_lowercase).map(fold_char).collect()
+}
+
+/// HTML `skey`: lower case, accents folded (`é` -> `e`), full-width digits as ASCII, digit runs padded to 12 so "2" sorts before "10".
 pub fn skey(s: &str) -> String {
     let mut out = String::with_capacity(s.len() + 12);
     skey_into(&mut out, s);
@@ -102,7 +133,7 @@ pub fn skey(s: &str) -> String {
 /// `skey` appended to `out` (one buffer for a whole sort key, no temporary strings).
 fn skey_into(out: &mut String, s: &str) {
     let mut digits = String::new();
-    for c in s.chars().flat_map(char::to_lowercase) {
+    for c in s.chars().flat_map(char::to_lowercase).map(fold_char) {
         if c.is_ascii_digit() {
             digits.push(c);
         } else {

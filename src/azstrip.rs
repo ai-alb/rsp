@@ -7,27 +7,11 @@
 const AZ_N: usize = 27;
 const AZ_PAD: f32 = 26.0;
 
-/// First letter of a sort key -> 0 ('#') or 1..=26 (A..Z); accents are folded like the HTML skey (NFD without marks).
+/// First letter of a sort key -> 0 ('#') or 1..=26 (A..Z); accents folded by `qsort::fold_char`, same as the list sort.
 fn az_fold(s: &str) -> usize {
     let Some(c) = s.chars().next() else { return 0 };
     let c = c.to_lowercase().next().unwrap_or(c);
-    let b = match c {
-        'à'..='å' | 'ā' | 'ă' | 'ą' => 'a',
-        'ç' | 'ć' | 'č' => 'c',
-        'ď' => 'd',
-        'è'..='ë' | 'ē' | 'ę' | 'ě' => 'e',
-        'ì'..='ï' | 'ī' => 'i',
-        'ł' => 'l',
-        'ñ' | 'ń' | 'ň' => 'n',
-        'ò'..='ö' | 'ō' | 'ő' => 'o',
-        'ř' => 'r',
-        'ś' | 'š' | 'ş' => 's',
-        'ť' => 't',
-        'ù'..='ü' | 'ū' | 'ů' | 'ű' => 'u',
-        'ý' | 'ÿ' => 'y',
-        'ź' | 'ż' | 'ž' => 'z',
-        c => c,
-    };
+    let b = qsort::fold_char(c);
     if b.is_ascii_lowercase() {
         (b as u8 - b'a') as usize + 1
     } else {

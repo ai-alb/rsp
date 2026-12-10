@@ -530,7 +530,7 @@ impl App {
         if t == Tab::Years {
             groups.sort_by_cached_key(|(_, k, _)| std::cmp::Reverse(k.parse::<u32>().unwrap_or(0))); // newest year first
         } else {
-            groups.sort_by_cached_key(|(_, k, _)| (k.is_empty(), lc(k)));
+            groups.sort_by_cached_key(|(_, k, _)| (k.is_empty(), qsort::lower_fold(k)));
         }
         groups
             .into_iter()

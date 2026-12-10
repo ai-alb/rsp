@@ -701,6 +701,9 @@ impl eframe::App for App {
         }
         if (!phone || self.pview == 1) && !np_gone {
         egui::CentralPanel::default().frame(egui::Frame::NONE).show(ui, |ui| self.np_pane(ui, &ctx, now, phone, &th, ac, np_a, np_b, np_alpha, total_w));
+        } else {
+            let playing = self.engine.as_ref().is_some_and(|e| e.is_playing());
+            self.art_fx.sync(playing); // pane hidden: no stray icon pop when it returns (R244)
         }
         if phone {
             self.phone_overlay(&ctx, ac);

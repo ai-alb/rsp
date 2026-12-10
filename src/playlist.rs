@@ -240,7 +240,9 @@ impl App {
         }
         // HTML renamePlaylist: a pin follows the new name
         let (ok, nk) = (format!("p:{}", self.playlists[pi].name), format!("p:{nm}"));
-        if self.pins.contains(&ok) {
+        // same-named playlists share one pin key: a twin that keeps the old name keeps the pin too (R290)
+        let twin = self.playlists.iter().any(|q| q.id != id && q.name == self.playlists[pi].name);
+        if self.pins.contains(&ok) && !twin {
             self.pins.remove(&ok);
             self.pins.insert(nk.clone());
             db::set_pin(&self.db, &ok, false);
