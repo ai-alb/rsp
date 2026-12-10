@@ -56,6 +56,27 @@ fn ly_slider(ui: &mut egui::Ui, w: f32, label: &str, shown: &str, v: &mut i32, l
 /// The .lrc read in flight (song path, receiver): the file lives on the music drive, which may be busy with the song itself.
 static LY_RX: std::sync::Mutex<Option<(String, Receiver<(String, String)>)>> = std::sync::Mutex::new(None);
 
+/// English line under each lyric line (`None` = none yet). NetEase human translation when there is one, else the line itself
+/// translated (only lines with Korean / Chinese / Japanese text). With the whole-song job running, lines are not asked one by one.
+fn ly_trans(texts: &[&str], trans: &[String], synced: bool) -> Vec<Option<String>> {
+    if !crate::trans::lyrics_on() {
+        return vec![None; texts.len()];
+    }
+    let wait = crate::trans::song(texts);
+    texts
+        .iter()
+        .enumerate()
+        .map(|(i, t)| {
+            let human = if synced && crate::trans::netease_on() && crate::trans::wants(t) { trans.get(i).filter(|s| !s.is_empty()) } else { None }; // English lines get no translation
+            match human {
+                Some(s) => Some(crate::trans::ask(s).unwrap_or_else(|| s.clone())),
+                None if wait => None,
+                None => crate::trans::ask(t),
+            }
+        })
+        .collect()
+}
+
 impl App {
     fn ly_song(&self) -> Option<String> {
         self.cur.and_then(|i| self.queue.get(i)).map(|s| s.path.clone())
@@ -164,6 +185,7 @@ impl App {
         self.ly.fade = vec![crate::lyrics::Tween::at(base); self.ly.doc.len()];
         self.ly.act = None;
         self.ly.glide = None;
+        self.ly.tl_t = -10.0; // new lines: ask the translations again at once
     }
 
     /// Queue / Lyrics: remembered, except in auto-hide mode where it holds for this song only (HTML setPane).
@@ -293,8 +315,14 @@ impl App {
             job.append(text, 0.0, egui::TextFormat { font_id: tfont.clone(), color: egui::Color32::WHITE, line_height: Some(tsize * st.spacing as f32 / 100.0), valign: egui::Align::Center, ..Default::default() });
             ui.painter().layout_job(job)
         };
-        // switch on + context: the whole song is translated as one text first (lines are not asked one by one meanwhile)
-        let ctx_wait = crate::trans::lyrics_on() && crate::trans::song(&texts);
+        // switch on + context: the whole song is translated as one text first (lines are not asked one by one meanwhile).
+        // Asked 4 times a second (and at once when the song or a switch changes), not every frame.
+        let key = (texts.len(), crate::trans::lyrics_on(), crate::trans::netease_on(), crate::trans::context_on(), crate::trans::rev());
+        if key != self.ly.tl_key || self.ly.tl.len() != texts.len() || now - self.ly.tl_t >= 0.25 || now < self.ly.tl_t {
+            self.ly.tl = ly_trans(&texts, &self.ly.doc.trans, synced);
+            self.ly.tl_key = key;
+            self.ly.tl_t = now;
+        }
         let mut tgal: Vec<Option<std::sync::Arc<egui::Galley>>> = vec![];
         let mut y = pad;
         let rows: Vec<_> = texts
@@ -304,18 +332,7 @@ impl App {
                 let g = line(t);
                 let top = y;
                 let mut h = g.size().y + 0.7 * size;
-                // switch on: NetEase human translation when there is one, else the line itself translated (only lines with Korean / Chinese / Japanese text)
-                let tg = if crate::trans::lyrics_on() {
-                    let human = if synced && crate::trans::netease_on() && crate::trans::wants(t) { self.ly.doc.trans.get(i).filter(|s| !s.is_empty()) } else { None }; // English lines get no translation
-                    let en = match human {
-                        Some(s) => Some(crate::trans::ask(s).unwrap_or_else(|| s.clone())),
-                        None if ctx_wait => None,
-                        None => crate::trans::ask(t),
-                    };
-                    en.map(|s| tline(&s))
-                } else {
-                    None
-                };
+                let tg = self.ly.tl.get(i).and_then(|o| o.as_deref()).map(|s| tline(s));
                 if let Some(tg) = &tg {
                     h += tg.size().y + 0.1 * size;
                 }

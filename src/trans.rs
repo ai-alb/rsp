@@ -7,7 +7,7 @@
 use serde_json::Value;
 use std::borrow::Cow;
 use std::collections::{HashMap, HashSet};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::{mpsc, Mutex, OnceLock, RwLock};
 use std::time::{Duration, Instant};
 
@@ -555,7 +555,15 @@ fn official_worker(rx: mpsc::Receiver<String>) {
     }
 }
 
+/// Counts finished translation jobs (every `wake`): a cache of answers is stale when it changes.
+static REV: AtomicU32 = AtomicU32::new(0);
+
+pub fn rev() -> u32 {
+    REV.load(Ordering::Relaxed)
+}
+
 fn wake() {
+    REV.fetch_add(1, Ordering::Relaxed);
     if let Ok(r) = sh().repaint.lock() {
         if let Some(f) = r.as_ref() {
             f();
