@@ -2,6 +2,10 @@
 impl App {
     pub fn new(cc: &eframe::CreationContext<'_>) -> App {
         let db = db::open().expect("cannot open the library database");
+        // cover files and the fallback page of the last session stay in the temp folder otherwise (R208)
+        for e in ["png", "gif", "webp", "jpg", "html"] {
+            let _ = std::fs::remove_file(std::env::temp_dir().join(format!("rsmus_cover.{e}")));
+        }
         let (engine, engine_err) = match Engine::new() {
             Ok(e) => (Some(e), String::new()),
             Err(e) => (None, e),

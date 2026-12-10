@@ -209,7 +209,7 @@ fn bold(sz: f32) -> egui::FontId {
 static PRE_GEN: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 
 /// Reads the next song once, 1.5 s after the current one started and only if no newer request came: the system file cache keeps it,
-/// so the real read at the song change takes a few milliseconds (a cold read from the music drive took 80-390 ms, once 2.6 s).
+/// so the real read at the song change takes a few milliseconds (only files up to `RAM_MAX`: bigger ones stream from disk, R210) (a cold read from the music drive took 80-390 ms, once 2.6 s).
 fn prefetch_file(path: String) {
     use std::sync::atomic::Ordering::SeqCst;
     let g = PRE_GEN.fetch_add(1, SeqCst) + 1;
@@ -220,7 +220,7 @@ fn prefetch_file(path: String) {
         }
         crate::prio::set(crate::prio::Prio::Low);
         if let Ok(mut f) = std::fs::File::open(&path) {
-            if f.metadata().map(|m| m.len() <= 300 * 1024 * 1024).unwrap_or(false) {
+            if f.metadata().map(|m| m.len() <= crate::audio::RAM_MAX).unwrap_or(false) {
                 let _ = std::io::copy(&mut f, &mut std::io::sink());
             }
         }

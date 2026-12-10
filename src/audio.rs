@@ -264,7 +264,7 @@ struct Active {
 }
 
 /// Biggest song that is read whole into memory (typical mp3 / flac are far below). Larger files stream from disk.
-const RAM_MAX: u64 = 48 * 1024 * 1024;
+pub(crate) const RAM_MAX: u64 = 48 * 1024 * 1024;
 
 /// File behind a `BufReader`: symphonia reads 1 to 32 KiB blocks, the buffer turns that into few large reads.
 struct BufFile {
@@ -738,7 +738,7 @@ fn decoder_thread(rx: Receiver<Cmd>, mut prod: rtrb::Producer<Frame>, sh: Arc<Sh
                     let w = a.mixw.as_ref().map_or(&[][..], |m| &m.1[..]);
                     for f in a.buf.chunks_exact(ch) {
                         let (mut l, mut r) = (0.0f32, 0.0f32);
-                        for (x, k) in f.iter().zip(&w) {
+                        for (x, k) in f.iter().zip(w) {
                             l += x * k[0];
                             r += x * k[1];
                         }
