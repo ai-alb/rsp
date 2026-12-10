@@ -77,24 +77,7 @@ impl App {
             // the big picture loads in the background; the small one (already loaded for the lists) shows meanwhile
             // Cover quality: Auto loads the 1200 px picture once the cover on screen is bigger than the 640 px one (after 0.5 s, so a
             // window drag does not decode on every frame); a 1200 px picture that is already there is kept when the window gets smaller.
-            let on_px = rect.width().max(rect.height()) * ctx.pixels_per_point();
-            let want_hi = match self.cover_q {
-                1 => false,
-                2 => true,
-                _ => on_px > crate::art::FULL as f32,
-            };
-            let ask_hi = if want_hi {
-                let t0 = *self.art_hi_t.get_or_insert(now_t0);
-                if self.cover_q == 2 || now_t0 - t0 >= 0.5 {
-                    true
-                } else {
-                    ctx.request_repaint_after(std::time::Duration::from_millis(520));
-                    false
-                }
-            } else {
-                self.art_hi_t = None;
-                false
-            };
+            let ask_hi = self.np_ask_hi(ctx, rect, now_t0);
             let tex = match cur_song.as_ref() {
                 Some(s) => {
                     let hi = if ask_hi || self.cover_q != 1 { art_hi_of(&self.art, s, ask_hi) } else { None };
@@ -174,16 +157,7 @@ impl App {
             ui.add_space(14.0 + if portrait { free / 2.0 } else { 0.0 });
             let (cr, _) = ui.allocate_exact_size(egui::vec2(mw, cvh), egui::Sense::hover());
             self.viz_rect = cr;
-            let playing_now = self.engine.as_ref().is_some_and(|e| e.is_playing());
-            let mut wbuf = [0.0f32; crate::viz::WAVE_LEN];
-            if let (true, Some(e)) = (playing_now, &self.engine) {
-                e.wave(&mut wbuf);
-            }
-            let now_ms = ui.input(|i| i.time) * 1000.0; // frame time: Viz steps its state only every >= 20 ms like the HTML
-            let active = self.viz.draw(ui, cr, playing_now, if playing_now { Some(&wbuf[..]) } else { None }, now_ms, ac);
-            if playing_now || active {
-                rp(ctx);
-            }
+            self.np_viz(ui, ctx, cr, ac);
             // right-click on the pane: menu of the playing song (HTML #np contextmenu)
             if let Some(s) = cur_song.as_ref() {
                 let pinned = self.pins.contains(&format!("t:{}", s.path));
@@ -202,5 +176,41 @@ impl App {
             }
         });
         });
+    }
+
+    /// Whether the big (1200 px) cover should load now: depends on `cover_q` and the cover size on screen.
+    fn np_ask_hi(&mut self, ctx: &egui::Context, rect: egui::Rect, now_t0: f64) -> bool {
+        let on_px = rect.width().max(rect.height()) * ctx.pixels_per_point();
+        let want_hi = match self.cover_q {
+            1 => false,
+            2 => true,
+            _ => on_px > crate::art::FULL as f32,
+        };
+        if want_hi {
+            let t0 = *self.art_hi_t.get_or_insert(now_t0);
+            if self.cover_q == 2 || now_t0 - t0 >= 0.5 {
+                true
+            } else {
+                ctx.request_repaint_after(std::time::Duration::from_millis(520));
+                false
+            }
+        } else {
+            self.art_hi_t = None;
+            false
+        }
+    }
+
+    /// Visualiser under the title: draws the oscilloscope into `cr` and keeps repainting while it moves.
+    fn np_viz(&mut self, ui: &mut egui::Ui, ctx: &egui::Context, cr: egui::Rect, ac: egui::Color32) {
+        let playing_now = self.engine.as_ref().is_some_and(|e| e.is_playing());
+        let mut wbuf = [0.0f32; crate::viz::WAVE_LEN];
+        if let (true, Some(e)) = (playing_now, &self.engine) {
+            e.wave(&mut wbuf);
+        }
+        let now_ms = ui.input(|i| i.time) * 1000.0; // frame time: Viz steps its state only every >= 20 ms like the HTML
+        let active = self.viz.draw(ui, cr, playing_now, if playing_now { Some(&wbuf[..]) } else { None }, now_ms, ac);
+        if playing_now || active {
+            rp(ctx);
+        }
     }
 }
