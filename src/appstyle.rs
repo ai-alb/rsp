@@ -1,0 +1,244 @@
+// Moved out of app.rs in v1.9zr, no change (same module scope via `include!`).
+const ACCENT: egui::Color32 = theme::GREEN;
+const MUTED: egui::Color32 = theme::MUTED;
+
+/// Opens an image file. HTML: "Open album art in new tab". Windows: the shell's default image app can be broken (error "Package was not
+/// found" when the Photos app is gone), so the cover goes to Edge if it is there, else into a small web page (`rsmus_cover.html`,
+/// dark background, picture fitted to the window) opened by the default browser = the HTML's new tab. Paint only when no default
+/// browser is set.
+fn open_image(f: &Path, viewer: &str) {
+    // the viewer the user chose (setting `viewer_path`, e.g. JPEGView.exe) comes first
+    if !viewer.is_empty() && Path::new(viewer).is_file() && std::process::Command::new(viewer).arg(f).spawn().is_ok() {
+        return;
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        const NO_WINDOW: u32 = 0x0800_0000;
+        let pf = std::env::var("ProgramFiles").unwrap_or_else(|_| "C:\\Program Files".into());
+        let pf86 = std::env::var("ProgramFiles(x86)").unwrap_or_else(|_| "C:\\Program Files (x86)".into());
+        for base in [pf86, pf] {
+            let edge = Path::new(&base).join("Microsoft").join("Edge").join("Application").join("msedge.exe");
+            if edge.exists() && std::process::Command::new(&edge).arg(f).spawn().is_ok() {
+                return;
+            }
+        }
+        let has_browser = std::process::Command::new("reg")
+            .args(["query", r"HKCU\Software\Microsoft\Windows\Shell\Associations\UrlAssociations\http\UserChoice", "/v", "ProgId"])
+            .creation_flags(NO_WINDOW)
+            .output()
+            .map(|o| o.status.success())
+            .unwrap_or(false);
+        if has_browser {
+            if let (Some(dir), Some(name)) = (f.parent(), f.file_name().and_then(|n| n.to_str())) {
+                let page = format!(
+                    "<!doctype html><meta charset=utf-8><title>Album art</title><body style=\"margin:0;background:#121212;height:100vh;display:flex;align-items:center;justify-content:center\"><img src=\"{name}\" style=\"max-width:100vw;max-height:100vh;object-fit:contain\">"
+                );
+                let hf = dir.join("rsmus_cover.html");
+                if std::fs::write(&hf, page).is_ok() {
+                    let _ = std::process::Command::new("explorer").raw_arg(format!("\"{}\"", hf.display())).spawn();
+                    return;
+                }
+            }
+        }
+        if std::process::Command::new("mspaint.exe").arg(f).spawn().is_ok() {
+            return;
+        }
+        let _ = std::process::Command::new("explorer").raw_arg(format!("\"{}\"", f.display())).spawn();
+    }
+    #[cfg(not(windows))]
+    let _ = std::process::Command::new("xdg-open").arg(f).spawn();
+}
+
+/// Tooltip with a small soft shadow (the menu shadow 0 16px 32px is meant for big panels and drew a dark band under a one-line tooltip).
+trait TipExt {
+    fn tip(self, text: impl Into<egui::WidgetText>) -> Self;
+}
+impl TipExt for egui::Response {
+    fn tip(self, text: impl Into<egui::WidgetText>) -> Self {
+        let text = text.into();
+        // next to the pointer (right of it, not under the widget: under the play button it covered the song title), 16 px away from the cursor arrow
+        let mut t = egui::Tooltip::for_enabled(&self).at_pointer().gap(16.0);
+        let fr = egui::Frame::popup(&self.ctx.global_style()).shadow(egui::Shadow { offset: [0, 2], blur: 6, spread: 0, color: egui::Color32::from_black_alpha(90) });
+        t.popup = t.popup.align(egui::RectAlign::RIGHT_START).frame(fr);
+        // hides as soon as the pointer moves after it appeared (it stays hidden until the pointer leaves the widget)
+        let id = self.id.with("tip_st");
+        let mut st: (Option<egui::Pos2>, bool) = self.ctx.data(|d| d.get_temp(id)).unwrap_or_default();
+        if !self.hovered() {
+            st = (None, false);
+        } else if !st.1 && t.popup.is_open() {
+            let pp = self.ctx.input(|i| i.pointer.latest_pos());
+            match (st.0, pp) {
+                (None, p) => st.0 = p,
+                (Some(a), Some(p)) if a.distance(p) > 1.0 => st.1 = true,
+                _ => {}
+            }
+        }
+        self.ctx.data_mut(|d| d.insert_temp(id, st));
+        if st.1 {
+            return self;
+        }
+        t.show(|ui| {
+            ui.set_max_width(ui.spacing().tooltip_width);
+            ui.add(egui::Label::new(text));
+        });
+        self
+    }
+}
+
+fn setup_style(ctx: &egui::Context) {
+    use egui::{Color32, CornerRadius, Stroke};
+    let rgb = Color32::from_rgb;
+    let mut v = egui::Visuals::dark();
+    let none = Color32::TRANSPARENT;
+    v.panel_fill = rgb(18, 18, 18);
+    v.window_fill = rgb(40, 40, 40); // menus and dialogs: #282828
+    v.window_stroke = Stroke::NONE;
+    v.window_corner_radius = CornerRadius::same(6);
+    v.menu_corner_radius = CornerRadius::same(6);
+    let shadow = egui::Shadow { offset: [0, 16], blur: 32, spread: 0, color: Color32::from_black_alpha(128) };
+    v.window_shadow = shadow;
+    v.popup_shadow = shadow;
+    v.extreme_bg_color = rgb(42, 42, 42); // text boxes: #2a2a2a
+    v.faint_bg_color = rgb(24, 24, 24);
+    v.override_text_color = Some(Color32::WHITE);
+    v.weak_text_color = Some(MUTED);
+    v.selection.bg_fill = ACCENT.gamma_multiply(0.45);
+    v.selection.stroke = Stroke::new(1.0, ACCENT);
+    v.widgets.noninteractive.bg_stroke = Stroke::NONE;
+    for (w, weak, fill) in [
+        (&mut v.widgets.inactive, none, rgb(42, 42, 42)),
+        (&mut v.widgets.hovered, rgb(62, 62, 62), rgb(62, 62, 62)),
+        (&mut v.widgets.active, rgb(74, 74, 74), rgb(74, 74, 74)),
+        (&mut v.widgets.open, rgb(62, 62, 62), rgb(62, 62, 62)),
+    ] {
+        w.weak_bg_fill = weak;
+        w.bg_fill = fill;
+        w.bg_stroke = Stroke::NONE;
+        w.corner_radius = CornerRadius::same(4);
+        w.expansion = 0.0;
+    }
+    ctx.set_visuals(v);
+    ctx.global_style_mut(|st| {
+        use egui::{FontFamily, FontId, TextStyle};
+        st.text_styles.insert(TextStyle::Body, FontId::new(14.4, FontFamily::Proportional));
+        st.text_styles.insert(TextStyle::Button, FontId::new(14.4, FontFamily::Proportional));
+        st.text_styles.insert(TextStyle::Small, FontId::new(11.5, FontFamily::Proportional));
+        st.text_styles.insert(TextStyle::Heading, FontId::new(20.0, FontFamily::Name("bold".into())));
+        st.spacing.button_padding = egui::vec2(12.0, 9.0);
+        st.spacing.menu_margin = egui::Margin::same(4);
+        st.spacing.interact_size.y = 20.0;
+        st.spacing.scroll.bar_width = 6.0;
+        st.spacing.scroll.floating = true;
+    });
+}
+
+/// Windows system fonts: Segoe UI (the HTML's system-ui font) with its semibold / bold, and CJK fallbacks so Chinese / Japanese / Korean titles are not drawn as boxes.
+fn setup_fonts(ctx: &egui::Context) {
+    let mut fd = egui::FontDefinitions::default();
+    let dir = std::env::var("WINDIR").map(|w| std::path::PathBuf::from(w).join("Fonts")).unwrap_or_else(|_| "C:\\Windows\\Fonts".into());
+    // every file is read on its own thread (cold start: the CJK files are 5-20 MB each, read one after another they added up); the result
+    // is the same as reading them in turn
+    const WEIGHTS: [(&str, &str); 3] = [("segoe", "segoeui.ttf"), ("segoe-semibold", "seguisb.ttf"), ("segoe-bold", "segoeuib.ttf")];
+    const FALLBACKS: [&str; 6] = ["msyh.ttc", "YuGothR.ttc", "malgun.ttf", "msjh.ttc", "simsun.ttc", "seguisym.ttf"];
+    let (w_bytes, f_bytes, face_bytes): (Vec<Option<Vec<u8>>>, Vec<Option<Vec<u8>>>, Vec<Option<Vec<u8>>>) = std::thread::scope(|sc| {
+        let dir = &dir;
+        let w: Vec<_> = WEIGHTS.iter().map(|(_, file)| sc.spawn(move || std::fs::read(dir.join(file)).ok())).collect();
+        let f: Vec<_> = FALLBACKS.iter().map(|name| sc.spawn(move || std::fs::read(dir.join(name)).ok())).collect();
+        let fc: Vec<_> = crate::lyrics::FACES.iter().map(|(_, files)| sc.spawn(move || files.iter().find_map(|f| std::fs::read(dir.join(f)).ok()))).collect();
+        let join = |v: Vec<std::thread::ScopedJoinHandle<Option<Vec<u8>>>>| -> Vec<Option<Vec<u8>>> { v.into_iter().map(|h| h.join().ok().flatten()).collect() };
+        (join(w), join(f), join(fc))
+    });
+    let mut weights: Vec<(&str, &str)> = vec![];
+    for ((key, file), bytes) in WEIGHTS.into_iter().zip(w_bytes) {
+        if let Some(bytes) = bytes {
+            fd.font_data.insert(key.to_string(), Arc::new(egui::FontData::from_owned(bytes)));
+            weights.push((key, file));
+        }
+    }
+    let has = |k: &str| weights.iter().any(|(x, _)| *x == k);
+    if has("segoe") {
+        if let Some(v) = fd.families.get_mut(&egui::FontFamily::Proportional) {
+            v.insert(0, "segoe".to_string());
+        }
+    }
+    let mut fallbacks: Vec<String> = vec![];
+    for (i, bytes) in f_bytes.into_iter().enumerate() {
+        if let Some(bytes) = bytes {
+            let key = format!("sys{i}");
+            fd.font_data.insert(key.clone(), Arc::new(egui::FontData::from_owned(bytes)));
+            for fam in [egui::FontFamily::Proportional, egui::FontFamily::Monospace] {
+                if let Some(v) = fd.families.get_mut(&fam) {
+                    v.push(key.clone());
+                }
+            }
+            fallbacks.push(key);
+        }
+    }
+    // weights: same fallbacks as the normal family, own face first
+    let base: Vec<String> = fd.families.get(&egui::FontFamily::Proportional).cloned().unwrap_or_default();
+    for (fam, face) in [("semibold", "segoe-semibold"), ("bold", "segoe-bold")] {
+        let mut v: Vec<String> = vec![];
+        if has(face) {
+            v.push(face.to_string());
+        }
+        v.extend(base.iter().cloned());
+        fd.families.insert(egui::FontFamily::Name(fam.into()), v);
+    }
+    // the faces of the lyrics "Aa" panel (the first file that exists; else the normal font)
+    for ((fam, _), bytes) in crate::lyrics::FACES.into_iter().zip(face_bytes) {
+        let mut v: Vec<String> = vec![];
+        if let Some(bytes) = bytes {
+            fd.font_data.insert(fam.to_string(), Arc::new(egui::FontData::from_owned(bytes)));
+            v.push(fam.to_string());
+        }
+        v.extend(base.iter().cloned());
+        fd.families.insert(egui::FontFamily::Name(fam.into()), v);
+    }
+    ctx.set_fonts(fd);
+}
+
+fn bold(sz: f32) -> egui::FontId {
+    egui::FontId::new(sz, egui::FontFamily::Name("bold".into()))
+}
+
+static PRE_GEN: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+/// Reads the next song once, 1.5 s after the current one started and only if no newer request came: the system file cache keeps it,
+/// so the real read at the song change takes a few milliseconds (a cold read from the music drive took 80-390 ms, once 2.6 s).
+fn prefetch_file(path: String) {
+    use std::sync::atomic::Ordering::SeqCst;
+    let g = PRE_GEN.fetch_add(1, SeqCst) + 1;
+    std::thread::spawn(move || {
+        std::thread::sleep(Duration::from_millis(1500));
+        if PRE_GEN.load(SeqCst) != g {
+            return;
+        }
+        crate::prio::set(crate::prio::Prio::Low);
+        if let Ok(mut f) = std::fs::File::open(&path) {
+            if f.metadata().map(|m| m.len() <= 300 * 1024 * 1024).unwrap_or(false) {
+                let _ = std::io::copy(&mut f, &mut std::io::sink());
+            }
+        }
+    });
+}
+
+fn semibold(sz: f32) -> egui::FontId {
+    egui::FontId::new(sz, egui::FontFamily::Name("semibold".into()))
+}
+
+/// One-line text cut with an ellipsis at `max_w` (CSS `white-space:nowrap; overflow:hidden; text-overflow:ellipsis`).
+fn lay_ell(p: &egui::Painter, text: &str, font: &egui::FontId, col: egui::Color32, max_w: f32) -> std::sync::Arc<egui::Galley> {
+    let mut job = egui::text::LayoutJob::simple_singleline(text.to_string(), font.clone(), col);
+    job.wrap = egui::text::TextWrapping::truncate_at_width(max_w.max(1.0));
+    p.layout_job(job)
+}
+
+/// Now Playing title like the HTML #title (1.5rem, 800, wraps): laid out at width `w`; returns the galley, the line pitch and the
+/// height of the lines after the first.
+fn np_title(p: &egui::Painter, title: &str, w: f32) -> (std::sync::Arc<egui::Galley>, f32, f32) {
+    let g = p.layout(title.to_string(), bold(24.0), egui::Color32::WHITE, w.max(40.0));
+    let n = g.rows.len().max(1) as f32;
+    let pitch = g.size().y / n;
+    (g, pitch, pitch * (n - 1.0))
+}
