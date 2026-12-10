@@ -34,8 +34,6 @@ pub struct Item {
     pub key: ItemKey,
     pub label: String,
     pub values: Vec<String>,
-    /// The values are links (ID3 URL frames): written back as links.
-    pub locator: bool,
     /// Many-songs read (`read_union`): in how many of the songs the item is present (values stay empty). 1 for a single song.
     pub songs: usize,
 }
@@ -53,7 +51,6 @@ fn info_of(tag: &Tag, rep: &[(String, String)]) -> Info {
     for it in tag.items() {
         match it.value() {
             ItemValue::Text(t) | ItemValue::Locator(t) => {
-                let loc = matches!(it.value(), ItemValue::Locator(_));
                 // legacy-charset text (GBK, Shift-JIS ...) repaired as the library does (R179); only the four fields it handles
                 let t = &if matches!(it.key(), ItemKey::TrackTitle | ItemKey::TrackArtist | ItemKey::AlbumTitle | ItemKey::Genre) {
                     crate::tagread::fixed(rep, t)
@@ -62,7 +59,7 @@ fn info_of(tag: &Tag, rep: &[(String, String)]) -> Info {
                 };
                 match info.items.iter_mut().find(|x| x.key == it.key()) {
                     Some(x) => x.values.push(t.clone()),
-                    None => info.items.push(Item { key: it.key(), label: label(it.key()), values: vec![t.clone()], locator: loc, songs: 1 }),
+                    None => info.items.push(Item { key: it.key(), label: label(it.key()), values: vec![t.clone()], songs: 1 }),
                 }
             }
             ItemValue::Binary(b) => info.binary.push(format!("{} ({} bytes)", label(it.key()), b.len())),
@@ -106,7 +103,7 @@ pub fn read_union(paths: &[PathBuf]) -> Vec<Item> {
             seen.push(k);
             match out.iter_mut().find(|x| x.key == k) {
                 Some(x) => x.songs += 1,
-                None => out.push(Item { key: k, label: label(k), values: Vec::new(), locator: false, songs: 1 }),
+                None => out.push(Item { key: k, label: label(k), values: Vec::new(), songs: 1 }),
             }
         }
     }
