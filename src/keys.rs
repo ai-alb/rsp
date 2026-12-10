@@ -293,12 +293,18 @@ impl App {
         self.kb = None;
     }
 
+    /// A dialog is open: keys and mouse side buttons must not reach the lists behind it (R248, R194). The lyrics editor is not in
+    /// this list on purpose: Play / Next / Prev keep working while lines are stamped (`kb_keys` blocks the list keys for it itself).
+    fn modal_open(&self) -> bool {
+        self.lyp.is_some() || self.ly_ask.is_some() || self.tf.is_some() || self.details.is_some() || self.arted.is_some() || self.taged.is_some() || self.tlp.is_some()
+    }
+
     /// Single-key shortcuts of the HTML (not while typing or with a menu open).
     fn kb_keys(&mut self, ctx: &egui::Context) {
         if ctx.input(|i| i.pointer.any_pressed()) {
             self.kb = None;
         }
-        if ctx.egui_wants_keyboard_input() || egui::Popup::is_any_open(ctx) || self.lyp.is_some() || self.lyed.is_some() || self.ly_ask.is_some() || self.tf.is_some() {
+        if ctx.egui_wants_keyboard_input() || egui::Popup::is_any_open(ctx) || self.lyed.is_some() || self.modal_open() {
             return;
         }
         let question = ctx.input(|i| i.events.iter().any(|e| matches!(e, egui::Event::Text(t) if t == "?")));

@@ -544,15 +544,15 @@ impl eframe::App for App {
             }
         }
         // mouse side buttons (HTML 3164: back = Previous, forward = Next, acts on release)
-        if ctx.input(|i| i.pointer.button_released(egui::PointerButton::Extra1)) {
+        if ctx.input(|i| i.pointer.button_released(egui::PointerButton::Extra1)) && !self.modal_open() {
             self.prev();
         }
-        if ctx.input(|i| i.pointer.button_released(egui::PointerButton::Extra2)) {
+        if ctx.input(|i| i.pointer.button_released(egui::PointerButton::Extra2)) && !self.modal_open() {
             self.next(false);
         }
         self.kb_keys(ctx);
         // keys (not while typing in a box)
-        if !ctx.egui_wants_keyboard_input() && !self.help_open && self.lyp.is_none() && self.ly_ask.is_none() && self.details.is_none() && self.arted.is_none() && self.taged.is_none() && self.tlp.is_none() && self.tf.is_none() {
+        if !ctx.egui_wants_keyboard_input() && !self.help_open && !self.modal_open() {
             let pk = self.keymap.pressed(ctx);
             if Keymap::is(pk, Act::Play) {
                 self.toggle_play();

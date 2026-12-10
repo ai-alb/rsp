@@ -70,6 +70,9 @@ impl Bind {
                 break;
             }
         }
+        if rest == "-" {
+            return None; // empty slot marker (`to_setting`); egui would read it as Key::Minus (R247). A real Minus key is saved as `Minus`
+        }
         Key::from_name(rest).map(|key| Bind { key, ctrl, alt, shift })
     }
 }
@@ -247,7 +250,7 @@ impl Keymap {
         Keymap { b }
     }
 
-    /// From the setting text: one `id=key<TAB>key` per line, `-` = no key. Actions that are not listed keep their defaults.
+    /// From the setting text: one `id=key<TAB>key` per line, `-` = no key (parsed in `Bind::parse`). Actions that are not listed keep their defaults.
     pub fn load(s: &str) -> Keymap {
         let mut km = Keymap::defaults();
         let mut listed: Vec<Act> = vec![];
