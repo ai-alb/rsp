@@ -10,6 +10,7 @@ struct LyItem {
 enum LyMsg {
     Hit(String, String, bool), // path, text, true when the worker wrote the .lrc file
     Miss(String),
+    Skip(String), // lyrics appeared meanwhile (saved by the user): nothing looked up or written (R262)
     Err(String),
     Idle, // a worker is finished
 }
@@ -117,7 +118,15 @@ impl App {
                 while !stop.load(Ordering::Relaxed) {
                     let i = next.fetch_add(1, Ordering::Relaxed);
                     let Some(it) = items.get(i) else { break };
+                    // lyrics the user saved after the job started (editor, picker, a copied .lrc) are never replaced (R262)
+                    let lrc = std::path::Path::new(&it.path).with_extension("lrc");
+                    if lrc.exists() {
+                        let _ = tx.send(LyMsg::Skip(it.path.clone()));
+                        ctx.request_repaint();
+                        continue;
+                    }
                     let m = match crate::lysearch::find_synced(&it.title, &it.artist) {
+                        Ok(Some(_)) if lrc.exists() => LyMsg::Skip(it.path.clone()),
                         Ok(Some(t)) => {
                             let filed = ly_file_write(&it.path, &t); // file write on the worker (R55)
                             LyMsg::Hit(it.path.clone(), t, filed)
@@ -143,6 +152,15 @@ impl App {
         let mut changed = false;
         while let Ok(m) = j.rx.try_recv() {
             match m {
+                LyMsg::Skip(_) => {
+                    j.done += 1;
+                    changed = true;
+                }
+                LyMsg::Hit(path, _, filed) if !filed && db::get_setting(&self.db, &format!("lrc:{path}")).is_some_and(|v| !v.trim().is_empty()) => {
+                    // the folder is read-only and the user saved lyrics in the database meanwhile: keep them (R262)
+                    j.done += 1;
+                    changed = true;
+                }
                 LyMsg::Hit(path, text, filed) => {
                     j.consec = 0;
                     j.found += 1;

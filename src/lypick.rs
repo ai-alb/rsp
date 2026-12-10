@@ -557,7 +557,8 @@ fn lyp_confirm(ctx: &egui::Context, screen: egui::Rect, m: &LyModal, act: &mut O
 
 /// Keys and a click on the backdrop.
 fn lyp_keys(ctx: &egui::Context, p: &LyPick, bx: egui::Rect, list: bool) -> Option<LyAct> {
-    let (esc, enter, up, down, pressed, pp) = ctx.input(|i| (i.key_pressed(egui::Key::Escape), i.key_pressed(egui::Key::Enter), i.key_pressed(egui::Key::ArrowUp), i.key_pressed(egui::Key::ArrowDown), i.pointer.any_pressed(), i.pointer.interact_pos()));
+    let esc = esc_key(ctx, "lyp"); // not while CJK typing is composing (R266)
+    let (enter, up, down, pressed, pp) = ctx.input(|i| (i.key_pressed(egui::Key::Enter), i.key_pressed(egui::Key::ArrowUp), i.key_pressed(egui::Key::ArrowDown), i.pointer.any_pressed(), i.pointer.interact_pos()));
     if p.modal.is_some() {
         if esc {
             return Some(LyAct::ModalNo);

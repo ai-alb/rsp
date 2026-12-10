@@ -358,7 +358,8 @@ impl App {
                 let w = (ui.available_width() - 2.0 - buttons * (32.0 + 6.0)).max(60.0); // sort circle lines up with the "..." circle above
                 let r = ui.add(egui::TextEdit::singleline(&mut self.q_search).id_salt("queue_search").hint_text("Search queue").font(egui::FontId::proportional(13.6)).desired_width(w).margin(egui::Margin::symmetric(12, 8)));
                 q_changed = r.changed();
-                if r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Escape)) && !self.q_search.is_empty() {
+                let esc = if r.has_focus() || r.lost_focus() { esc_key(ui.ctx(), "qsearch") } else { false }; // not while CJK typing is composing (R266)
+                if r.lost_focus() && esc && !self.q_search.is_empty() {
                     self.q_search.clear();
                     q_changed = true;
                 }

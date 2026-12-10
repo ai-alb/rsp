@@ -476,7 +476,7 @@ impl App {
         });
         // Esc closes; a click outside closes (not on the frame that opened it)
         if act.is_none() {
-            let esc = ctx.input(|i| i.key_pressed(egui::Key::Escape));
+            let esc = esc_key(ctx, "playlist"); // not while CJK typing is composing (R266)
             let outside = !fresh && ctx.input(|i| i.pointer.any_pressed()) && ctx.input(|i| i.pointer.interact_pos()).is_some_and(|p| !out.response.rect.contains(p));
             if esc || outside {
                 act = Some(PlAct::Close);

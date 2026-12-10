@@ -201,7 +201,8 @@ impl App {
                 art_grid(&mut b, gr, &mut e);
             }
         });
-        if ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape)) {
+        if esc_key(ctx, "arted") {
+            // not while CJK typing is composing (R266)
             acts.close = true;
         }
         if let Some(k) = acts.src_click {
