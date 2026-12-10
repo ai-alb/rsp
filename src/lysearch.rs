@@ -233,19 +233,29 @@ fn ly_score(x: &Cand, q: &Query, dur: f64) -> i32 {
     sc
 }
 
+/// Bulk lookup: an entry whose length differs from the song by more than this many seconds is another version (R272).
+const SYNC_MAX_DIFF: f64 = 10.0;
+
 /// HTML lyPick with duration 0 and needSync: the best entry that has synced lyrics (title must match, artist too when known).
-fn ly_pick_synced(arr: &[Value], q: &Query) -> Option<String> {
+/// `dur` = song length in seconds (0 = unknown): entries more than `SYNC_MAX_DIFF` away are skipped, the nearest length wins a tie (R272).
+fn ly_pick_synced(arr: &[Value], q: &Query, dur: f64) -> Option<String> {
     let nt = ly_norm(if q.clean.is_empty() { &q.title } else { &q.clean });
     let nt0 = ly_norm(&q.title);
     let na = ly_norm(&q.artist);
     let mut best: Option<String> = None;
     let mut bs = -1;
+    let mut bd = f64::MAX; // length difference of `best`, MAX = unknown
     for x in arr {
         if x["instrumental"].as_bool().unwrap_or(false) {
             continue;
         }
         let syn = sv(&x["syncedLyrics"]).trim().to_string();
         if syn.is_empty() {
+            continue;
+        }
+        let cd = x["duration"].as_f64().unwrap_or(0.0);
+        let diff = if dur > 0.0 && cd > 0.0 { (dur - cd).abs() } else { f64::MAX };
+        if diff != f64::MAX && diff > SYNC_MAX_DIFF {
             continue;
         }
         let xt = ly_norm(&sv(&x["trackName"]));
@@ -268,8 +278,9 @@ fn ly_pick_synced(arr: &[Value], q: &Query) -> Option<String> {
             }
         }
         sc += 5;
-        if sc > bs {
+        if sc > bs || (sc == bs && diff < bd) {
             bs = sc;
+            bd = diff;
             best = Some(syn);
         }
     }
@@ -277,7 +288,8 @@ fn ly_pick_synced(arr: &[Value], q: &Query) -> Option<String> {
 }
 
 /// HTML lyFind(t, 0, true) for the bulk lookup: synced lyrics from LRCLIB or None. Err = LRCLIB could not be reached.
-pub fn find_synced(title: &str, artist: &str) -> Result<Option<String>, String> {
+/// `dur` = song length in seconds, 0 = unknown (no length check).
+pub fn find_synced(title: &str, artist: &str, dur: f32) -> Result<Option<String>, String> {
     let q = query_of(title, artist);
     if q.title.is_empty() {
         return Ok(None);
@@ -292,7 +304,7 @@ pub fn find_synced(title: &str, artist: &str) -> Result<Option<String>, String> 
     let free = format!("{}{}", if q.artist.is_empty() { String::new() } else { format!("{} ", q.artist) }, if q.clean.is_empty() { &q.title } else { &q.clean });
     tries.push(format!("search?q={}", uenc(&free)));
     for t in tries {
-        if let Some(x) = ly_pick_synced(&lrclib_get(&t)?, &q) {
+        if let Some(x) = ly_pick_synced(&lrclib_get(&t)?, &q, dur as f64) {
             return Ok(Some(x));
         }
     }

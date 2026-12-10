@@ -5,6 +5,7 @@ struct LyItem {
     path: String,
     title: String,
     artist: String,
+    dur: f32, // seconds, 0 = unknown (R272)
 }
 
 enum LyMsg {
@@ -105,7 +106,7 @@ impl App {
             todo.iter()
                 .map(|s| {
                     let stem = std::path::Path::new(&s.path).file_stem().map(|x| x.to_string_lossy().into_owned()).unwrap_or_default();
-                    LyItem { path: s.path.clone(), title: if s.title.is_empty() { stem } else { s.title.clone() }, artist: s.artist.clone() }
+                    LyItem { path: s.path.clone(), title: if s.title.is_empty() { stem } else { s.title.clone() }, artist: s.artist.clone(), dur: s.dur }
                 })
                 .collect(),
         );
@@ -125,7 +126,7 @@ impl App {
                         ctx.request_repaint();
                         continue;
                     }
-                    let m = match crate::lysearch::find_synced(&it.title, &it.artist) {
+                    let m = match crate::lysearch::find_synced(&it.title, &it.artist, it.dur) {
                         Ok(Some(_)) if lrc.exists() => LyMsg::Skip(it.path.clone()),
                         Ok(Some(t)) => {
                             let filed = ly_file_write(&it.path, &t); // file write on the worker (R55)
