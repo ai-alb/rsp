@@ -1,5 +1,5 @@
-// "English tags": a list of songs with Korean / Chinese / Japanese titles, albums or artists. Left: the original text, right: the English
-// text (editable). The user checks what to write; nothing is written before "Write". Opened from the tag editor (several songs).
+// "Corrected tags": the check list after "Paste from LLM" in the tag editor (several songs). Left: the tag now, right: the text from the
+// LLM (editable). The user checks what to write; nothing is written before "Write".
 // Writing uses `tagedit::write` per song (temp copy, read back, rename). Included in app.rs.
 
 struct TlRow {
@@ -82,11 +82,6 @@ fn tlp_clean(s: &str) -> String {
     s.replace('|', "/").replace(['\r', '\n'], " ").trim().to_string()
 }
 
-/// True when the artist tag has a name that gets an English text (your name, official name or romanization).
-fn tlp_art(s: &str) -> bool {
-    crate::roman::english_artist(s).0.is_some()
-}
-
 impl App {
     /// Current artist, album and title of each path (None = song not in the library or queue).
     fn tlp_current(&self, paths: &[String]) -> Vec<Option<(String, String, String)>> {
@@ -156,31 +151,6 @@ impl App {
         Ok(())
     }
 
-    /// Opens the list for these songs (only those with a title or album that can be translated).
-    fn tlp_open(&mut self, ctx: &egui::Context, paths: Vec<String>) {
-        let mut rows = Vec::new();
-        // path -> first song in library, then queue (one pass, not one scan per path)
-        let mut by_path = std::collections::HashMap::new();
-        for s in self.songs.iter().chain(self.queue.iter()) {
-            by_path.entry(s.path.as_str()).or_insert(s);
-        }
-        for p in &paths {
-            let Some(s) = by_path.get(p.as_str()).copied() else { continue };
-            let (wt, wa, wr) = (crate::trans::wants(&s.title), crate::trans::wants(&s.album), tlp_art(&s.artist));
-            if !wt && !wa && !wr {
-                continue;
-            }
-            let name = Path::new(p).file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
-            rows.push(TlRow { path: p.clone(), name, t: s.title.clone(), a: s.album.clone(), ar: s.artist.clone(), et: String::new(), ea: String::new(), ear: String::new(), ft: !wt, fa: !wa, far: !wr, st: [0; 2], on: true, llm: false, show: [wt, wa, wr] });
-        }
-        if rows.is_empty() {
-            self.say("No Korean, Chinese or Japanese titles, albums or artists in these songs");
-            return;
-        }
-        self.tlp = Some(TlPick { rows, save: None, msg: None, touched: false });
-        ctx.request_repaint();
-    }
-
     fn tlp_ui(&mut self, ctx: &egui::Context) {
         let Some(mut p) = self.tlp.take() else { return };
         // a write that finished
@@ -204,53 +174,6 @@ impl App {
             }
             None => {}
         }
-        // English texts that arrived
-        let mut waiting = false;
-        for r in p.rows.iter_mut() {
-            if !r.ft {
-                match crate::trans::ask(&r.t) {
-                    Some(en) => {
-                        r.et = en;
-                        r.ft = true;
-                        r.st[0] = if crate::trans::is_official(&r.t) { 1 } else { 2 };
-                        if r.st[0] == 2 {
-                            r.on = false; // a machine guess is not written until the user checks the row
-                        }
-                    }
-                    None => waiting = true,
-                }
-            }
-            if !r.fa {
-                match crate::trans::ask(&r.a) {
-                    Some(en) => {
-                        r.ea = en;
-                        r.fa = true;
-                        r.st[1] = if crate::trans::is_official(&r.a) { 1 } else { 2 };
-                        if r.st[1] == 2 {
-                            r.on = false;
-                        }
-                    }
-                    None => waiting = true,
-                }
-            }
-        }
-        for r in p.rows.iter_mut() {
-            if !r.far {
-                // artist: your name, the official name (waits for the lookup), else the romanization
-                let (en, pend) = crate::roman::english_artist(&r.ar);
-                if pend {
-                    waiting = true;
-                } else {
-                    r.show[2] = en.is_some(); // same test as `tlp_art`, once the official lookup has answered
-                    r.ear = en.unwrap_or_default();
-                    r.far = true;
-                }
-            }
-        }
-        if waiting {
-            ctx.request_repaint_after(Duration::from_millis(300));
-        }
-
         let saving = p.save.is_some();
         let n_write = p.rows.iter().filter(|r| r.on && !tlp_edit(r).is_empty()).count();
         let n_rows = p.rows.len();
@@ -313,7 +236,7 @@ impl App {
             }
             let lw = tr.left() - 12.0 - fl;
             if lw > 80.0 {
-                let fg = art_line(&b, "Left: tag now. Right: English, you can edit it. ML = machine guess, starts unchecked. Only checked songs are written.", egui::FontId::proportional(12.5), MUTED, lw);
+                let fg = art_line(&b, "Left: tag now. Right: text from the LLM, you can edit it. Only checked songs are written.", egui::FontId::proportional(12.5), MUTED, lw);
                 b.painter().galley(egui::pos2(fl, by + 17.0 - fg.size().y / 2.0), fg, egui::Color32::WHITE);
             }
 

@@ -5,7 +5,6 @@
 //! The drawing code asks `get`; a text that is not known yet is queued for one background thread and shows up when done.
 //! Results are kept in memory and in the database (table `trans`, written by the app from `take_fresh`).
 use serde_json::Value;
-use std::borrow::Cow;
 use std::collections::{HashMap, HashSet};
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::{mpsc, Mutex, OnceLock, RwLock};
@@ -150,14 +149,34 @@ fn say(s: String) {
     }
 }
 
+/// Hangul syllables.
+fn is_hangul(c: char) -> bool {
+    matches!(c as u32, 0xAC00..=0xD7A3)
+}
+
+/// Han characters (Chinese characters, kanji).
+fn is_han(c: char) -> bool {
+    matches!(c as u32, 0x3400..=0x4DBF | 0x4E00..=0x9FFF | 0xF900..=0xFAFF | 0x20000..=0x2FA1F | 0x30000..=0x323AF)
+}
+
+/// Hiragana, katakana and their half-width / phonetic extension forms.
+fn is_kana(c: char) -> bool {
+    matches!(c as u32, 0x3041..=0x309F | 0x30A0..=0x30FF | 0x31F0..=0x31FF | 0xFF66..=0xFF9F)
+}
+
+/// The text holds Hangul, Han characters or kana.
+fn cjk(s: &str) -> bool {
+    s.chars().any(|c| is_hangul(c) || is_han(c) || is_kana(c))
+}
+
 /// Text that is worth translating: it holds Hangul, Han characters or kana.
 fn needs(s: &str) -> bool {
-    s.chars().count() <= MAX_CHARS && (crate::hangul::has(s) || crate::chinese::has(s) || crate::japanese::has(s))
+    s.chars().count() <= MAX_CHARS && cjk(s)
 }
 
 /// The English text for `s`, when translation is on and it is known. Otherwise `None`; an unknown text is queued.
 pub fn get(s: &str) -> Option<String> {
-    if !is_on() || !needs(s) || crate::roman::is_artist(s) {
+    if !is_on() || !needs(s) {
         return None;
     }
     if let Some(t) = sh().done.read().ok().and_then(|d| d.get(s).cloned()) {
@@ -185,11 +204,6 @@ pub fn seed_official(items: HashSet<String>) {
 /// Texts that got an official answer since the last call (the app writes them to the database).
 pub fn take_fresh_official() -> Vec<String> {
     sh().off_fresh.lock().map(|mut f| std::mem::take(&mut *f)).unwrap_or_default()
-}
-
-/// True when the answer for this text came from the web (official), false for a machine translation.
-pub fn is_official(src: &str) -> bool {
-    sh().off.read().is_ok_and(|o| o.contains(src))
 }
 
 /// A machine answer gets a small raised `ML` behind it, an official one none.
@@ -335,9 +349,9 @@ fn song_job(ls: &[String]) -> Result<(), String> {
     Ok(())
 }
 
-/// True for text that can be translated (Korean, Chinese or Japanese, not an artist name).
+/// True for text that can be translated (Korean, Chinese or Japanese).
 pub fn wants(s: &str) -> bool {
-    needs(s) && !crate::roman::is_artist(s)
+    needs(s)
 }
 
 /// Like `get`, but also while the display switch is off (tag editor, "English tags" list). Unknown text is queued.
@@ -351,26 +365,6 @@ pub fn ask(s: &str) -> Option<String> {
     }
     request(s);
     None
-}
-
-/// The English text of a title or album when it is already known, never queued (like `ask`, without the request and the mark).
-pub fn peek(s: &str) -> Option<String> {
-    if !wants(s) {
-        return None;
-    }
-    let t = sh().done.read().ok().and_then(|d| d.get(s).cloned())?;
-    (!t.is_empty() && !t.eq_ignore_ascii_case(s)).then_some(t)
-}
-
-/// What to draw for a title or album: with O on (romanized names) the English text when it is known, else the original.
-/// Works while the G switch is off; an unknown text is queued.
-pub fn shown(s: &str) -> Cow<'_, str> {
-    if crate::roman::is_on() {
-        if let Some(en) = ask(s) {
-            return Cow::Owned(marked(s, en));
-        }
-    }
-    Cow::Borrowed(s)
 }
 
 fn paused() -> bool {
@@ -403,7 +397,7 @@ fn request(s: &str) {
 /// Text with letters and none of Korean / Chinese / Japanese: an English (Latin) text.
 fn latin(s: &str) -> bool {
     let s = s.trim();
-    s.chars().any(|c| c.is_ascii_alphabetic()) && !crate::hangul::has(s) && !crate::chinese::has(s) && !crate::japanese::has(s)
+    s.chars().any(|c| c.is_ascii_alphabetic()) && !cjk(s)
 }
 
 /// Letters and digits of every script, lower case.
@@ -451,18 +445,15 @@ fn confidence(lib: &Lib, c: &crate::tagsearch::TagCand) -> u32 {
     pts.max(0) as u32
 }
 
-/// The artist of a web answer is the library artist: equal letters / digits (case ignored) of the tagged name, or of its English
-/// text (your name, official name, romanization), for any name of a credit on either side. Short names (under 3 characters) must be equal.
+/// The artist of a web answer is the library artist: equal letters / digits (case ignored) of the tagged name, for any name of a
+/// credit on either side. Short names (under 3 characters) must be equal.
 fn same_artist(lib: &str, cand: &str) -> bool {
     let split = |s: &str| -> Vec<String> { s.split([';', '/', ',', '&']).map(norm).filter(|n| !n.is_empty()).collect() };
     let cands = split(cand);
     if cands.is_empty() {
         return false;
     }
-    let mut names = split(lib);
-    if let Some(e) = crate::roman::english_artist(lib).0 {
-        names.extend(split(&e));
-    }
+    let names = split(lib);
     let long = |s: &str| s.chars().count() >= 3;
     names.iter().any(|n| cands.iter().any(|c| n == c || (long(n) && c.contains(n.as_str())) || (long(c) && n.contains(c.as_str()))))
 }
@@ -750,11 +741,11 @@ fn too_short(src: &str, out: &str) -> bool {
 }
 
 fn src_lang(s: &str) -> Option<&'static str> {
-    if crate::hangul::has(s) {
+    if s.chars().any(is_hangul) {
         Some("ko")
-    } else if crate::japanese::has(s) {
+    } else if s.chars().any(is_kana) {
         Some("ja")
-    } else if crate::chinese::has(s) {
+    } else if s.chars().any(is_han) {
         Some("zh-CN")
     } else {
         None

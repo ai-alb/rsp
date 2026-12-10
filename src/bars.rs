@@ -261,7 +261,7 @@ impl App {
             let p = ui.painter().with_clip_rect(clip);
             match &cur_song {
                 Some(s) => {
-                    let g = lay_ell(&p, &crate::trans::shown(&s.title), &semibold(16.0), egui::Color32::WHITE, clip.width());
+                    let g = lay_ell(&p, &s.title, &semibold(16.0), egui::Color32::WHITE, clip.width());
                     p.galley(egui::pos2(tx, lr.center().y - 7.5 - g.size().y / 2.0), g, egui::Color32::WHITE);
                 }
                 None => {

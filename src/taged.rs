@@ -17,7 +17,6 @@ struct TagField {
     text: String,      // what the box shows
     n_orig: usize,     // how many values the song had (a field with several values is written back as ONE value when edited)
     clear: bool,       // many-songs mode: remove this field from every song
-    can_en: Option<bool>, // single song: the English button works (worked out once on first draw, `orig` does not change after the load)
 }
 
 struct TagExtra {
@@ -51,7 +50,6 @@ struct TagEd {
     add_filter: String,
     save: Option<Receiver<TagDone>>,
     msg: Option<String>,
-    en_wait: Vec<(usize, Instant)>, // basic fields (index) waiting for their English text (single song, English button)
     paste_wait: Option<Instant>,    // many songs: "Paste from LLM" asked the clipboard, the text arrives as a paste event
 }
 
@@ -166,7 +164,6 @@ fn taged_fill(e: &mut TagEd, info: crate::tagedit::Info, addable: Vec<(ItemKey, 
         for f in e.basic.iter_mut() {
             if let Some(it) = info.items.iter().find(|i| i.key == f.key) {
                 f.orig = it.values.join("; ");
-                f.can_en = None;
                 f.text = f.orig.clone();
                 f.n_orig = it.values.len();
             }
@@ -262,7 +259,7 @@ impl App {
         let basic = crate::tagedit::BASIC
             .iter()
             .zip(TAG_BASIC_NAMES.iter())
-            .map(|(k, n)| TagField { key: *k, name: *n, orig: String::new(), text: String::new(), n_orig: 0, clear: false, can_en: None })
+            .map(|(k, n)| TagField { key: *k, name: *n, orig: String::new(), text: String::new(), n_orig: 0, clear: false })
             .collect();
         let mut e = TagEd {
             paths,
@@ -278,7 +275,6 @@ impl App {
             add_filter: String::new(),
             save: None,
             msg: None,
-            en_wait: Vec::new(),
             paste_wait: None,
         };
         if single {
@@ -344,44 +340,6 @@ impl App {
                 format!("Saved {} of {} songs. {} failed, first problem: {first}", done.ok, done.total, done.errs.len())
             });
         }
-        // English button (single song): the translation arrives from the background thread, then fills the box
-        let mut k = 0;
-        while k < e.en_wait.len() {
-            let (idx, t0) = e.en_wait[k];
-            let orig = e.basic.get(idx).map(|f| f.orig.clone()).unwrap_or_default();
-            if idx == 1 || idx == 3 {
-                // Artist / Album artist: your name, the official name (waits for the lookup), else the romanization
-                let (en, pend) = crate::roman::english_artist(&orig);
-                if pend && t0.elapsed() <= Duration::from_secs(20) {
-                    k += 1;
-                    continue;
-                }
-                match en {
-                    Some(t) => {
-                        if let Some(f) = e.basic.get_mut(idx) {
-                            f.text = t;
-                        }
-                    }
-                    None => e.msg = Some("No English name known for this artist.".into()),
-                }
-                e.en_wait.remove(k);
-                continue;
-            }
-            if let Some(en) = crate::trans::ask(&orig) {
-                if let Some(f) = e.basic.get_mut(idx) {
-                    f.text = en;
-                }
-                e.en_wait.remove(k);
-            } else if t0.elapsed() > Duration::from_secs(20) {
-                e.msg = Some("No English text came back. Offline, or the translator is paused.".into());
-                e.en_wait.remove(k);
-            } else {
-                k += 1;
-            }
-        }
-        if !e.en_wait.is_empty() {
-            ctx.request_repaint_after(Duration::from_millis(250));
-        }
         // "Paste from LLM": the clipboard text arrives as a paste event, then the review list opens
         if let Some(t0) = e.paste_wait {
             let got = ctx.input(|i| i.events.iter().find_map(|ev| if let egui::Event::Paste(t) = ev { Some(t.clone()) } else { None }));
@@ -409,7 +367,6 @@ impl App {
         let bx = egui::Rect::from_center_size(screen.center(), egui::vec2(bw, bh));
         let (mut close, mut do_save, mut back_picker) = (false, false, false);
         let mut open_picker = false;
-        let mut open_tlp = false;
         let mut copy_llm = false;
         let mut want_paste = false;
         let mut picked: Option<(ItemKey, String)> = None;
@@ -439,14 +396,13 @@ impl App {
             }
             let head = if single { format!("Tags of \u{201c}{}\u{201d}", e.title) } else { format!("Tags of {}", e.title) };
             // pills left of the close button, right to left
-            let labels: &[&str] = if single { &["Paste from LLM", "Copy for LLM"] } else { &["English tags...", "Paste from LLM", "Copy for LLM"] };
+            let labels: &[&str] = &["Paste from LLM", "Copy for LLM"];
             let mut x_right = cr.left() - 8.0;
             for lab in labels.iter() {
                 let w = lyp_tw(&b, lab, 12.0) + 26.0;
                 let er = egui::Rect::from_min_size(egui::pos2(x_right - w, bx.top() + 15.0), egui::vec2(w, 26.0));
                 if lyp_pill(&mut b, &format!("taged_hdr_{lab}"), er, lab, false, 12.0, !busy).clicked() {
                     match *lab {
-                        "English tags..." => open_tlp = true,
                         "Paste from LLM" => want_paste = true,
                         _ => copy_llm = true,
                     }
@@ -551,7 +507,6 @@ impl App {
             gb.set_clip_rect(gr);
             let mut toggle_extra: Option<usize> = None;
             let mut add_value: Option<usize> = None;
-            let mut want_en: Option<usize> = None;
             egui::ScrollArea::vertical().id_salt("taged_sc").auto_shrink([false, false]).show(&mut gb, |ui| {
                 let w = ui.available_width();
                 let lab_w = 116.0f32;
@@ -567,7 +522,7 @@ impl App {
                 }
                 let (area, _) = ui.allocate_exact_size(egui::vec2(w, total), egui::Sense::hover());
                 let mut y = 0.0f32;
-                let right_slot = 72.0f32;
+                let right_slot = if single { 0.0f32 } else { 72.0f32 }; // the Clear pill (many songs)
                 for (i, f) in e.basic.iter_mut().enumerate() {
                     let top = area.top() + y;
                     let g = ui.painter().layout_no_wrap(f.name.to_string(), egui::FontId::proportional(13.0), MUTED);
@@ -589,13 +544,6 @@ impl App {
                         let pr = egui::Rect::from_min_size(egui::pos2(area.right() - right_slot, top + 3.0), egui::vec2(right_slot, 26.0));
                         if lyp_pill(ui, &format!("taged_clr{i}"), pr, "Clear", f.clear, 12.0, true).clicked() {
                             f.clear = !f.clear;
-                        }
-                    } else if i <= 3 {
-                        // Title / Artist / Album / Album artist: fill the box with the English text (nothing is written until Save tags)
-                        let pr = egui::Rect::from_min_size(egui::pos2(area.right() - right_slot, top + 3.0), egui::vec2(right_slot, 26.0));
-                        let can_en = *f.can_en.get_or_insert_with(|| if i == 1 || i == 3 { crate::roman::english_artist(&f.orig).0.is_some() } else { crate::trans::wants(&f.orig) });
-                        if lyp_pill(ui, &format!("taged_en{i}"), pr, "English", false, 12.0, can_en).clicked() {
-                            want_en = Some(i);
                         }
                     }
                     y += step;
@@ -685,11 +633,6 @@ impl App {
                     x.vals.push(String::new());
                 }
             }
-            if let Some(i) = want_en {
-                if !e.en_wait.iter().any(|w| w.0 == i) {
-                    e.en_wait.push((i, Instant::now()));
-                }
-            }
         });
         if copy_llm && !saving {
             let paths = e.paths.clone();
@@ -707,11 +650,6 @@ impl App {
             e.paste_wait = Some(Instant::now());
             ctx.send_viewport_cmd(egui::ViewportCommand::RequestPaste);
             ctx.request_repaint();
-        }
-        if open_tlp && !saving {
-            let paths = e.paths.clone();
-            self.tlp_open(ctx, paths);
-            return; // the tag editor closes, the English list opens
         }
         if open_picker {
             e.add_open = true;

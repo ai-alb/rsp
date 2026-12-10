@@ -27,7 +27,7 @@ impl App {
         let side_for = |extra: f32| if portrait { total_w.min(avail_h - (14.0 + 51.0 + extra + 14.0 + cvh)).max(120.0) } else { aw.min(avail_w).min(avail_h - (14.0 + 51.0 + extra + 14.0 + cvh)).max(120.0) };
         let sub_font = egui::FontId::proportional(16.0);
         // title + artist / album pieces at width `w` (title wraps at w - 38), laid out once per frame at the final width
-        let packs = |w: f32| (cur_song.as_ref().map(|s| np_title(ui.painter(), &crate::trans::shown(&s.title), w - 38.0)), cur_song.as_ref().map(|s| tag_flow(ui.painter(), s, &sub_font, w)));
+        let packs = |w: f32| (cur_song.as_ref().map(|s| np_title(ui.painter(), &s.title, w - 38.0)), cur_song.as_ref().map(|s| tag_flow(ui.painter(), s, &sub_font, w)));
         let extra_of = |t: &(Option<(std::sync::Arc<egui::Galley>, f32, f32)>, Option<(Vec<TagPiece>, f32, f32)>)| t.0.as_ref().map_or(0.0, |x| x.2) + t.1.as_ref().map_or(0.0, |x| x.2);
         let (side0, mw, (tpack, sub)) = if portrait {
             let pk = packs(avail_w);

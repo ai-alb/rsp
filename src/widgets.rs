@@ -156,7 +156,7 @@ fn shown_title(s: &Song, file: bool) -> String {
     if file {
         file_stem(&s.path)
     } else {
-        crate::trans::shown(&s.title).into_owned()
+        s.title.clone()
     }
 }
 
@@ -495,11 +495,11 @@ fn tag_line(ui: &egui::Ui, id: &str, song: &Song, pos: egui::Pos2, font: egui::F
         if i > 0 {
             segs.push((", ".to_string(), None));
         }
-        segs.push((crate::roman::show(n).into_owned(), Some((Tab::Artists, n.to_string()))));
+        segs.push((n.to_string(), Some((Tab::Artists, n.to_string()))));
     }
     if !song.album.is_empty() {
         segs.push((" \u{b7} ".to_string(), None));
-        segs.push((crate::trans::shown(&song.album).into_owned(), Some((Tab::Albums, song.album.clone()))));
+        segs.push((song.album.clone(), Some((Tab::Albums, song.album.clone()))));
     }
     let mut x = pos.x;
     let mut out = None;
@@ -569,11 +569,11 @@ fn tag_flow(p: &egui::Painter, song: &Song, font: &egui::FontId, w: f32) -> (Vec
         if i > 0 {
             segs.push((", ".to_string(), None));
         }
-        segs.push((crate::roman::show(n).into_owned(), Some((Tab::Artists, n.to_string()))));
+        segs.push((n.to_string(), Some((Tab::Artists, n.to_string()))));
     }
     if !song.album.is_empty() {
         segs.push((" \u{b7} ".to_string(), None));
-        segs.push((crate::trans::shown(&song.album).into_owned(), Some((Tab::Albums, song.album.clone()))));
+        segs.push((song.album.clone(), Some((Tab::Albums, song.album.clone()))));
     }
     let w = w.max(40.0);
     let pitch = p.layout_no_wrap("Ag".to_string(), font.clone(), egui::Color32::WHITE).size().y;
@@ -669,7 +669,7 @@ fn artist_of(s: &Song) -> String {
     if s.artist.is_empty() {
         "Unknown artist".to_string()
     } else {
-        crate::roman::artist(&s.artist).into_owned()
+        s.artist.clone()
     }
 }
 

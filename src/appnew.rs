@@ -222,8 +222,6 @@ impl App {
         app.name_file = db::get_setting(&app.db, "nm").map(|v| v == "file");
         let style = db::get_setting(&app.db, "lyset").map(|v| crate::lyrics::Style::parse(&v)).unwrap_or_default();
         app.ly = crate::lyrics::State::new(db::get_setting(&app.db, "pane").as_deref() == Some("lyrics"), style);
-        db::roman_clear(&app.db); // names looked up online by v1.5x builds: no longer used
-        crate::roman::set_on(db::get_setting(&app.db, "rom").as_deref() != Some("0"));
         crate::trans::set_on(db::get_setting(&app.db, "trans").as_deref() != Some("0"));
         crate::trans::set_context(db::get_setting(&app.db, "transctx").as_deref() != Some("0"));
         crate::trans::set_netease(db::get_setting(&app.db, "nete").as_deref() != Some("0"));
@@ -235,14 +233,6 @@ impl App {
             let c = cc.egui_ctx.clone();
             crate::trans::set_repaint(Box::new(move || rp(&c))); // a finished translation needs a redraw
         }
-        crate::roman::over_load();
-        crate::official::set_on(db::get_setting(&app.db, "official").as_deref() != Some("0"));
-        crate::official::seed(db::official_load(&app.db));
-        {
-            let c = cc.egui_ctx.clone();
-            crate::official::set_repaint(Box::new(move || rp(&c))); // a finished lookup needs a redraw
-        }
-        crate::jadict::load_bg(&cc.egui_ctx);
         app.reload_songs();
         app.restore_queue();
         if !app.folders.is_empty() {

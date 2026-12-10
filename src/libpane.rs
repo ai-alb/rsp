@@ -59,21 +59,6 @@ impl App {
                         self.help_open = true;
                         ui.close();
                     }
-                    if mitem(ui, Some(ph::TRASH), "Clear name cache", false).tip("Forget all romanized names and official artist names, and turn romanized names off").clicked() {
-                        self.rom_clear_cache(ctx);
-                        ui.close();
-                    }
-                    if mitem(ui, Some("svg:img"), "Official artist names", crate::official::is_on()).tip("Look up the official English name of Korean, Chinese and Japanese artists on MusicBrainz and show it with romanized names (O). Online: the names are sent to musicbrainz.org, one per second. Results are kept in the database. Names MusicBrainz does not know keep the romanization").clicked() {
-                        self.official_toggle(ctx);
-                    }
-                    if mitem(ui, Some("svg:img"), "Edit name overrides", false).tip("Open names.txt in the text editor: one line per artist, original name = English name. Your names win over official names and romanization (needs O on)").clicked() {
-                        self.names_edit();
-                        ui.close();
-                    }
-                    if mitem(ui, Some("svg:img"), "Reload name overrides", false).tip("Read names.txt again after saving it").clicked() {
-                        self.names_reload(ctx);
-                        ui.close();
-                    }
                     if mitem(ui, Some("svg:img"), "English titles and albums", crate::trans::is_on()).tip("Show an English translation after Korean, Chinese and Japanese titles and albums (G). Online: the texts are sent to Microsoft Edge translate (or Google). Results are kept in the database").clicked() {
                         self.trans_toggle(ctx);
                     }
@@ -116,11 +101,6 @@ impl App {
                 let tip = if f { "Showing file names \u{2013} click to show tag titles (A)" } else { "Showing tag titles \u{2013} click to show file names (A)" };
                 if circ_toggle(ui, if f { "svg:file" } else { "svg:tag" }, f, ac, tip) {
                     self.toggle_name_mode();
-                }
-                let on = crate::roman::is_on();
-                let tip = if on { "Romanized artist names, English titles, albums and lyric lines are on \u{2013} click to show the original text (O)" } else { "Original text \u{2013} click to show Korean, Chinese and Japanese artist names romanized, and titles, albums and lyric lines in English (O). Online for titles, albums and lyrics: the text is sent to Microsoft or Google" };
-                if circ_toggle(ui, "svg:roman", on, ac, tip) {
-                    self.rom_toggle(ctx);
                 }
                 let tip = if self.compact { "Compact mode is on: click for normal mode (C)" } else { "Normal mode: click for compact mode, symbols only (C)" };
                 if circ_toggle(ui, "svg:grid", self.compact, ac, tip) {
@@ -613,18 +593,8 @@ impl App {
                         // HTML rbBtn: every folder row (not album / artist / genre groups) has a rescan button, padding-right 78
                         let has_rb = !grouped_tab;
                         let pad = if has_rb { 78.0 } else { 44.0 };
-                        // romanized names: the artist rows and the artist shown under an album
-                        let name = if grouped_tab && tab_now == Tab::Artists {
-                            crate::roman::show(&f.name).into_owned()
-                        } else if grouped_tab && tab_now == Tab::Albums {
-                            crate::trans::shown(&f.name).into_owned()
-                        } else {
-                            f.name.clone()
-                        };
-                        let sub = match f.sub.split_once(" \u{b7} ") {
-                            Some((a, rest)) if grouped_tab && tab_now == Tab::Albums => format!("{} \u{b7} {rest}", crate::roman::show(a)),
-                            _ => f.sub.clone(),
-                        };
+                        let name = f.name.clone();
+                        let sub = f.sub.clone();
                         // HTML groupRow: the name and the album's artist are highlighted, the song count is not
                         let sub_hl = if grouped_tab && tab_now == Tab::Albums { sub.find(" \u{b7} ").unwrap_or(0) } else { 0 };
                         // HTML folder row: "N songs · hl(parent)": the parent folder's name is highlighted too

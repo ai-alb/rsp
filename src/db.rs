@@ -76,11 +76,11 @@ fn schema(c: &Connection) -> rusqlite::Result<()> {
          CREATE TABLE IF NOT EXISTS playlists(id INTEGER PRIMARY KEY, name TEXT NOT NULL);
          CREATE TABLE IF NOT EXISTS pl_items(pl INTEGER NOT NULL, pos INTEGER NOT NULL, path TEXT NOT NULL, PRIMARY KEY(pl, pos));
          CREATE TABLE IF NOT EXISTS quality(path TEXT PRIMARY KEY, size INTEGER, mtime INTEGER, headline TEXT, detail TEXT, flag INTEGER);
-         CREATE TABLE IF NOT EXISTS roman(src TEXT PRIMARY KEY, out TEXT NOT NULL);
          CREATE TABLE IF NOT EXISTS trans(src TEXT PRIMARY KEY, out TEXT NOT NULL);
          CREATE TABLE IF NOT EXISTS offsrc(src TEXT PRIMARY KEY);
-         CREATE TABLE IF NOT EXISTS names_miss(src TEXT PRIMARY KEY);
-         CREATE TABLE IF NOT EXISTS official(src TEXT PRIMARY KEY, out TEXT NOT NULL, mbid TEXT NOT NULL DEFAULT '');",
+         DROP TABLE IF EXISTS roman;
+         DROP TABLE IF EXISTS names_miss;
+         DROP TABLE IF EXISTS official;",
     )?;
     // older databases have no year column: add it and mark every song as changed so the next scan reads the year tags
     if c.execute("ALTER TABLE songs ADD COLUMN year TEXT NOT NULL DEFAULT ''", []).is_ok() {
@@ -95,10 +95,6 @@ fn schema(c: &Connection) -> rusqlite::Result<()> {
     // older databases have no lrc column: add it and re-read once so every song gets its flag
     if c.execute("ALTER TABLE songs ADD COLUMN lrc INTEGER NOT NULL DEFAULT 0", []).is_ok() {
         let _ = c.execute("UPDATE songs SET mtime=-1", []);
-    }
-    // older databases have no answer date on official names: add it, stamp the old answers with today (an empty answer is asked again after 90 days)
-    if c.execute("ALTER TABLE official ADD COLUMN asked INTEGER NOT NULL DEFAULT 0", []).is_ok() {
-        let _ = c.execute("UPDATE official SET asked=CAST(strftime('%s','now') AS INTEGER)", []);
     }
     Ok(())
 }
@@ -243,44 +239,6 @@ pub fn get_setting(c: &Connection, k: &str) -> Option<String> {
 
 pub fn set_setting(c: &Connection, k: &str, v: &str) {
     let _ = c.execute("INSERT OR REPLACE INTO settings(k,v) VALUES(?1,?2)", params![k, v]);
-}
-
-/// Cached romanized names: original text -> Latin text.
-pub fn roman_load(c: &Connection) -> HashMap<String, String> {
-    let Ok(mut st) = c.prepare("SELECT src,out FROM roman") else { return HashMap::new() };
-    st.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?))).map(|it| it.flatten().collect()).unwrap_or_default()
-}
-
-pub fn roman_del_many(c: &Connection, keys: &[String]) {
-    let Ok(tx) = c.unchecked_transaction() else { return };
-    for k in keys {
-        let _ = tx.execute("DELETE FROM roman WHERE src=?1", params![k]);
-    }
-    let _ = tx.commit();
-}
-
-pub fn roman_clear(c: &Connection) {
-    let _ = c.execute("DELETE FROM roman", []);
-    let _ = c.execute("DELETE FROM names_miss", []);
-}
-
-/// Official English artist names from MusicBrainz: artist tag text -> name (empty = MusicBrainz has none).
-pub fn official_load(c: &Connection) -> HashMap<String, String> {
-    let Ok(mut st) = c.prepare("SELECT src,out FROM official WHERE out<>'' OR asked > CAST(strftime('%s','now') AS INTEGER) - 7776000") else { return HashMap::new() };
-    st.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?))).map(|it| it.flatten().collect()).unwrap_or_default()
-}
-
-/// Items are (artist tag text, official name or empty, MusicBrainz id).
-pub fn official_put_many(c: &Connection, items: &[(String, String, String)]) {
-    let Ok(tx) = c.unchecked_transaction() else { return };
-    for (src, out, id) in items {
-        let _ = tx.execute("INSERT OR REPLACE INTO official(src,out,mbid,asked) VALUES(?1,?2,?3,CAST(strftime('%s','now') AS INTEGER))", params![src, out, id]);
-    }
-    let _ = tx.commit();
-}
-
-pub fn official_clear(c: &Connection) {
-    let _ = c.execute("DELETE FROM official", []);
 }
 
 /// Cached English translations of titles and album names: original text -> English.

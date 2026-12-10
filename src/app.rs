@@ -475,12 +475,6 @@ impl eframe::App for App {
             let known: std::collections::HashSet<String> = self.songs.iter().map(|s| s.path.clone()).collect();
             self.reload_songs_bg(ctx, was, known);
         }
-        if let Some(m) = crate::jadict::take_msg() {
-            if crate::japanese::has_dictionary() {
-                crate::roman::clear(); // kanji names are worked out again with the dictionary
-            }
-            self.say(&m);
-        }
         if let Some(m) = crate::art::take_msg() {
             self.say(&m);
         }
@@ -493,13 +487,6 @@ impl eframe::App for App {
             db::off_put_many(&self.db, &off);
         }
         if let Some(m) = crate::trans::take_msg() {
-            self.say(&m);
-        }
-        let fresh = crate::official::take_fresh();
-        if !fresh.is_empty() {
-            db::official_put_many(&self.db, &fresh);
-        }
-        if let Some(m) = crate::official::take_msg() {
             self.say(&m);
         }
         // playback events
@@ -584,9 +571,6 @@ impl eframe::App for App {
             }
             if Keymap::is(pk, Act::Names) {
                 self.toggle_name_mode();
-            }
-            if Keymap::is(pk, Act::Roman) {
-                self.rom_toggle(ctx);
             }
             if Keymap::is(pk, Act::Trans) {
                 self.trans_toggle(ctx);

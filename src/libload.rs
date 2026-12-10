@@ -31,7 +31,6 @@ impl App {
         let hay: Vec<String> = songs.iter().map(|s| format!("{} {} {} {}", s.title, s.artist, s.album, s.path).to_lowercase()).collect();
         // Title order and group rows depend only on the songs: built here, not on every search key
         let title_ord = qsort::order(&songs, QSort::Title, false, stats, added);
-        crate::roman::set_japanese(&songs);
         let sdir: Vec<String> = songs.iter().map(|s| Path::new(&s.path).parent().map(|p| p.to_string_lossy().into_owned()).unwrap_or_default()).collect();
         // HTML "Date added": songs seen for the first time get the current time; on the very first run (empty table) the
         // existing library is seeded with each file's modified time so the order means something.
@@ -124,7 +123,6 @@ impl App {
         self.queue_drop_deleted(was);
         self.queue_add_new(&known);
         self.ly_reload(); // a .lrc file may have appeared or changed
-        self.rom_prune();
     }
 
     fn start_scan(&mut self, ctx: &egui::Context, force: bool) {
