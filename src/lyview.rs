@@ -364,13 +364,7 @@ impl App {
         if rows.is_empty() && LY_RX.lock().unwrap().is_some() {
             // the .lrc is still being read: show nothing instead of "No lyrics"
         } else if rows.is_empty() {
-            let msg = if self.ly.path.is_none() { "Lyrics appear here.\nAdd a .lrc file named like the song." } else { "No lyrics for this track.\nAdd a .lrc file named like the song, tap Find lyrics, or tap Add lyrics." };
-            let mut job = egui::text::LayoutJob::default();
-            job.wrap.max_width = wrap;
-            job.halign = egui::Align::Center;
-            job.append(msg, 0.0, egui::TextFormat { font_id: semibold(16.0), color: egui::Color32::WHITE, line_height: Some(24.0), ..Default::default() });
-            let g = host.painter().layout_job(job);
-            host.painter().galley_with_override_text_color(egui::pos2(area.center().x, area.top() + pad), g, egui::Color32::from_white_alpha(204));
+            self.ly_none_msg(&host, area, wrap, pad);
         } else {
             let mut sa = egui::ScrollArea::vertical().id_salt("lyrics_scroll").auto_shrink(false).scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysHidden);
             if let Some(v) = self.ly_sc.pre(&ctx, req) {
@@ -412,21 +406,7 @@ impl App {
             self.ly.off = out.state.offset().y;
             self.ly_sc.post(host.layer_id(), out.inner_rect, out.content_size.y, self.ly.off);
 
-            // the lines fade out under the buttons at the top and at the bottom (CSS mask, 56 px)
-            let th = self.th.clone();
-            for (edge, inner) in [(area.top(), area.top() + 56.0), (area.bottom(), area.bottom() - 56.0)] {
-                let mut mesh = egui::Mesh::default();
-                for (yy, solid) in [(edge, true), (inner, false)] {
-                    for xx in [area.left(), area.right()] {
-                        let c = theme::grad_at(area, a, b, &th, egui::pos2(xx, yy));
-                        let c = if solid { c } else { egui::Color32::TRANSPARENT };
-                        mesh.colored_vertex(egui::pos2(xx, yy), c);
-                    }
-                }
-                mesh.add_triangle(0, 1, 2);
-                mesh.add_triangle(1, 3, 2);
-                host.painter().add(egui::Shape::mesh(mesh));
-            }
+            self.ly_edge_fade(&host, area, a, b);
             self.ly_sc.glow(host.painter(), out.inner_rect, ac);
             if let Some(v) = hsb(&mut host, "lyrics", out.inner_rect, out.content_size.y, self.ly.off, 0.0) {
                 self.ly.req = Some(v);
@@ -447,6 +427,35 @@ impl App {
             e.area = area;
             e.right = tools_right;
             e.seen = true;
+        }
+    }
+
+    /// Text in the middle of the lyrics pane when the song has no lyrics.
+    fn ly_none_msg(&self, host: &egui::Ui, area: egui::Rect, wrap: f32, pad: f32) {
+        let msg = if self.ly.path.is_none() { "Lyrics appear here.\nAdd a .lrc file named like the song." } else { "No lyrics for this track.\nAdd a .lrc file named like the song, tap Find lyrics, or tap Add lyrics." };
+        let mut job = egui::text::LayoutJob::default();
+        job.wrap.max_width = wrap;
+        job.halign = egui::Align::Center;
+        job.append(msg, 0.0, egui::TextFormat { font_id: semibold(16.0), color: egui::Color32::WHITE, line_height: Some(24.0), ..Default::default() });
+        let g = host.painter().layout_job(job);
+        host.painter().galley_with_override_text_color(egui::pos2(area.center().x, area.top() + pad), g, egui::Color32::from_white_alpha(204));
+    }
+
+    /// The lines fade out under the buttons at the top and at the bottom of the lyrics pane (CSS mask, 56 px).
+    fn ly_edge_fade(&self, host: &egui::Ui, area: egui::Rect, a: egui::Color32, b: egui::Color32) {
+        let th = self.th.clone();
+        for (edge, inner) in [(area.top(), area.top() + 56.0), (area.bottom(), area.bottom() - 56.0)] {
+            let mut mesh = egui::Mesh::default();
+            for (yy, solid) in [(edge, true), (inner, false)] {
+                for xx in [area.left(), area.right()] {
+                    let c = theme::grad_at(area, a, b, &th, egui::pos2(xx, yy));
+                    let c = if solid { c } else { egui::Color32::TRANSPARENT };
+                    mesh.colored_vertex(egui::pos2(xx, yy), c);
+                }
+            }
+            mesh.add_triangle(0, 1, 2);
+            mesh.add_triangle(1, 3, 2);
+            host.painter().add(egui::Shape::mesh(mesh));
         }
     }
 
