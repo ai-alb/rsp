@@ -275,7 +275,7 @@ fn same_values(key: ItemKey, got: &[String], want: &[String]) -> bool {
 }
 
 fn write_and_swap(tf: &TaggedFile, path: &Path, tmp: &Path, before: &Fp, pics: &[(usize, u64)], other: usize, set: &[(ItemKey, Vec<String>)]) -> Result<(), String> {
-    std::fs::copy(path, tmp).map_err(|e| format!("cannot make the temporary copy ({e})"))?;
+    crate::artedit::copy_for_edit(path, tmp)?; // R186
     tf.save_to_path(tmp, WriteOptions::default()).map_err(|e| format!("cannot write the tags ({})", chain(&e)))?;
     let back = open_like(tmp, path).map_err(|e| format!("check failed: {e}"))?;
     let tag = back.primary_tag().or_else(|| back.first_tag()).ok_or("check failed: the written file has no tag")?;

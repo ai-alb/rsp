@@ -11,7 +11,7 @@ struct LyItem {
 enum LyMsg {
     Hit(String, String, bool), // path, text, true when the worker wrote the .lrc file
     Miss(String),
-    Skip(String), // lyrics appeared meanwhile (saved by the user): nothing looked up or written (R262)
+    Skip, // lyrics appeared meanwhile (saved by the user): nothing looked up or written (R262)
     Err(String),
     Idle, // a worker is finished
 }
@@ -122,12 +122,12 @@ impl App {
                     // lyrics the user saved after the job started (editor, picker, a copied .lrc) are never replaced (R262)
                     let lrc = std::path::Path::new(&it.path).with_extension("lrc");
                     if lrc.exists() {
-                        let _ = tx.send(LyMsg::Skip(it.path.clone()));
+                        let _ = tx.send(LyMsg::Skip);
                         ctx.request_repaint();
                         continue;
                     }
                     let m = match crate::lysearch::find_synced(&it.title, &it.artist, it.dur) {
-                        Ok(Some(_)) if lrc.exists() => LyMsg::Skip(it.path.clone()),
+                        Ok(Some(_)) if lrc.exists() => LyMsg::Skip,
                         Ok(Some(t)) => {
                             let filed = ly_file_write(&it.path, &t); // file write on the worker (R55)
                             LyMsg::Hit(it.path.clone(), t, filed)
@@ -153,7 +153,7 @@ impl App {
         let mut changed = false;
         while let Ok(m) = j.rx.try_recv() {
             match m {
-                LyMsg::Skip(_) => {
+                LyMsg::Skip => {
                     j.done += 1;
                     changed = true;
                 }

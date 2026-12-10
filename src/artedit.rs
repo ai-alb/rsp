@@ -399,8 +399,19 @@ fn embed_lofty(path: &Path, cover: &Prepared) -> Result<(), String> {
     result
 }
 
-fn write_and_swap(tf: &lofty::file::TaggedFile, path: &Path, tmp: &Path, before: &Fingerprint, cover: &[u8]) -> Result<(), String> {
+/// Makes the temporary copy `tmp` of the song for a lofty write. A read-only song is refused first (R186): `fs::copy` copies the read-only
+/// flag, so the copy could not be written, and on older Rust a read-only file could not be deleted on Windows (rust-lang/rust PR 134679).
+pub(crate) fn copy_for_edit(path: &Path, tmp: &Path) -> Result<(), String> {
+    let ro = std::fs::metadata(path).map_err(|e| format!("cannot read the song ({e})"))?.permissions().readonly();
+    if ro {
+        return Err("the song is read-only; the song was not changed".into());
+    }
     std::fs::copy(path, tmp).map_err(|e| format!("cannot make the temporary copy ({e})"))?;
+    Ok(())
+}
+
+fn write_and_swap(tf: &lofty::file::TaggedFile, path: &Path, tmp: &Path, before: &Fingerprint, cover: &[u8]) -> Result<(), String> {
+    copy_for_edit(path, tmp)?;
     tf.save_to_path(tmp, WriteOptions::default()).map_err(|e| format!("cannot write the tags ({})", chain(&e)))?;
     check_and_swap(path, tmp, before, cover)
 }

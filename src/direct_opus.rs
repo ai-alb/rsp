@@ -83,38 +83,6 @@ struct Page {
     segs: Vec<u8>,
 }
 
-fn parse_pages(d: &[u8]) -> Result<Vec<Page>, String> {
-    let mut v = Vec::new();
-    let mut pos = 0usize;
-    while pos < d.len() {
-        if d.len() < pos + 27 || &d[pos..pos + 4] != b"OggS" || d[pos + 4] != 0 {
-            return Err(format!("not a plain Ogg page at byte {pos}"));
-        }
-        let nseg = d[pos + 26] as usize;
-        let tbl_end = pos + 27 + nseg;
-        if d.len() < tbl_end {
-            return Err("the file ends inside a page header".into());
-        }
-        let segs = d[pos + 27..tbl_end].to_vec();
-        let blen: usize = segs.iter().map(|&s| s as usize).sum();
-        let end = tbl_end + blen;
-        if d.len() < end {
-            return Err("the file ends inside a page".into());
-        }
-        v.push(Page {
-            body: tbl_end,
-            end,
-            flags: d[pos + 5],
-            granule: u64::from_le_bytes(d[pos + 6..pos + 14].try_into().unwrap()),
-            serial: u32::from_le_bytes(d[pos + 14..pos + 18].try_into().unwrap()),
-            seq: u32::from_le_bytes(d[pos + 18..pos + 22].try_into().unwrap()),
-            segs,
-        });
-        pos = end;
-    }
-    Ok(v)
-}
-
 /// Reads the page at byte `pos` of `r` (which must sit there). Returns the page (positions are relative to the raw bytes) and its raw bytes,
 /// or None at the end of the file.
 fn read_page(r: &mut impl std::io::Read, pos: u64, flen: u64) -> Result<Option<(Page, Vec<u8>)>, String> {
@@ -235,8 +203,8 @@ fn new_packet(old: &[u8], cover: &Prepared) -> Result<Vec<u8>, String> {
 }
 
 /// Cuts `packet` into Ogg pages (at most 255 segments each). The first page starts the packet, later ones are marked as continued.
-/// The last page carries `last_granule`, the others -1 (no packet ends on them).
-fn make_pages(t: &[u32; 256], packet: &[u8], serial: u32, first_seq: u32, last_granule: u64) -> Vec<u8> {
+/// The last page carries `last_granule`, the others -1 (no packet ends on them). Returns the pages and their count (R192).
+fn make_pages(t: &[u32; 256], packet: &[u8], serial: u32, first_seq: u32, last_granule: u64) -> (Vec<u8>, usize) {
     let mut lacing: Vec<u8> = vec![255u8; packet.len() / 255];
     lacing.push((packet.len() % 255) as u8);
     let n_pages = lacing.len().div_ceil(255);
@@ -261,7 +229,7 @@ fn make_pages(t: &[u32; 256], packet: &[u8], serial: u32, first_seq: u32, last_g
         p[22..26].copy_from_slice(&c.to_le_bytes());
         out.extend_from_slice(&p);
     }
-    out
+    (out, n_pages)
 }
 
 /// Writes the song `path` with the new front cover to `tmp`. `path` is only read. `tmp` may be left behind on Err (the caller removes it).
@@ -330,8 +298,7 @@ pub fn write_opus(path: &Path, tmp: &Path, cover: &Prepared) -> Result<(), Strin
     same(&a0)?;
     let packet = new_packet(&old, cover)?;
     let t = crc_table();
-    let tag_pages = make_pages(&t, &packet, p0.serial, first_seq, last_granule);
-    let new_count = parse_pages(&tag_pages)?.len();
+    let (tag_pages, new_count) = make_pages(&t, &packet, p0.serial, first_seq, last_granule);
     let werr = |e: std::io::Error| format!("cannot write the copy ({e})");
     let tf = std::fs::File::create(tmp).map_err(werr)?;
     let mut w = BufWriter::with_capacity(1 << 20, tf);

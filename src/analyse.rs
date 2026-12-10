@@ -290,9 +290,13 @@ pub fn verdict(r: &Report, declared: Option<u32>) -> Verdict {
     if r.rate > 50_000 && (20_000.0..24_500.0).contains(&edge) {
         return out("May be upsampled".into(), format!("{cut} A {} Hz file with CD / 48 kHz content. Some real hi-res masters look the same.", r.rate), true);
     }
-    // Opus always stops at 20 kHz: that is the codec, not an older source
-    if r.codec == "opus" && edge >= 19_000.0 {
-        return out("Full range for Opus".into(), format!("{cut} Opus never goes above 20 kHz."), false);
+    if r.codec == "opus" {
+        // Opus always stops at 20 kHz: that is the codec, not an older source
+        if edge >= 19_000.0 {
+            return out("Full range for Opus".into(), format!("{cut} Opus never goes above 20 kHz."), false);
+        }
+        // low-bitrate Opus stops at a fixed bandwidth (NB 4, MB 6, WB 8, SWB 12 kHz, RFC 6716 / RFC 7587 table 1): not an MP3 cut (R193)
+        return out("Opus bandwidth limit".into(), format!("{cut} Opus encoders stop at a fixed bandwidth at low bitrates."), false);
     }
     let Some((kbps, name)) = source_kbps(edge) else {
         return out(if lossless { "Looks like true lossless".into() } else { "Full range".into() }, cut, false);
