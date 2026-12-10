@@ -3466,6 +3466,49 @@ impl App {
     }
 
     /// Phone player bar (HTML max-width 859: 169 px = padding 14/20/18, seek 40, times 15, controls row 72).
+    /// Play state of the player bar: playing, length of the current song, position to show (a seek in progress or just made
+    /// holds the bar at the target for a moment). Shared by `bar_panel` and `bar_panel_phone` (R138).
+    fn bar_times(&self, cur_song: &Option<Arc<Song>>) -> (bool, f64, f64) {
+        let playing = self.engine.as_ref().is_some_and(|e| e.is_playing());
+        let dur = cur_song.as_ref().map_or(0.0, |s| if s.dur > 0.0 { s.dur as f64 } else { self.engine.as_ref().and_then(|e| e.duration(&s.path)).unwrap_or(0.0) });
+        let pos = self.engine.as_ref().map_or(0.0, |e| e.position()).min(dur.max(0.0));
+        let held = self.seek_to.filter(|(t, at)| at.elapsed() < Duration::from_millis(1200) && (pos - t).abs() > 1.5).map(|(t, _)| t);
+        (playing, dur, self.seeking.or(held).unwrap_or(pos))
+    }
+
+    /// The wavy seek bar in `sr`: draws it and handles dragging (seeks when the drag ends). Shared by both bars (R138).
+    fn bar_seek(&mut self, ui: &mut egui::Ui, ctx: &egui::Context, sr: egui::Rect, shown: f64, dur: f64, playing: bool, now: f64, ac: egui::Color32) {
+        let frac = if dur > 0.0 { (shown / dur) as f32 } else { 0.0 };
+        self.seek_rect = sr;
+        let (nv, done, wavy) = self.sqw.ui(ui, sr, frac, dur > 0.0, playing, self.seeking.is_some(), now * 1000.0, ac);
+        if wavy {
+            rp(ctx);
+        }
+        if let Some(v) = nv {
+            self.seeking = Some(v as f64 * dur);
+        }
+        if done {
+            if let (Some(e), Some(t)) = (&self.engine, self.seeking.take()) {
+                e.seek(t);
+                self.seek_to = Some((t, Instant::now()));
+            }
+        }
+    }
+
+    fn toggle_shuffle(&mut self) {
+        self.shuffle = !self.shuffle;
+        self.put("shuffle", if self.shuffle { "1" } else { "0" });
+    }
+
+    fn cycle_repeat(&mut self) {
+        self.repeat = match self.repeat {
+            Repeat::Off => Repeat::All,
+            Repeat::All => Repeat::One,
+            Repeat::One => Repeat::Off,
+        };
+        self.put("repeat", match self.repeat { Repeat::Off => "off", Repeat::All => "all", Repeat::One => "one" });
+    }
+
     fn bar_panel_phone(&mut self, ui: &mut egui::Ui, ctx: &egui::Context, now: f64, ac: egui::Color32) {
         egui::Panel::bottom("player").exact_size(169.0).frame(egui::Frame::NONE).show(ui, |ui| {
             let full = ui.max_rect();
@@ -3475,29 +3518,11 @@ impl App {
             let none = egui::Color32::TRANSPARENT;
             let ink = MUTED;
             let cur_song = self.cur.and_then(|i| self.queue.get(i)).cloned();
-            let playing = self.engine.as_ref().is_some_and(|e| e.is_playing());
-            let dur = cur_song.as_ref().map_or(0.0, |s| if s.dur > 0.0 { s.dur as f64 } else { self.engine.as_ref().and_then(|e| e.duration(&s.path)).unwrap_or(0.0) });
-            let pos = self.engine.as_ref().map_or(0.0, |e| e.position()).min(dur.max(0.0));
-            let held = self.seek_to.filter(|(t, at)| at.elapsed() < Duration::from_millis(1200) && (pos - t).abs() > 1.5).map(|(t, _)| t);
-            let shown = self.seeking.or(held).unwrap_or(pos);
+            let (playing, dur, shown) = self.bar_times(&cur_song);
 
             // seek canvas #sqw: full width inside the 20 px padding, 40 px high; times under it (12.8 px)
             let sr = egui::Rect::from_min_max(egui::pos2(full.left() + 20.0, top + 14.0), egui::pos2(full.right() - 20.0, top + 54.0));
-            self.seek_rect = sr;
-            let frac = if dur > 0.0 { (shown / dur) as f32 } else { 0.0 };
-            let (nv, done, wavy) = self.sqw.ui(ui, sr, frac, dur > 0.0, playing, self.seeking.is_some(), now * 1000.0, ac);
-            if wavy {
-                rp(&ctx);
-            }
-            if let Some(v) = nv {
-                self.seeking = Some(v as f64 * dur);
-            }
-            if done {
-                if let (Some(e), Some(t)) = (&self.engine, self.seeking.take()) {
-                    e.seek(t);
-                    self.seek_to = Some((t, Instant::now()));
-                }
-            }
+            self.bar_seek(ui, ctx, sr, shown, dur, playing, now, ac);
             let ty = top + 63.5;
             ui.painter().text(egui::pos2(sr.left(), ty), egui::Align2::LEFT_CENTER, fmt_time(shown), egui::FontId::proportional(12.8), MUTED);
             ui.painter().text(egui::pos2(sr.right(), ty), egui::Align2::RIGHT_CENTER, fmt_time(dur), egui::FontId::proportional(12.8), MUTED);
@@ -3527,8 +3552,7 @@ impl App {
                 self.mv_open = !self.mv_open;
             }
             if icon_at_sz(ui, at(1), 40.0, 22.0, "svg:shuf", false, none, if self.shuffle { ac } else { ink }, "Shuffle").clicked() {
-                self.shuffle = !self.shuffle;
-                self.put("shuffle", if self.shuffle { "1" } else { "0" });
+                self.toggle_shuffle();
             }
             if icon_at_sz(ui, at(2), 40.0, 26.0, "svg:prev", true, none, ink, "Previous").clicked() {
                 self.prev();
@@ -3549,12 +3573,7 @@ impl App {
                 Repeat::One => ("svg:rep1", ac),
             };
             if icon_at_sz(ui, at(5), 40.0, 22.0, ricon, false, none, rink, "Repeat").clicked() {
-                self.repeat = match self.repeat {
-                    Repeat::Off => Repeat::All,
-                    Repeat::All => Repeat::One,
-                    Repeat::One => Repeat::Off,
-                };
-                self.put("repeat", match self.repeat { Repeat::Off => "off", Repeat::All => "all", Repeat::One => "one" });
+                self.cycle_repeat();
             }
             if self.shuffle {
                 ui.painter().circle_filled(egui::pos2(cx[1], cy + 18.0), 2.0, ac);
@@ -3690,11 +3709,7 @@ impl App {
             let none = egui::Color32::TRANSPARENT;
             let ink = MUTED;
             let weak = MUTED;
-            let playing = self.engine.as_ref().is_some_and(|e| e.is_playing());
-            let dur = cur_song.as_ref().map_or(0.0, |s| if s.dur > 0.0 { s.dur as f64 } else { self.engine.as_ref().and_then(|e| e.duration(&s.path)).unwrap_or(0.0) });
-            let pos = self.engine.as_ref().map_or(0.0, |e| e.position()).min(dur.max(0.0));
-            let held = self.seek_to.filter(|(t, at)| at.elapsed() < Duration::from_millis(1200) && (pos - t).abs() > 1.5).map(|(t, _)| t);
-            let shown = self.seeking.or(held).unwrap_or(pos);
+            let (playing, dur, shown) = self.bar_times(&cur_song);
 
             // left: cover and titles
             let lr = egui::Rect::from_min_size(egui::pos2(full.left() + 12.0, top + 19.0), egui::vec2(56.0, 56.0));
@@ -3741,8 +3756,7 @@ impl App {
             // centre: transport buttons and seek bar
             let by = top + 34.0; // HTML: 44 buttons at y12, play 48 at y10 -> centre 34
             if icon_at(ui, egui::pos2(cx - 126.0, by), 44.0, "svg:shuf", false, none, if self.shuffle { ac } else { ink }, "Shuffle").clicked() {
-                self.shuffle = !self.shuffle;
-                self.put("shuffle", if self.shuffle { "1" } else { "0" });
+                self.toggle_shuffle();
             }
             if icon_at(ui, egui::pos2(cx - 64.0, by), 44.0, "svg:prev", true, none, ink, "Previous (P)").clicked() {
                 self.prev();
@@ -3763,12 +3777,7 @@ impl App {
                 Repeat::One => ("svg:rep1", ac, "Repeat: one"),
             };
             if icon_at(ui, egui::pos2(cx + 126.0, by), 44.0, ricon, false, none, rink, rtip).clicked() {
-                self.repeat = match self.repeat {
-                    Repeat::Off => Repeat::All,
-                    Repeat::All => Repeat::One,
-                    Repeat::One => Repeat::Off,
-                };
-                self.put("repeat", match self.repeat { Repeat::Off => "off", Repeat::All => "all", Repeat::One => "one" });
+                self.cycle_repeat();
             }
             if self.shuffle {
                 ui.painter().circle_filled(egui::pos2(cx - 126.0, by + 19.0), 2.0, ac);
@@ -3781,21 +3790,7 @@ impl App {
             let sr = egui::Rect::from_min_max(egui::pos2(cx - half + 34.0, sy - 16.0), egui::pos2(cx + half - 34.0, sy + 16.0)); // #sqw 32 px high
             ui.painter().text(egui::pos2(cx - half, sy), egui::Align2::LEFT_CENTER, fmt_time(shown), egui::FontId::proportional(12.0), weak);
             ui.painter().text(egui::pos2(cx + half, sy), egui::Align2::RIGHT_CENTER, fmt_time(dur), egui::FontId::proportional(12.0), weak);
-            let frac = if dur > 0.0 { (shown / dur) as f32 } else { 0.0 };
-            self.seek_rect = sr;
-            let (nv, done, wavy) = self.sqw.ui(ui, sr, frac, dur > 0.0, playing, self.seeking.is_some(), now * 1000.0, ac);
-            if wavy {
-                rp(&ctx);
-            }
-            if let Some(v) = nv {
-                self.seeking = Some(v as f64 * dur);
-            }
-            if done {
-                if let (Some(e), Some(t)) = (&self.engine, self.seeking.take()) {
-                    e.seek(t);
-                    self.seek_to = Some((t, Instant::now()));
-                }
-            }
+            self.bar_seek(ui, ctx, sr, shown, dur, playing, now, ac);
 
             // right: volume
             let right = full.right() - 12.0;
