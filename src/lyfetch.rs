@@ -31,6 +31,8 @@ struct LyJob {
 enum LyAsk {
     Consent(Vec<Arc<Song>>),
     Many(Vec<Arc<Song>>),
+    FindMany(Vec<String>, String), // `Find online` for many songs: paths, source name (R87)
+    RemoveFolder(String), // Add music menu: the X of a library folder (R144)
 }
 
 fn ly_now_ms() -> i64 {
@@ -215,6 +217,8 @@ impl App {
         let text = match &ask {
             LyAsk::Consent(_) => "Look up lyrics on LRCLIB (lrclib.net)?\n\nOnly the artist and title of the songs are sent to that site. Found lyrics are saved as .lrc files next to the songs (when the folder allows writing) or in the app database.".to_string(),
             LyAsk::Many(t) => format!("Look up synced lyrics for {} songs on lrclib.net?\n\nIt runs in the background. Use the + menu item \u{201c}Stop fetching lyrics\u{201d} to stop it.", t.len()),
+            LyAsk::FindMany(p, src) => format!("Look up {} songs on {src}?\n\nThe artist and title of every song are sent to that site, one request after another. It can take a while.", p.len()),
+            LyAsk::RemoveFolder(f) => format!("Remove this folder from the library?\n\n{f}\n\nIts songs leave the library. The music files stay on disk. Adding the folder again reads it all once more."),
         };
         let screen = ctx.content_rect();
         let mut res: Option<bool> = None;
@@ -261,6 +265,13 @@ impl App {
             (Some(true), LyAsk::Many(t)) => {
                 let miss = self.ly_miss_load();
                 self.ly_start(ctx, t, miss);
+            }
+            (Some(true), LyAsk::FindMany(p, _)) => self.tf_open_many_go(ctx, p),
+            (Some(true), LyAsk::RemoveFolder(f)) => {
+                crate::db::remove_folder(&self.db, &f);
+                self.folders = crate::db::folders(&self.db);
+                self.reload_songs();
+                self.rebuild_view(); // `reload_songs` emptied `rows`; this runs before the list is drawn
             }
         }
     }

@@ -198,6 +198,17 @@ impl App {
 
     /// Many songs: searches all of them with the chosen source.
     fn tf_open_many(&mut self, ctx: &egui::Context, paths: Vec<String>) {
+        if paths.len() > 20 {
+            // R87: artist and title of every song go to the online source: ask once per start
+            let src = crate::tagsearch::SOURCES.get(self.tf_prov()).map_or("the online source", |n| *n).to_string();
+            self.ly_ask = Some(LyAsk::FindMany(paths, src));
+            return;
+        }
+        self.tf_open_many_go(ctx, paths);
+    }
+
+    /// `tf_open_many` after the question (or when the list is short).
+    fn tf_open_many_go(&mut self, ctx: &egui::Context, paths: Vec<String>) {
         let cur = self.tf_current(&paths);
         let prov = self.tf_prov();
         let mut p = tf_new(false, paths, cur, prov, String::new(), String::new());

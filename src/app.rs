@@ -4615,10 +4615,7 @@ impl eframe::App for App {
                 });
             }
             if let Some(f) = remove {
-                db::remove_folder(&self.db, &f);
-                self.folders = db::folders(&self.db);
-                self.reload_songs();
-                self.rebuild_view(); // `reload_songs` emptied `rows`: the list drawn below must not see zero rows (scroll offset would clamp to the top)
+                self.ly_ask = Some(LyAsk::RemoveFolder(f)); // asks first (R144), `ly_ask_ui` does the removal
             }
             ui.add_space(6.0);
 
