@@ -8,9 +8,8 @@ fn shown_title(s: &Song, file: bool) -> String {
     }
 }
 
-/// Paints the hover / playing background of a list row.
-fn row_bg(ui: &egui::Ui, rect: egui::Rect, resp: &egui::Response, playing: bool) {
-    let _ = playing;
+/// Paints the hover background of a list row (the playing row has none of its own, R305).
+fn row_bg(ui: &egui::Ui, rect: egui::Rect, resp: &egui::Response) {
     if row_hovered(ui, rect, resp) {
         ui.painter().rect_filled(rect, 4.0, egui::Color32::from_rgb(31, 31, 31));
     }

@@ -126,7 +126,8 @@ impl App {
                         ctx.request_repaint();
                         continue;
                     }
-                    let m = match crate::lysearch::find_synced(&it.title, &it.artist, it.dur) {
+                    // R263: a panic in the lookup must not end the worker silently (the job would never finish): it counts as an error for this song
+                    let m = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| match crate::lysearch::find_synced(&it.title, &it.artist, it.dur) {
                         Ok(Some(_)) if lrc.exists() => LyMsg::Skip,
                         Ok(Some(t)) => {
                             let filed = ly_file_write(&it.path, &t); // file write on the worker (R55)
@@ -134,7 +135,8 @@ impl App {
                         }
                         Ok(None) => LyMsg::Miss(it.path.clone()),
                         Err(e) => LyMsg::Err(crate::lysearch::lyerr(&e)),
-                    };
+                    }))
+                    .unwrap_or_else(|_| LyMsg::Err("Lyrics lookup failed for one song".to_string()));
                     let _ = tx.send(m);
                     ctx.request_repaint();
                     std::thread::sleep(Duration::from_millis(150)); // be kind to the free service

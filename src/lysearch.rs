@@ -324,7 +324,8 @@ fn mxm_src() -> &'static str {
 }
 
 fn strip_stars(s: &str) -> String {
-    re!(r"(?s)\n?\*{3,}.*$").replace(s, "").trim().to_string()
+    // R275: only a block of stars that starts a line and runs to the end of the text (the disclaimer), not a censored word (`f***`) mid-lyric
+    re!(r"(?:\n|\A)\*{3,}[^\n]*(?:\n\(\d+\))?\s*$").replace(s, "").trim().to_string()
 }
 
 fn mxm_search(title: &str, artist: &str, _album: &str, _duration: u32, free: &str) -> Result<Vec<Cand>, String> {

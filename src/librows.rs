@@ -77,7 +77,7 @@ impl App {
         let s = self.songs[*si].clone();
         let (rect, resp) = ui.allocate_exact_size(egui::vec2(ui.available_width(), row_h), egui::Sense::click());
         let playing = cur_path.as_deref() == Some(s.path.as_str());
-        row_bg(ui, rect, &resp, playing);
+        row_bg(ui, rect, &resp);
         if kb_l == Some(ri) {
             kb_ring(ui, rect);
         }
@@ -190,7 +190,7 @@ impl App {
         let grouped_tab = rk.is_some();
         let tab_now = rk.unwrap_or(tab_now);
         let (rect, resp) = ui.allocate_exact_size(egui::vec2(ui.available_width(), row_h), egui::Sense::click());
-        row_bg(ui, rect, &resp, false);
+        row_bg(ui, rect, &resp);
         if kb_l == Some(ri) {
             kb_ring(ui, rect);
         }

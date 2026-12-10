@@ -138,7 +138,7 @@ impl App {
                         if sel_row {
                             ui.painter().rect_filled(vrect, 4.0, egui::Color32::from_white_alpha(20)); // #upn li.sel
                         } else {
-                            row_bg(ui, vrect, &resp, playing);
+                            row_bg(ui, vrect, &resp);
                             if playing {
                                 if let Some(ht) = self.q_hl {
                                     let e = (now - ht) as f32;

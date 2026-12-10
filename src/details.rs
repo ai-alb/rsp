@@ -42,6 +42,7 @@ fn q_cancel(q: &Quality) {
 }
 
 fn q_start(ctx: &egui::Context, d: &mut Details) {
+    q_cancel(&d.q); // R239: a run still going is stopped, not left decoding the whole song with its result dropped
     let cancel = Arc::new(std::sync::atomic::AtomicBool::new(false));
     let progress = Arc::new(std::sync::atomic::AtomicU32::new(0));
     let (tx, rx) = channel();
@@ -319,7 +320,7 @@ impl App {
                     d.declared = b.declared;
                     d.load = None;
                     // same rule as before: analyse by itself when there is no cached verdict and the file is not long
-                    if d.q.verdict.is_none() && d.dur <= DET_AUTO_MAX_SECS {
+                    if d.q.verdict.is_none() && d.q.run.is_none() && d.dur <= DET_AUTO_MAX_SECS {
                         d.q.start = true;
                     }
                 }
@@ -592,7 +593,7 @@ fn det_btns(ui: &mut egui::Ui, d: &Details, r: egui::Rect) -> (bool, bool, bool,
         tag_click = true;
     }
     // Stop while running; Analyse (again) when there is no fresh spectrogram
-    let an_label = if d.q.run.is_some() { Some("Stop") } else if d.q.tex.is_some() { None } else if d.q.verdict.is_some() { Some("Analyse again") } else { Some("Analyse") };
+    let an_label = if d.q.run.is_some() { Some("Stop") } else if d.load.is_some() || d.q.tex.is_some() { None } else if d.q.verdict.is_some() { Some("Analyse again") } else { Some("Analyse") };
     if let Some(lb) = an_label {
         let aw = lyp_tw(ui, lb, 13.6) + 42.0;
         let ao = egui::Rect::from_min_size(egui::pos2(eo.left() - 8.0 - aw, by), egui::vec2(aw, 34.0));
