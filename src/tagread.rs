@@ -16,6 +16,8 @@ pub struct Info {
     pub track: u32,
     pub year: String,
     pub dur: f32,
+    /// Legacy-charset repairs made by `fix_legacy`: (text as lofty reads it, repaired text). See `repairs`.
+    pub fixes: Vec<(String, String)>,
 }
 
 pub fn read(path: &str) -> Option<Info> {
@@ -165,19 +167,24 @@ fn enc0_raw(d: &[u8], multi: bool) -> Option<Vec<u8>> {
 /// write UTF-8). `legacy` holds the raw bytes of the title / artist / album / genre (1..=4) that are not plain ASCII. Valid UTF-8
 /// is taken as UTF-8. The rest of the file is judged as one text (a short name alone is too ambiguous) by `chardetng`; only a
 /// CJK multi-byte answer is used, anything else keeps the Latin-1 text. A field that does not decode cleanly keeps Latin-1 too.
-fn fix_legacy(info: &mut Info, legacy: &[(u8, Vec<u8>)]) {
+fn fix_legacy(info: &mut Info, legacy: &[(u8, Vec<u8>)]) -> Vec<(String, String)> {
+    let mut out: Vec<(String, String)> = Vec::new();
     if legacy.is_empty() {
-        return;
+        return out;
     }
     let mut rest: Vec<&(u8, Vec<u8>)> = Vec::new();
     for l in legacy {
         match std::str::from_utf8(&l.1) {
-            Ok(t) => set_field(info, l.0, t.trim().to_string()),
+            Ok(t) => {
+                let t = t.trim().to_string();
+                note_fix(&mut out, &l.1, &t);
+                set_field(info, l.0, t);
+            }
             Err(_) => rest.push(l),
         }
     }
     if rest.is_empty() {
-        return;
+        return out;
     }
     let mut det = chardetng::EncodingDetector::new(chardetng::Iso2022JpDetection::Deny);
     for (i, l) in rest.iter().enumerate() {
@@ -186,15 +193,53 @@ fn fix_legacy(info: &mut Info, legacy: &[(u8, Vec<u8>)]) {
     let enc = det.guess(None, chardetng::Utf8Detection::Deny);
     let cjk = [encoding_rs::GBK, encoding_rs::GB18030, encoding_rs::BIG5, encoding_rs::SHIFT_JIS, encoding_rs::EUC_JP, encoding_rs::EUC_KR];
     if !cjk.contains(&enc) {
-        return;
+        return out;
     }
     for l in rest {
         let (t, _) = enc.decode_without_bom_handling(&l.1);
         // an ID3v1 field cut at 30 bytes can end inside a character
         let t = t.trim_end_matches('\u{FFFD}').trim();
         if !t.contains('\u{FFFD}') {
+            note_fix(&mut out, &l.1, t);
             set_field(info, l.0, t.to_string());
         }
+    }
+    out
+}
+
+/// Remembers that the raw bytes `raw` (which lofty reads as Latin-1) were repaired to `fixed`: the whole text, and each
+/// "; "-separated name when both sides split the same way (lofty keeps several artists as separate items).
+fn note_fix(out: &mut Vec<(String, String)>, raw: &[u8], fixed: &str) {
+    let from: String = raw.iter().map(|&c| c as char).collect::<String>().trim().to_string();
+    if from.is_empty() || from == fixed {
+        return;
+    }
+    let (a, b): (Vec<&str>, Vec<&str>) = (from.split("; ").collect(), fixed.split("; ").collect());
+    if a.len() == b.len() && a.len() > 1 {
+        for (x, y) in a.iter().zip(b.iter()) {
+            if !x.is_empty() && x != y {
+                out.push((x.to_string(), y.to_string()));
+            }
+        }
+    }
+    out.push((from, fixed.to_string()));
+}
+
+/// Repairs `tagread` made to the legacy-charset text of an MP3 (ID3 encoding 0 / ID3v1 holding GBK, Shift-JIS, UTF-8 ...). Other
+/// tag readers (lofty: song details, tag editor) show the same text through `fixed`, so a song has one spelling everywhere (R179).
+pub fn repairs(path: &str) -> Vec<(String, String)> {
+    if !path.to_lowercase().ends_with(".mp3") {
+        return Vec::new();
+    }
+    read(path).map(|i| i.fixes).unwrap_or_default()
+}
+
+/// `text` as read by lofty, repaired when `repairs` holds a repair for exactly that text.
+pub fn fixed(rep: &[(String, String)], text: &str) -> String {
+    let t = text.trim();
+    match rep.iter().find(|(from, _)| from == t) {
+        Some((_, to)) => to.clone(),
+        None => text.to_string(),
     }
 }
 
@@ -267,7 +312,7 @@ fn mp3(r: &mut Rd) -> Option<Info> {
             }
         }
     }
-    fix_legacy(&mut info, &legacy);
+    info.fixes = fix_legacy(&mut info, &legacy);
     info.dur = mp3_dur(r, audio)?;
     Some(info)
 }

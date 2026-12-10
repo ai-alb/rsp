@@ -182,6 +182,7 @@ fn det_build(s: &Song, path: &str, plays: u32, last: i64, added: i64) -> DetBuil
     let mut has_embedded = false;
     let mut codec = p.extension().map(|e| e.to_string_lossy().to_uppercase()).unwrap_or_default();
     let opts = ParseOptions::new().read_cover_art(true).parsing_mode(ParsingMode::Relaxed);
+    let rep = crate::tagread::repairs(path); // same repaired legacy-charset text as the library shows (R179)
     match lofty::probe::Probe::open(path).ok().and_then(|pr| pr.options(opts).read().ok()) {
         Some(tf) => {
             codec = format!("{:?}", tf.file_type());
@@ -198,14 +199,14 @@ fn det_build(s: &Song, path: &str, plays: u32, last: i64, added: i64) -> DetBuil
             }
             if let Some(t) = tf.primary_tag().or_else(|| tf.first_tag()) {
                 let n = |v: Option<u32>| v.filter(|x| *x > 0).map(|x| x.to_string());
-                tags.push(("Title".into(), nz(t.title().map(|x| x.to_string()))));
-                tags.push(("Artist".into(), nz(t.artist().map(|x| x.to_string()))));
-                tags.push(("Album".into(), nz(t.album().map(|x| x.to_string()))));
+                tags.push(("Title".into(), nz(t.title().map(|x| crate::tagread::fixed(&rep, &x)))));
+                tags.push(("Artist".into(), nz(t.artist().map(|x| crate::tagread::fixed(&rep, &x)))));
+                tags.push(("Album".into(), nz(t.album().map(|x| crate::tagread::fixed(&rep, &x)))));
                 tags.push(("Album artist".into(), nz(t.get_string(ItemKey::AlbumArtist).map(|x| x.to_string()))));
                 tags.push(("Track".into(), nz(n(t.track()))));
                 tags.push(("Disc".into(), nz(n(t.disk()))));
                 tags.push(("Year".into(), nz(n(t.date().map(|d| d.year as u32)))));
-                tags.push(("Genre".into(), nz(t.genre().map(|x| x.to_string()))));
+                tags.push(("Genre".into(), nz(t.genre().map(|x| crate::tagread::fixed(&rep, &x)))));
             } else {
                 tags.push(("Tags".into(), "none found in the file".into()));
             }

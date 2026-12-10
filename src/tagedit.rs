@@ -49,12 +49,18 @@ pub struct Info {
     pub binary: Vec<String>,
 }
 
-fn info_of(tag: &Tag) -> Info {
+fn info_of(tag: &Tag, rep: &[(String, String)]) -> Info {
     let mut info = Info { tag_type: format!("{:?}", tag.tag_type()), ..Default::default() };
     for it in tag.items() {
         match it.value() {
             ItemValue::Text(t) | ItemValue::Locator(t) => {
                 let loc = matches!(it.value(), ItemValue::Locator(_));
+                // legacy-charset text (GBK, Shift-JIS ...) repaired as the library does (R179); only the four fields it handles
+                let t = &if matches!(it.key(), ItemKey::TrackTitle | ItemKey::TrackArtist | ItemKey::AlbumTitle | ItemKey::Genre) {
+                    crate::tagread::fixed(rep, t)
+                } else {
+                    t.clone()
+                };
                 match info.items.iter_mut().find(|x| x.key == it.key()) {
                     Some(x) => x.values.push(t.clone()),
                     None => info.items.push(Item { key: it.key(), label: label(it.key()), values: vec![t.clone()], locator: loc, songs: 1 }),
@@ -69,8 +75,9 @@ fn info_of(tag: &Tag) -> Info {
 /// Reads the items of the song's tag. A file without a tag gives an empty `Info`.
 pub fn read(path: &Path) -> Result<Info, String> {
     let tf = open(path)?;
+    let rep = crate::tagread::repairs(&path.to_string_lossy());
     Ok(match tf.primary_tag().or_else(|| tf.first_tag()) {
-        Some(tag) => info_of(tag),
+        Some(tag) => info_of(tag, &rep),
         None => Info::default(),
     })
 }

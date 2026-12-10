@@ -152,7 +152,7 @@ fn lofty_read(path: &str) -> Option<crate::tagread::Info> {
     use lofty::tag::Accessor;
     let opts = ParseOptions::new().read_cover_art(false).parsing_mode(ParsingMode::Relaxed);
     let tf = lofty::probe::Probe::open(path).ok()?.options(opts).read().ok()?;
-    let mut o = crate::tagread::Info { title: String::new(), artist: String::new(), album: String::new(), genre: String::new(), track: 0, year: String::new(), dur: 0.0 };
+    let mut o = crate::tagread::Info { title: String::new(), artist: String::new(), album: String::new(), genre: String::new(), track: 0, year: String::new(), dur: 0.0, fixes: Vec::new() };
     o.dur = tf.properties().duration().as_secs_f32();
     if let Some(t) = tf.primary_tag().or_else(|| tf.first_tag()) {
         fn g(v: Option<std::borrow::Cow<'_, str>>) -> String {
