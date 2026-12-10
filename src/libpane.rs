@@ -9,8 +9,6 @@ impl App {
         ui.spacing_mut().item_spacing.y = 0.0;
         ui.add_space(12.0);
         let idle = self.scan_rx.is_none() && !self.folders.is_empty();
-        let none = egui::Color32::TRANSPARENT;
-        let ink = MUTED;
         let mut remove: Option<String> = None;
         self.lib_head(ui, ctx, phone, idle, ac, &mut remove);
         if !self.engine_err.is_empty() {
@@ -31,53 +29,7 @@ impl App {
         let mut go_back = false;
         let mut play_all = false;
         let mut shuf_all = false;
-        if !self.full_on() && ((self.tab == Tab::Dir && self.can_go_back()) || (self.tab.grouped() && self.group.is_some())) {
-            let name = if self.tab == Tab::Playlists { self.pl_name_of(self.group.as_deref().unwrap_or("")) } else if self.tab.grouped() { Self::group_label(self.tab, self.group.as_deref().unwrap_or("")) } else { self.cur_dir().map(|p| dir_name(Path::new(&p))).unwrap_or_default() };
-            let sub = if self.row_folders > 0 { format!("{} folders, {}", self.row_folders, plural(self.row_songs)) } else { plural(self.row_songs) };
-            let art = self
-                .rows
-                .iter()
-                .find_map(|r| match r {
-                    Row::Song(i) => Some(*i),
-                    Row::Folder(f) => f.art_song,
-                    Row::Head { .. } => None,
-                })
-                .and_then(|i| art_of(&self.art, &self.songs[i], false));
-            ui.add_space(4.0);
-            ui.horizontal(|ui| {
-                ui.set_min_height(56.0); // the row is as tall as the cover from the start, so the back button centres on it
-                if icon_btn(ui, ph::CARET_LEFT, 30.0, false, none, ink, "Back").clicked() {
-                    go_back = true;
-                }
-                let (r, _) = ui.allocate_exact_size(egui::vec2(56.0, 56.0), egui::Sense::hover());
-                ui.painter().rect_filled(r, 4.0, egui::Color32::from_gray(38));
-                if let Some(t) = &art {
-                    egui::Image::new((t.id(), r.size())).corner_radius(4.0).paint_at(ui, r);
-                }
-                ui.vertical(|ui| {
-                    ui.add_space(8.0);
-                    ui.label(egui::RichText::new(&name).strong().size(15.0));
-                    ui.label(egui::RichText::new(sub).size(12.5).weak());
-                });
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    if icon_btn(ui, ph::PLAY, 46.0, true, ACCENT, egui::Color32::BLACK, "Play").clicked() && self.row_songs > 0 {
-                        play_all = true;
-                    }
-                    if icon_btn(ui, ph::SHUFFLE, 34.0, false, none, ink, "Shuffle play").clicked() && self.row_songs > 0 {
-                        shuf_all = true;
-                    }
-                    if pl_open_id.is_some() {
-                        let mb = icon_btn(ui, ph::DOTS_THREE, 34.0, false, none, ink, "More");
-                        egui::Popup::menu(&mb).align(egui::RectAlign::BOTTOM_END).gap(4.0).show(|ui| {
-                            menu_style(ui, 210.0);
-                            if let Some(k) = self.group.clone() {
-                                pl_menu(ui, &k, self.pins.contains(&format!("p:{}", self.pl_name_of(&k))), self.menu_songs(ui.input(|i| i.time), Tab::Playlists, true, &k, false).len(), &mut pl_out);
-                            }
-                        });
-                    }
-                });
-            });
-        }
+        self.lib_dirhead(ui, pl_open_id, &mut pl_out, &mut go_back, &mut play_all, &mut shuf_all);
         if let Some(f) = remove {
             self.ly_ask = Some(LyAsk::RemoveFolder(f)); // asks first (R144), `ly_ask_ui` does the removal
         }
@@ -156,20 +108,7 @@ impl App {
                 self.toggle_fav(&v);
             }
         }
-        if n == 0 && self.scan_rx.is_none() && (self.tab == Tab::Pinned || self.tab.smart() || (self.tab.grouped() && self.group.is_none())) {
-            ui.add_space(16.0);
-            for l in self.tab.empty_msg().lines() {
-                ui.label(egui::RichText::new(l).size(13.6).color(MUTED));
-            }
-        } else if n == 0 && self.scan_rx.is_none() {
-            ui.weak(if self.songs.is_empty() {
-                "No songs yet."
-            } else if self.search.trim().is_empty() {
-                "Nothing in this folder."
-            } else {
-                "Nothing matches the search."
-            });
-        }
+        self.lib_empty(ui, n);
         for (kind, list) in acts {
             match kind {
                 0 => self.queue_play_next_many(list),
@@ -226,6 +165,77 @@ impl App {
             self.navigate(Some(p));
         }
         });
+    }
+
+    /// Folder / group / playlist header above the list: back, cover, name, shuffle, play and playlist menu.
+    fn lib_dirhead(&mut self, ui: &mut egui::Ui, pl_open_id: Option<i64>, pl_out: &mut Vec<(u8, egui::Pos2, String)>, go_back: &mut bool, play_all: &mut bool, shuf_all: &mut bool) {
+        let none = egui::Color32::TRANSPARENT;
+        let ink = MUTED;
+        if !self.full_on() && ((self.tab == Tab::Dir && self.can_go_back()) || (self.tab.grouped() && self.group.is_some())) {
+            let name = if self.tab == Tab::Playlists { self.pl_name_of(self.group.as_deref().unwrap_or("")) } else if self.tab.grouped() { Self::group_label(self.tab, self.group.as_deref().unwrap_or("")) } else { self.cur_dir().map(|p| dir_name(Path::new(&p))).unwrap_or_default() };
+            let sub = if self.row_folders > 0 { format!("{} folders, {}", self.row_folders, plural(self.row_songs)) } else { plural(self.row_songs) };
+            let art = self
+                .rows
+                .iter()
+                .find_map(|r| match r {
+                    Row::Song(i) => Some(*i),
+                    Row::Folder(f) => f.art_song,
+                    Row::Head { .. } => None,
+                })
+                .and_then(|i| art_of(&self.art, &self.songs[i], false));
+            ui.add_space(4.0);
+            ui.horizontal(|ui| {
+                ui.set_min_height(56.0); // the row is as tall as the cover from the start, so the back button centres on it
+                if icon_btn(ui, ph::CARET_LEFT, 30.0, false, none, ink, "Back").clicked() {
+                    *go_back = true;
+                }
+                let (r, _) = ui.allocate_exact_size(egui::vec2(56.0, 56.0), egui::Sense::hover());
+                ui.painter().rect_filled(r, 4.0, egui::Color32::from_gray(38));
+                if let Some(t) = &art {
+                    egui::Image::new((t.id(), r.size())).corner_radius(4.0).paint_at(ui, r);
+                }
+                ui.vertical(|ui| {
+                    ui.add_space(8.0);
+                    ui.label(egui::RichText::new(&name).strong().size(15.0));
+                    ui.label(egui::RichText::new(sub).size(12.5).weak());
+                });
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    if icon_btn(ui, ph::PLAY, 46.0, true, ACCENT, egui::Color32::BLACK, "Play").clicked() && self.row_songs > 0 {
+                        *play_all = true;
+                    }
+                    if icon_btn(ui, ph::SHUFFLE, 34.0, false, none, ink, "Shuffle play").clicked() && self.row_songs > 0 {
+                        *shuf_all = true;
+                    }
+                    if pl_open_id.is_some() {
+                        let mb = icon_btn(ui, ph::DOTS_THREE, 34.0, false, none, ink, "More");
+                        egui::Popup::menu(&mb).align(egui::RectAlign::BOTTOM_END).gap(4.0).show(|ui| {
+                            menu_style(ui, 210.0);
+                            if let Some(k) = self.group.clone() {
+                                pl_menu(ui, &k, self.pins.contains(&format!("p:{}", self.pl_name_of(&k))), self.menu_songs(ui.input(|i| i.time), Tab::Playlists, true, &k, false).len(), pl_out);
+                            }
+                        });
+                    }
+                });
+            });
+        }
+    }
+
+    /// Message under an empty library list.
+    fn lib_empty(&self, ui: &mut egui::Ui, n: usize) {
+        if n == 0 && self.scan_rx.is_none() && (self.tab == Tab::Pinned || self.tab.smart() || (self.tab.grouped() && self.group.is_none())) {
+            ui.add_space(16.0);
+            for l in self.tab.empty_msg().lines() {
+                ui.label(egui::RichText::new(l).size(13.6).color(MUTED));
+            }
+        } else if n == 0 && self.scan_rx.is_none() {
+            ui.weak(if self.songs.is_empty() {
+                "No songs yet."
+            } else if self.search.trim().is_empty() {
+                "Nothing in this folder."
+            } else {
+                "Nothing matches the search."
+            });
+        }
     }
 
     /// Library panel header row: title, Add music menu, rescan, name mode, compact mode.
