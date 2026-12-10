@@ -274,7 +274,7 @@ impl App {
                 p.save = None;
                 let use_f = p.use_f;
                 if done.ok > 0 {
-                    let paths: Vec<String> = p.rows.iter().filter(|r| r.on && !tf_edit(r, &use_f).is_empty()).map(|r| r.path.clone()).collect();
+                    let paths: Vec<String> = p.rows.iter().filter(|r| r.on && tf_shown(r, &use_f).iter().any(|x| *x)).map(|r| r.path.clone()).collect();
                     self.taged_saved(ctx, &paths);
                 }
                 if done.errs.is_empty() {
@@ -293,7 +293,7 @@ impl App {
         let use_f = p.use_f;
         let saving = p.save.is_some();
         let searching = p.rx1.is_some();
-        let n_write = p.rows.iter().filter(|r| r.on && !tf_edit(r, &use_f).is_empty()).count();
+        let n_write = p.rows.iter().filter(|r| r.on && tf_shown(r, &use_f).iter().any(|x| *x)).count();
         let heights: Vec<f32> = p
             .rows
             .iter()
@@ -581,7 +581,7 @@ impl App {
         if do_write && !p.single && p.save.is_none() {
             let jobs: Vec<(std::path::PathBuf, crate::tagedit::Edit)> =
                 p.rows.iter().filter(|r| r.on).map(|r| (std::path::PathBuf::from(&r.path), crate::tagedit::Edit { set: tf_edit(r, &use_f) })).filter(|(_, e)| !e.set.is_empty()).collect();
-            let names: Vec<String> = p.rows.iter().filter(|r| r.on && !tf_edit(r, &use_f).is_empty()).map(|r| r.name.clone()).collect();
+            let names: Vec<String> = p.rows.iter().filter(|r| r.on && tf_shown(r, &use_f).iter().any(|x| *x)).map(|r| r.name.clone()).collect();
             if !jobs.is_empty() {
                 let (tx, rx) = channel();
                 let c2 = ctx.clone();
