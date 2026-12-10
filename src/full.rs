@@ -132,15 +132,8 @@ impl App {
         self.put("keys", &self.keymap.to_setting());
     }
 
-    /// The `?` list (HTML #kbh: #181818, radius 10, padding 18 22, up to 760 wide, two columns). Every key chip of an action can be changed:
-    /// click it, press the new key (Esc cancels); right-click removes a key; a key that another action uses asks first.
-    fn help_panel(&mut self, ctx: &egui::Context) {
-        if !self.help_open {
-            self.kb_cap = None;
-            self.kb_conf = None;
-            self.kb_msg.clear();
-            return;
-        }
+    /// A key chip of the `?` list is waiting for its key: take it, refuse reserved keys, or ask when another action uses it.
+    fn help_capture(&mut self, ctx: &egui::Context) {
         // a chip is waiting for its key
         if let Some((act, slot)) = self.kb_cap {
             let ev = ctx.input(|i| {
@@ -171,6 +164,48 @@ impl App {
                 }
             }
         }
+    }
+
+    /// Run what was picked in the `?` list this frame.
+    fn help_apply(&mut self, reset: bool, take: bool, cancel: bool, click: Option<(Act, usize)>, clear: Option<(Act, usize)>) {
+        if reset {
+            self.keymap = Keymap::defaults();
+            self.keys_save();
+            self.kb_cap = None;
+            self.kb_conf = None;
+            self.kb_msg.clear();
+        }
+        if let Some((a, s)) = clear {
+            self.keymap.set(a, s, None);
+            self.keys_save();
+        }
+        if let Some(c) = click {
+            self.kb_cap = Some(c);
+            self.kb_conf = None;
+            self.kb_msg.clear();
+        }
+        if take {
+            if let Some((a, s, b, o)) = self.kb_conf.take() {
+                self.keymap.unbind(o, &b);
+                self.keymap.set(a, s, Some(b));
+                self.keys_save();
+            }
+        }
+        if cancel {
+            self.kb_conf = None;
+        }
+    }
+
+    /// The `?` list (HTML #kbh: #181818, radius 10, padding 18 22, up to 760 wide, two columns). Every key chip of an action can be changed:
+    /// click it, press the new key (Esc cancels); right-click removes a key; a key that another action uses asks first.
+    fn help_panel(&mut self, ctx: &egui::Context) {
+        if !self.help_open {
+            self.kb_cap = None;
+            self.kb_conf = None;
+            self.kb_msg.clear();
+            return;
+        }
+        self.help_capture(ctx);
         enum It {
             A(Act),
             F(&'static str, &'static str),
@@ -327,32 +362,7 @@ impl App {
             });
         });
         ctx.move_to_top(area.response.layer_id);
-        if reset {
-            self.keymap = Keymap::defaults();
-            self.keys_save();
-            self.kb_cap = None;
-            self.kb_conf = None;
-            self.kb_msg.clear();
-        }
-        if let Some((a, s)) = clear {
-            self.keymap.set(a, s, None);
-            self.keys_save();
-        }
-        if let Some(c) = click {
-            self.kb_cap = Some(c);
-            self.kb_conf = None;
-            self.kb_msg.clear();
-        }
-        if take {
-            if let Some((a, s, b, o)) = self.kb_conf.take() {
-                self.keymap.unbind(o, &b);
-                self.keymap.set(a, s, Some(b));
-                self.keys_save();
-            }
-        }
-        if cancel {
-            self.kb_conf = None;
-        }
+        self.help_apply(reset, take, cancel, click, clear);
     }
 }
 
