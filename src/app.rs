@@ -192,6 +192,23 @@ struct QRc {
     mode: bool,
 }
 
+/// What `App::build_lib` makes from the song table.
+struct LibBuilt {
+    songs: Vec<Arc<Song>>,
+    hay: Vec<String>,
+    title_ord: Vec<usize>,
+    sdir: Vec<String>,
+    new_added: Vec<(String, i64)>,
+    art_items: Vec<(String, String, i64)>,
+}
+
+/// A library reload running on a worker thread, with the scan follow-up that waits for it.
+struct LibJob {
+    rx: Receiver<LibBuilt>,
+    was: Vec<String>,
+    known: std::collections::HashSet<String>,
+}
+
 pub struct App {
     art: ArtCache,
     db: Connection,
@@ -241,6 +258,7 @@ pub struct App {
     vol_before: f32,
     seeking: Option<f64>,
     scan_rx: Option<Receiver<scan::Msg>>,
+    lib_job: Option<LibJob>, // library reload after a scan, running on a worker thread (R98)
     status: String,
     rng: u64,
     q_drag: Option<QueueDrag>,
@@ -1689,6 +1707,7 @@ impl App {
             vol_before: if volume > 0.0 { volume } else { 0.8 },
             seeking: None,
             scan_rx: None,
+            lib_job: None,
             status: String::new(),
             q_drag: None,
             q_view: egui::Rect::NOTHING,
@@ -1891,12 +1910,23 @@ impl App {
     }
 
     fn reload_songs(&mut self) {
-        self.songs = db::all_songs(&self.db).into_iter().map(Arc::new).collect();
+        let b = Self::build_lib(&self.db, &self.stats, &self.added);
+        self.apply_lib(b);
+        // a background reload still waiting is out of date now: this one replaces it, its scan follow-up runs here
+        if let Some(j) = self.lib_job.take() {
+            self.scan_follow_up(j.was, j.known);
+        }
+    }
+
+    /// The part of a library reload that does not touch `self`: reads the song table and builds everything derived from it.
+    /// Runs on the UI thread (`reload_songs`) or on a worker thread with its own connection (`reload_songs_bg`, R98).
+    fn build_lib(c: &Connection, stats: &HashMap<String, (u32, i64)>, added: &HashMap<String, i64>) -> LibBuilt {
+        let songs: Vec<Arc<Song>> = db::all_songs(c).into_iter().map(Arc::new).collect();
         {
             use crate::trans::Lib;
             // `set_artists` keeps only texts the lookup wants, from songs with an artist: copy only those, not every song's strings
             let mut names: Vec<(String, Lib)> = Vec::new();
-            for s in self.songs.iter().filter(|s| !s.artist.trim().is_empty()) {
+            for s in songs.iter().filter(|s| !s.artist.trim().is_empty()) {
                 let lib = |album: bool| Lib { artist: s.artist.clone(), album, album_tag: s.album.clone(), year: s.year.clone(), track: if album { 0 } else { s.track }, secs: if album { 0 } else { s.dur.round() as u32 } };
                 if crate::trans::wants(&s.title) {
                     names.push((s.title.clone(), lib(false)));
@@ -1907,46 +1937,103 @@ impl App {
             }
             crate::trans::set_artists(&names);
         }
+        let hay: Vec<String> = songs.iter().map(|s| format!("{} {} {} {}", s.title, s.artist, s.album, s.path).to_lowercase()).collect();
+        // Title order and group rows depend only on the songs: built here, not on every search key
+        let title_ord = qsort::order(&songs, QSort::Title, false, stats, added);
+        crate::roman::set_japanese(&songs);
+        let sdir: Vec<String> = songs.iter().map(|s| Path::new(&s.path).parent().map(|p| p.to_string_lossy().into_owned()).unwrap_or_default()).collect();
+        // HTML "Date added": songs seen for the first time get the current time; on the very first run (empty table) the
+        // existing library is seeded with each file's modified time so the order means something.
+        let first_run = added.is_empty();
+        let now = Self::now_ms();
+        let new_added: Vec<(String, i64)> = songs.iter().filter(|s| !added.contains_key(&s.path)).map(|s| (s.path.clone(), if first_run && s.mtime > 0 { s.mtime } else { now })).collect();
+        if !new_added.is_empty() {
+            db::put_added_many(c, &new_added);
+        }
+        let mut seen = std::collections::HashSet::new();
+        let art_items: Vec<(String, String, i64)> = songs
+            .iter()
+            .enumerate()
+            .filter_map(|(i, s)| {
+                let b = crate::art::base_key(&s.path, &sdir[i], &s.album, s.piclen);
+                // unknown picture length (key ends in \0u): loaded on demand only; the next scan may still fill it in
+                (!b.ends_with("\0u") && seen.insert(b.clone())).then(|| (b, s.path.clone(), s.piclen))
+            })
+            .collect();
+        LibBuilt { songs, hay, title_ord, sdir, new_added, art_items }
+    }
+
+    /// The part of a library reload that changes `self`: cheap, always on the UI thread.
+    fn apply_lib(&mut self, b: LibBuilt) {
+        self.songs = b.songs;
         // the queue keeps its own Arc<Song> copies (restored at start, before the scan filled in piclen etc.): point them at the fresh rows
         {
             let by_path: HashMap<&str, &Arc<Song>> = self.songs.iter().map(|s| (s.path.as_str(), s)).collect();
             let fresh: Vec<Arc<Song>> = self.queue.iter().map(|q| by_path.get(q.path.as_str()).map_or_else(|| q.clone(), |s| (*s).clone())).collect();
             self.queue = fresh;
         }
-        self.hay = self.songs.iter().map(|s| format!("{} {} {} {}", s.title, s.artist, s.album, s.path).to_lowercase()).collect();
-        // Title order and group rows depend only on the songs: built here, not on every search key
-        self.title_ord = Arc::new(qsort::order(&self.songs, QSort::Title, false, &self.stats, &self.added));
+        self.hay = b.hay;
+        self.title_ord = Arc::new(b.title_ord);
         self.grp.lock().unwrap_or_else(|e| e.into_inner()).clear();
         *self.menu_ls.lock().unwrap_or_else(|e| e.into_inner()) = None;
-        crate::roman::set_japanese(&self.songs);
-        self.sdir = self.songs.iter().map(|s| Path::new(&s.path).parent().map(|p| p.to_string_lossy().into_owned()).unwrap_or_default()).collect();
-        {
-            // HTML "Date added": songs seen for the first time get the current time; on the very first run (empty table) the
-            // existing library is seeded with each file's modified time so the order means something.
-            let first_run = self.added.is_empty();
-            let now = Self::now_ms();
-            let new: Vec<(String, i64)> = self.songs.iter().filter(|s| !self.added.contains_key(&s.path)).map(|s| (s.path.clone(), if first_run && s.mtime > 0 { s.mtime } else { now })).collect();
-            if !new.is_empty() {
-                db::put_added_many(&self.db, &new);
-                self.added.extend(new);
-            }
-        }
-        let mut seen = std::collections::HashSet::new();
-        let items: Vec<(String, String, i64)> = self
-            .songs
-            .iter()
-            .enumerate()
-            .filter_map(|(i, s)| {
-                let b = crate::art::base_key(&s.path, &self.sdir[i], &s.album, s.piclen);
-                // unknown picture length (key ends in \0u): loaded on demand only; the next scan may still fill it in
-                (!b.ends_with("\0u") && seen.insert(b.clone())).then(|| (b, s.path.clone(), s.piclen))
-            })
-            .collect();
-        self.art.warm(items);
+        self.sdir = b.sdir;
+        self.added.extend(b.new_added);
+        self.art.warm(b.art_items);
         // `rows` and `view` hold indices into the old `songs`: drop them now, `rebuild_view` refills them before the next draw
         self.rows.clear();
         self.view.clear();
         self.dirty = true;
+    }
+
+    /// Library reload after a scan without a pause on big libraries (R98): the build runs on a worker thread, the result is
+    /// applied by `lib_poll`. `after` (queue and lyrics follow-up of the scan) runs once the new rows are in.
+    fn reload_songs_bg(&mut self, ctx: &egui::Context, was: Vec<String>, known: std::collections::HashSet<String>) {
+        let (tx, rx) = channel();
+        let (stats, added) = (self.stats.clone(), self.added.clone());
+        let ctx2 = ctx.clone();
+        let spawned = std::thread::Builder::new().name("lib-build".into()).spawn(move || {
+            let Ok(c) = db::open() else { return }; // sender dropped: `lib_poll` reloads on the UI thread
+            let b = Self::build_lib(&c, &stats, &added);
+            let _ = tx.send(b);
+            ctx2.request_repaint();
+        });
+        if spawned.is_err() {
+            self.reload_songs();
+            self.scan_follow_up(was, known);
+            return;
+        }
+        // a job still waiting is replaced: the new one reads the table after the newer scan
+        self.lib_job = Some(LibJob { rx, was, known });
+        ctx.request_repaint_after(Duration::from_millis(200));
+    }
+
+    /// Takes in a finished `reload_songs_bg`. A worker that died without an answer is made up for on the UI thread.
+    fn lib_poll(&mut self, ctx: &egui::Context) {
+        use std::sync::mpsc::TryRecvError;
+        let Some(job) = &self.lib_job else { return };
+        match job.rx.try_recv() {
+            Ok(b) => {
+                if let Some(j) = self.lib_job.take() {
+                    self.apply_lib(b);
+                    self.scan_follow_up(j.was, j.known);
+                }
+            }
+            Err(TryRecvError::Empty) => ctx.request_repaint_after(Duration::from_millis(200)),
+            Err(TryRecvError::Disconnected) => {
+                if let Some(j) = self.lib_job.take() {
+                    self.reload_songs();
+                    self.scan_follow_up(j.was, j.known);
+                }
+            }
+        }
+    }
+
+    /// What follows a library reload after a scan.
+    fn scan_follow_up(&mut self, was: Vec<String>, known: std::collections::HashSet<String>) {
+        self.queue_drop_deleted(was);
+        self.queue_add_new(&known);
+        self.ly_reload(); // a .lrc file may have appeared or changed
+        self.rom_prune();
     }
 
     fn start_scan(&mut self, ctx: &egui::Context, force: bool) {
@@ -3879,6 +3966,7 @@ impl eframe::App for App {
         self.ly_job_poll(ctx);
         self.ly_poll(ctx);
         self.queue_drop_poll(ctx);
+        self.lib_poll(ctx);
         if done {
             self.scan_rx = None;
             self.art.hold(false);
@@ -3888,11 +3976,7 @@ impl eframe::App for App {
                 self.songs.iter().filter(|s| queued.contains(s.path.as_str())).map(|s| s.path.clone()).collect()
             };
             let known: std::collections::HashSet<String> = self.songs.iter().map(|s| s.path.clone()).collect();
-            self.reload_songs();
-            self.queue_drop_deleted(was);
-            self.queue_add_new(&known);
-            self.ly_reload(); // a .lrc file may have appeared or changed
-            self.rom_prune();
+            self.reload_songs_bg(ctx, was, known);
         }
         if let Some(m) = crate::jadict::take_msg() {
             if crate::japanese::has_dictionary() {
