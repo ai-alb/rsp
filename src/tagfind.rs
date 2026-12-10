@@ -65,7 +65,16 @@ fn tf_best(c: &[crate::tagsearch::TagCand], artist: &str, title: &str, album: &s
     let (nt, na, nb) = (tf_norm(title), tf_norm(artist), tf_norm(album));
     let artist_ok = |x: &crate::tagsearch::TagCand| {
         let ca = tf_norm(&x.artist);
-        !ca.is_empty() && !na.is_empty() && (ca.contains(&na) || na.contains(&ca))
+        if ca.is_empty() || na.is_empty() {
+            return false;
+        }
+        if ca == na {
+            return true;
+        }
+        // one name inside the other (`Artist` / `Artist feat. X`): only when the shorter one is long enough not to sit inside an
+        // unrelated name by chance (`IU` in `Liu ...`, `Eve` in `Steven ...`) (R315). Bytes: a CJK name of 2 characters passes
+        let (short, long) = if ca.len() <= na.len() { (&ca, &na) } else { (&na, &ca) };
+        short.len() >= 4 && long.contains(short.as_str())
     };
     let strong: Vec<&crate::tagsearch::TagCand> = c.iter().filter(|x| !nt.is_empty() && tf_norm(&x.title) == nt && artist_ok(*x)).collect();
     if let Some(x) = strong.iter().find(|x| !nb.is_empty() && tf_norm(&x.album) == nb) {

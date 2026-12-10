@@ -45,7 +45,7 @@ fn client() -> Result<Musixmatch, String> {
 pub fn search(title: &str, artist: &str, free: &str) -> Result<Vec<MxTrack>, String> {
     let mx = client()?;
     let (title, artist, free) = (title.to_string(), artist.to_string(), free.to_string());
-    rt()?.block_on(async move {
+    let work = async move {
         let mut q = mx.track_search().f_has_lyrics().s_track_rating(SortOrder::Desc);
         if free.is_empty() {
             q = q.q_track(&title);
@@ -105,6 +105,11 @@ pub fn search(title: &str, artist: &str, free: &str) -> Result<Vec<MxTrack>, Str
                 return Err(e);
             }
         }
-        Ok(list)
-    })
+        Ok::<Vec<MxTrack>, String>(list)
+    };
+    // R286: the client has no timeout of its own: a stalled connection would keep the search (and the picker) waiting for good
+    match rt()?.block_on(tokio::time::timeout(std::time::Duration::from_secs(25), work)) {
+        Ok(r) => r,
+        Err(_) => Err("Musixmatch did not answer in time".to_string()),
+    }
 }

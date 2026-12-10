@@ -210,16 +210,21 @@ fn read_song(f: &Found, claimed: &std::sync::Mutex<HashSet<String>>) -> (Song, O
     let mut s = Song { path: f.path.clone(), title: stem, size: f.size, mtime: f.mtime, piclen, lrc: Path::new(&f.path).with_extension("lrc").is_file(), ..Default::default() };
     // own reader (never reads the picture bytes); a file it cannot read keeps the file name as title
     let own = opened.as_ref().and_then(|(fh, size, head)| crate::tagread::read_from(&f.path, fh.try_clone().ok()?, *size, head.clone()));
-    if let Some(o) = own.or_else(|| lofty_read(&f.path)) {
-        if !o.title.is_empty() {
-            s.title = o.title;
+    match own.or_else(|| lofty_read(&f.path)) {
+        Some(o) => {
+            if !o.title.is_empty() {
+                s.title = o.title;
+            }
+            s.artist = o.artist;
+            s.album = o.album;
+            s.genre = o.genre;
+            s.track = o.track;
+            s.year = o.year;
+            s.dur = o.dur;
         }
-        s.artist = o.artist;
-        s.album = o.album;
-        s.genre = o.genre;
-        s.track = o.track;
-        s.year = o.year;
-        s.dur = o.dur;
+        // R307: neither reader could read the file (locked, offline cloud file, antivirus hold): -1 never equals a real date,
+        // so the next scan reads it again instead of keeping a row without tags for good
+        None => s.mtime = -1,
     }
     // thumbnail in the same pass: same key as the warm-up (`art::base_key` with the folder as `sdir` in app.rs)
     let mut thumb = None;
