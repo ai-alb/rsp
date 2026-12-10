@@ -152,6 +152,13 @@ struct Agg {
     last: i64,
 }
 
+/// Songs of the row whose menu is open: row (tab, grouped, path, recursive), library size, time of the last frame that used it, songs.
+struct MenuLs {
+    key: (Tab, bool, String, bool, usize),
+    seen: f64,
+    songs: Arc<Vec<Arc<Song>>>,
+}
+
 #[derive(Clone)]
 struct FolderRow {
     agg: Agg,
@@ -198,6 +205,7 @@ pub struct App {
     hay: Vec<String>, // lowercase search text per song
     title_ord: Arc<Vec<usize>>, // song indices in Title order, built once per `reload_songs`
     grp: std::sync::Mutex<Vec<(Tab, Arc<Vec<(String, FolderRow)>>)>>, // group rows per tab with their lower case text, cleared by `reload_songs`
+    menu_ls: std::sync::Mutex<Option<MenuLs>>, // songs behind the folder / group row menu that is open (see `menu_songs`)
     sdir: Vec<String>, // parent folder of every song
     view: Vec<usize>, // indices into songs after filter + sort
     rows: Vec<Row>,   // what the library list shows (songs, or folders + songs in the Directory tab)
@@ -1640,6 +1648,7 @@ impl App {
             hay: vec![],
             title_ord: Arc::new(vec![]),
             grp: std::sync::Mutex::new(vec![]),
+            menu_ls: std::sync::Mutex::new(None),
             sdir: vec![],
             view: vec![],
             rows: vec![],
@@ -1896,6 +1905,7 @@ impl App {
         // Title order and group rows depend only on the songs: built here, not on every search key
         self.title_ord = Arc::new(qsort::order(&self.songs, QSort::Title, false, &self.stats, &self.added));
         self.grp.lock().unwrap_or_else(|e| e.into_inner()).clear();
+        *self.menu_ls.lock().unwrap_or_else(|e| e.into_inner()) = None;
         crate::roman::set_japanese(&self.songs);
         self.sdir = self.songs.iter().map(|s| Path::new(&s.path).parent().map(|p| p.to_string_lossy().into_owned()).unwrap_or_default()).collect();
         {
@@ -2384,6 +2394,23 @@ impl App {
             Tab::Years => "No year".into(),
             _ => "No genre".into(),
         }
+    }
+
+    /// Songs behind a folder / group / playlist row, for the menu of that row. The menu code runs at every frame while the menu is open, and
+    /// the list costs a pass over the whole library: it is made once and reused while frames follow each other within half a second.
+    /// (A gap longer than that, or another row, or a reload of the library: made again, so edits made meanwhile are seen.)
+    fn menu_songs(&self, now: f64, tab: Tab, grouped: bool, path: &str, recursive: bool) -> Arc<Vec<Arc<Song>>> {
+        let key = (tab, grouped, path.to_string(), recursive, self.songs.len());
+        let mut g = self.menu_ls.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(m) = g.as_mut() {
+            if m.key == key && now - m.seen < 0.5 {
+                m.seen = now;
+                return m.songs.clone();
+            }
+        }
+        let songs = Arc::new(if grouped { self.group_songs(tab, path) } else { self.folder_songs(path, recursive) });
+        *g = Some(MenuLs { key, seen: now, songs: songs.clone() });
+        songs
     }
 
     /// Songs of one group, in the order the HTML shows them (album: track order; artist: album then track; genre: artist, album, track).
@@ -4568,7 +4595,7 @@ impl eframe::App for App {
                             egui::Popup::menu(&mb).align(egui::RectAlign::BOTTOM_END).gap(4.0).show(|ui| {
                                 menu_style(ui, 210.0);
                                 if let Some(k) = self.group.clone() {
-                                    pl_menu(ui, &k, self.pins.contains(&format!("p:{}", self.pl_name_of(&k))), self.pl_songs(&k).len(), &mut pl_out);
+                                    pl_menu(ui, &k, self.pins.contains(&format!("p:{}", self.pl_name_of(&k))), self.menu_songs(ui.input(|i| i.time), Tab::Playlists, true, &k, false).len(), &mut pl_out);
                                 }
                             });
                         }
@@ -4811,7 +4838,7 @@ impl eframe::App for App {
                             let mut menu = |ui: &mut egui::Ui| {
                                 menu_style(ui, 210.0);
                                 if tab_now == Tab::Playlists && grouped_tab {
-                                    pl_menu(ui, &f.path, self.pins.contains(&format!("p:{}", self.pl_name_of(&f.path))), self.pl_songs(&f.path).len(), &mut pl_out);
+                                    pl_menu(ui, &f.path, self.pins.contains(&format!("p:{}", self.pl_name_of(&f.path))), self.menu_songs(ui.input(|i| i.time), Tab::Playlists, true, &f.path, false).len(), &mut pl_out);
                                     return;
                                 }
                                 if mitem(ui, Some(ph::PLAY), "Play", false).clicked() {
@@ -4881,11 +4908,11 @@ impl eframe::App for App {
                                         ui.close();
                                     }
                                 }
-                                let ls = if grouped_tab { self.group_songs(tab_now, &f.path) } else { self.folder_songs(&f.path, f.recursive) };
+                                let ls = self.menu_songs(ui.input(|i| i.time), tab_now, grouped_tab, &f.path, f.recursive);
                                 if !ls.is_empty() {
                                     msep(ui);
                                     if mitem(ui, Some(ph::LRCDL), if ls.len() == 1 { "Find lyrics online\u{2026}" } else { "Fetch lyrics from web" }, false).clicked() {
-                                        ly_req.push(ls);
+                                        ly_req.push(ls.to_vec());
                                         ui.close();
                                     }
                                 }
