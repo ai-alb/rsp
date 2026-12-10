@@ -266,19 +266,6 @@ pub fn read_tags(path: &Path) -> Result<Tags, Fail> {
     } else if magic.starts_with(b"OggS") {
         ogg(&mut r, &mut res)?;
     }
-    // ID3v1, in the last 128 bytes
-    if res.title.is_empty() && res.artist.is_empty() && res.album.is_empty() && size >= 128 {
-        let t = r.get(size - 128, 128, true)?;
-        if t.len() == 128 && t.starts_with(b"TAG") {
-            let f = |a: usize, b: usize| trim(latin(&t[a..b]).split('\0').next().unwrap_or(""));
-            res.title = f(3, 33);
-            res.artist = f(33, 63);
-            res.album = f(63, 93);
-            if res.genre.is_empty() && t[127] != 255 {
-                res.genre = GENRES.get(t[127] as usize).copied().unwrap_or("").to_string();
-            }
-        }
-    }
     Ok(res)
 }
 
