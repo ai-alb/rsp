@@ -138,7 +138,11 @@ impl App {
 
     /// Scans only `folders` (the HTML "Rescan folder": a root or any folder below it); songs outside them are left alone.
     fn start_scan_of(&mut self, ctx: &egui::Context, folders: Vec<String>, force: bool) {
-        if self.scan_rx.is_some() || folders.is_empty() {
+        if self.scan_rx.is_some() {
+            self.say("A scan is already running"); // R253: the click did nothing before, with no word why
+            return;
+        }
+        if folders.is_empty() {
             return;
         }
         if force {

@@ -360,11 +360,15 @@ impl App {
                         if a == 5 {
                             // "Open album art with...": a program chosen now, for this time only (the saved viewer stays)
                             if let Some(v) = rfd::FileDialog::new().add_filter("Program", &["exe"]).pick_file() {
-                                let _ = std::process::Command::new(v).arg(&f).spawn();
+                                if std::process::Command::new(v).arg(&f).spawn().is_err() {
+                                    self.say("Could not start that program"); // R300
+                                }
                             }
                         } else {
                             open_image(&f, &self.viewer);
                         }
+                    } else {
+                        self.say("Could not write the cover file"); // R300: a viewer may still hold the old file open
                     }
                 }
                 None => self.say("This song has no album art"),

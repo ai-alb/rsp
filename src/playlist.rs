@@ -236,6 +236,7 @@ impl App {
         let nm = nm.trim();
         let Some(pi) = self.pl_find(id) else { return };
         if nm.is_empty() {
+            self.say("Playlist name is empty"); // R291: the dialog is closed already, say why nothing changed
             return;
         }
         // HTML renamePlaylist: a pin follows the new name
