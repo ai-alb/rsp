@@ -186,10 +186,12 @@ impl App {
         let pos: f64 = db::get_setting(&self.db, "queue_pos").and_then(|v| v.parse().ok()).unwrap_or(0.0);
         self.queue = q;
         if let Some(i) = self.queue.iter().position(|s| s.path == cur_path) {
-            if let Some(e) = &self.engine {
-                e.load(&cur_path, pos, false);
-                self.cur = Some(i);
+            match &self.engine {
+                Some(e) => e.load(&cur_path, pos, false),
+                // no output device yet: the reconnect loop loads the song at this spot once one appears (R301, R327)
+                None => self.engine_lost = Some((pos, false)),
             }
+            self.cur = Some(i);
         }
     }
 

@@ -226,6 +226,9 @@ impl App {
         app.ly.tl_on = db::get_setting(&app.db, "lytr").as_deref() != Some("0");
         app.reload_songs();
         app.restore_queue();
+        if app.engine.is_none() && app.engine_lost.is_none() {
+            app.engine_lost = Some((0.0, false)); // no output device at start: keep checking for one (R327)
+        }
         if !app.folders.is_empty() {
             app.start_scan(&cc.egui_ctx, false);
         }

@@ -53,10 +53,20 @@ impl App {
     }
 
     fn play_index_ex(&mut self, i: usize, play: bool) {
-        if let (Some(e), Some(s)) = (&self.engine, self.queue.get(i)) {
-            e.load(&s.path, 0.0, play);
-            self.now_playing(i);
+        if i >= self.queue.len() {
+            return;
         }
+        match &self.engine {
+            Some(e) => e.load(&self.queue[i].path, 0.0, play),
+            None => {
+                // no output device: the song is still the current one and starts when a device appears (R328)
+                self.engine_lost = Some((0.0, play));
+                if play {
+                    self.say("No audio output device. The song starts when one is connected");
+                }
+            }
+        }
+        self.now_playing(i);
     }
 
     /// Everything a song change does apart from the audio.
@@ -309,11 +319,20 @@ impl App {
     }
 
     fn toggle_play(&mut self) {
-        if let Some(e) = &self.engine {
-            if self.cur.is_some() {
-                e.set_playing(!e.is_playing());
-            } else if let Some(ri) = self.rows.iter().position(|r| matches!(r, Row::Song(_))) {
+        if self.cur.is_none() {
+            if let Some(ri) = self.rows.iter().position(|r| matches!(r, Row::Song(_))) {
                 self.play_from_rows(ri);
+            }
+            return;
+        }
+        match &self.engine {
+            Some(e) => e.set_playing(!e.is_playing()),
+            // no output device: flip what happens when one appears (R328)
+            None => {
+                if let Some((pos, playing)) = self.engine_lost {
+                    self.engine_lost = Some((pos, !playing));
+                    self.say(if playing { "Paused" } else { "No audio output device. The song starts when one is connected" });
+                }
             }
         }
     }
