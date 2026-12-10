@@ -29,8 +29,6 @@ pub struct Cand {
     pub instr: bool,
     pub synced: String,
     pub plain: String,
-    /// NetEase `tlyric`: human translation, timed like `synced` (empty = none).
-    pub trans: String,
     pub src: &'static str,
 }
 
@@ -180,7 +178,6 @@ fn lrclib_cand(x: &Value) -> Option<Cand> {
         instr: x["instrumental"].as_bool().unwrap_or(false),
         synced: sv(&x["syncedLyrics"]),
         plain: sv(&x["plainLyrics"]),
-        trans: String::new(),
         src: "LRCLIB",
     })
 }
@@ -332,7 +329,6 @@ fn mxm_search(title: &str, artist: &str, _album: &str, _duration: u32, free: &st
             instr: t.instr,
             synced: t.synced.trim().to_string(),
             plain: strip_stars(&t.plain),
-            trans: String::new(),
             src: "Musixmatch",
         })
         .collect())
@@ -380,11 +376,9 @@ fn ne_search(title: &str, artist: &str, free: &str) -> Result<Vec<Cand>, String>
     let one = |s: &Value| -> Option<Cand> {
         let id = idstr(&s["id"]);
         let mut txt = String::new();
-        let mut tl = String::new();
         for url in ["api/song/lyric?lv=-1&kv=-1&tv=-1&id=", "api/song/lyric?lv=1&kv=1&tv=-1&id=", "api/song/lyric/v1?lv=-1&kv=-1&tv=-1&rv=-1&yv=-1&id="] {
             let ly = http_json(&format!("{NE}{url}{id}"), None, &[("Referer", NE), ("Cookie", "appver=2.0.2; os=pc")]).ok();
             txt = ly.as_ref().and_then(|v| v.pointer("/lrc/lyric")).and_then(|v| v.as_str()).unwrap_or("").trim().to_string();
-            tl = ly.as_ref().and_then(|v| v.pointer("/tlyric/lyric")).and_then(|v| v.as_str()).unwrap_or("").trim().to_string();
             if !txt.is_empty() {
                 break;
             }
@@ -405,7 +399,6 @@ fn ne_search(title: &str, artist: &str, free: &str) -> Result<Vec<Cand>, String>
             instr: false,
             synced: if timed { txt.clone() } else { String::new() },
             plain: if timed { String::new() } else { txt },
-            trans: if timed { tl } else { String::new() },
             src: "NetEase",
         })
     };

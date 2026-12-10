@@ -76,11 +76,11 @@ fn schema(c: &Connection) -> rusqlite::Result<()> {
          CREATE TABLE IF NOT EXISTS playlists(id INTEGER PRIMARY KEY, name TEXT NOT NULL);
          CREATE TABLE IF NOT EXISTS pl_items(pl INTEGER NOT NULL, pos INTEGER NOT NULL, path TEXT NOT NULL, PRIMARY KEY(pl, pos));
          CREATE TABLE IF NOT EXISTS quality(path TEXT PRIMARY KEY, size INTEGER, mtime INTEGER, headline TEXT, detail TEXT, flag INTEGER);
-         CREATE TABLE IF NOT EXISTS trans(src TEXT PRIMARY KEY, out TEXT NOT NULL);
          DROP TABLE IF EXISTS roman;
          DROP TABLE IF EXISTS names_miss;
          DROP TABLE IF EXISTS official;
-         DROP TABLE IF EXISTS offsrc;",
+         DROP TABLE IF EXISTS offsrc;
+         DROP TABLE IF EXISTS trans;",
     )?;
     // older databases have no year column: add it and mark every song as changed so the next scan reads the year tags
     if c.execute("ALTER TABLE songs ADD COLUMN year TEXT NOT NULL DEFAULT ''", []).is_ok() {
@@ -239,32 +239,6 @@ pub fn get_setting(c: &Connection, k: &str) -> Option<String> {
 
 pub fn set_setting(c: &Connection, k: &str, v: &str) {
     let _ = c.execute("INSERT OR REPLACE INTO settings(k,v) VALUES(?1,?2)", params![k, v]);
-}
-
-/// Cached English translations of titles and album names: original text -> English.
-pub fn trans_load(c: &Connection) -> HashMap<String, String> {
-    let Ok(mut st) = c.prepare("SELECT src,out FROM trans") else { return HashMap::new() };
-    st.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?))).map(|it| it.flatten().collect()).unwrap_or_default()
-}
-
-pub fn trans_put_many(c: &Connection, items: &[(String, String)]) {
-    let Ok(tx) = c.unchecked_transaction() else { return };
-    for (src, out) in items {
-        let _ = tx.execute("INSERT OR REPLACE INTO trans(src,out) VALUES(?1,?2)", params![src, out]);
-    }
-    let _ = tx.commit();
-}
-
-pub fn trans_del_many(c: &Connection, srcs: &[String]) {
-    let Ok(tx) = c.unchecked_transaction() else { return };
-    for s in srcs {
-        let _ = tx.execute("DELETE FROM trans WHERE src=?1", params![s]);
-    }
-    let _ = tx.commit();
-}
-
-pub fn trans_clear(c: &Connection) {
-    let _ = c.execute("DELETE FROM trans", []);
 }
 
 /// Pins ("t:<song path>", "d:<folder path>") and favourites (song paths).

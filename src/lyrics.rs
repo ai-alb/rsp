@@ -7,7 +7,7 @@ use std::path::Path;
 pub struct Doc {
     pub synced: Vec<(f64, String)>,
     pub plain: Vec<String>,
-    /// Translation of each synced line (same index, empty = none). Filled by `attach`.
+    /// Translation of each synced line (same index, empty = none). Filled by `attach` from `<song>.tl.lrc`.
     pub trans: Vec<String>,
 }
 
@@ -333,10 +333,8 @@ pub struct State {
     pub wheel_acc: f32,               // wheel over the switch pills
     pub wheel_dir: f32,
     pub wheel_lock: f64,
-    pub tl: Vec<Option<String>>,      // English line under each lyric line, asked when something changed or 4 times a second, not every frame
-    pub tl_t: f64,                    // time of the last ask
+    pub tl_on: bool,                  // English line under each lyric line that has one in `doc.trans` (menu, setting `lytr`)
     pub tl_wait: Option<std::time::Instant>, // `Paste translation` asked the clipboard, the answer arrives as a paste event
-    pub tl_key: (usize, bool, bool, bool, u32), // line count, lyrics / NetEase / context switches, `trans::rev` of the last ask
 }
 
 impl State {
@@ -365,10 +363,8 @@ impl State {
             wheel_acc: 0.0,
             wheel_dir: 0.0,
             wheel_lock: 0.0,
-            tl: vec![],
-            tl_t: -10.0,
+            tl_on: true,
             tl_wait: None,
-            tl_key: (0, false, false, false, 0),
         }
     }
 }

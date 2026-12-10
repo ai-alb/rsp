@@ -389,7 +389,6 @@ include!("details.rs");
 include!("arted.rs");
 include!("taged.rs");
 include!("tlpick.rs");
-include!("romui.rs");
 include!("winmove.rs");
 include!("movemute.rs");
 include!("full.rs");
@@ -478,13 +477,6 @@ impl eframe::App for App {
             self.reload_songs_bg(ctx, was, known);
         }
         if let Some(m) = crate::art::take_msg() {
-            self.say(&m);
-        }
-        let fresh = crate::trans::take_fresh();
-        if !fresh.is_empty() {
-            db::trans_put_many(&self.db, &fresh);
-        }
-        if let Some(m) = crate::trans::take_msg() {
             self.say(&m);
         }
         // playback events

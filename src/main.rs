@@ -25,7 +25,6 @@ mod fx;
 mod icons;
 mod piclen;
 mod resamp;
-mod trans;
 mod keymap;
 mod scan;
 mod scroll;

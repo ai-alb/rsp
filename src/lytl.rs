@@ -78,8 +78,8 @@ impl App {
         }
         self.ly_store_tl(&path, &out);
         self.ly_reload();
-        if !crate::trans::lyrics_on() {
-            crate::trans::set_lyrics(true); // the lines would not show otherwise
+        if !self.ly.tl_on {
+            self.ly.tl_on = true; // the lines would not show otherwise
             self.put("lytr", "1");
         }
         Ok(hit)
@@ -115,5 +115,13 @@ impl App {
         if let Ok(n) = self.ly_tl_apply(&text) {
             self.say(&format!("Translation saved: {n} lines"));
         }
+    }
+
+    /// Menu: the English line under each lyric line on / off.
+    fn ly_tl_toggle(&mut self, ctx: &egui::Context) {
+        self.ly.tl_on = !self.ly.tl_on;
+        self.put("lytr", if self.ly.tl_on { "1" } else { "0" });
+        self.say(if self.ly.tl_on { "Lyrics: English line under each line on" } else { "Lyrics: English line under each line off" });
+        ctx.request_repaint();
     }
 }

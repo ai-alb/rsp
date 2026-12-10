@@ -166,14 +166,6 @@ fn lyp_item(ui: &mut egui::Ui, c: &crate::lysearch::Cand, sel: bool, dur: u32, t
     p.rect_filled(tr, tag_h / 2.0, tbg.gamma_multiply(k));
     p.galley(egui::pos2(tr.left() + 7.0, tr.center().y - tg.size().y / 2.0), tg, tfg.gamma_multiply(k));
     x = tr.right() + 7.0;
-    if kind == "Synced" && !c.trans.trim().is_empty() {
-        // NetEase human translation (timed like the lyrics): shown under the lyric lines when O is on
-        let g2 = p.layout_no_wrap("Translation".to_string(), ft.clone(), ACCENT.gamma_multiply(k));
-        let r2 = egui::Rect::from_min_size(egui::pos2(x, y2), egui::vec2(g2.size().x + 14.0, tag_h));
-        p.rect_filled(r2, tag_h / 2.0, egui::Color32::from_rgba_unmultiplied(30, 215, 96, 46).gamma_multiply(k));
-        p.galley(egui::pos2(r2.left() + 7.0, r2.center().y - g2.size().y / 2.0), g2, ACCENT.gamma_multiply(k));
-        x = r2.right() + 7.0;
-    }
     let mut s = format!("{} \u{b7} ", c.src);
     if !c.album.is_empty() {
         s.push_str(&format!("{} \u{b7} ", c.album));
@@ -201,12 +193,11 @@ fn lyp_item(ui: &mut egui::Ui, c: &crate::lysearch::Cand, sel: bool, dur: u32, t
     resp
 }
 
-/// The picked candidate as the dialog draws it: kind, whether it has lyrics, whether it has a translation, instrumental flag.
+/// The picked candidate as the dialog draws it: kind, whether it has lyrics, instrumental flag.
 #[derive(Clone, Copy)]
 struct LySel {
     kind: &'static str,
     has_text: bool,
-    has_trans: bool,
     instr: bool,
 }
 
@@ -294,9 +285,8 @@ impl App {
             return false;
         }
         let kind = if syn.is_empty() { "Lyrics (not synced)" } else { "Synced lyrics" };
-        // translation first: `ly_store` refreshes the pane. Not synced = no translation (lines would not match).
-        let tl = if syn.is_empty() { String::new() } else { c.trans.trim().to_string() };
-        self.ly_store_tl(&p.path, &tl);
+        // the old translation belongs to the old lyrics (its lines would not match): removed before `ly_store` refreshes the pane
+        self.ly_store_tl(&p.path, "");
         self.ly_store(&p.path, &text, kind);
         true
     }
@@ -353,7 +343,7 @@ impl App {
         let mut act: Option<LyAct> = None;
         let to_sel = std::mem::take(&mut p.to_sel);
         // what the dialog needs of the picked candidate, four small values: not a clone of its whole lyrics text every frame
-        let sel_cand = p.cands.get(p.sel).map(|c| LySel { kind: c.kind(), has_text: !c.synced.trim().is_empty() || !c.plain.trim().is_empty(), has_trans: !c.trans.trim().is_empty(), instr: c.instr });
+        let sel_cand = p.cands.get(p.sel).map(|c| LySel { kind: c.kind(), has_text: !c.synced.trim().is_empty() || !c.plain.trim().is_empty(), instr: c.instr });
         let list = matches!(p.body, LyBody::List);
         let can_save = list && sel_cand.is_some_and(|c| c.has_text);
 
@@ -478,9 +468,6 @@ impl App {
                     let mut t = ty.to_string();
                     if n > 0 {
                         t.push_str(&format!(" \u{b7} {n} lines"));
-                    }
-                    if n > 0 && c.has_trans {
-                        t.push_str(" \u{b7} with translation");
                     }
                     t.push_str(" \u{b7} ");
                     t.push_str(if n > 0 {
