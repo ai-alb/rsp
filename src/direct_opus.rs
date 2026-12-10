@@ -10,6 +10,9 @@ use std::path::Path;
 const B64: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
 const PIC_KEY: &[u8] = b"METADATA_BLOCK_PICTURE";
 
+/// Longest tag packet read into RAM by the direct Opus write (R191).
+const TAG_PACKET_MAX: usize = 64 << 20;
+
 fn b64_encode(data: &[u8]) -> String {
     let mut s = String::with_capacity((data.len() + 2) / 3 * 4);
     for ch in data.chunks(3) {
@@ -303,6 +306,9 @@ pub fn write_opus(path: &Path, tmp: &Path, cover: &Prepared) -> Result<(), Strin
             first_seq = p.seq;
         }
         old.extend_from_slice(&raw[p.body..p.end]);
+        if old.len() > TAG_PACKET_MAX {
+            return Err("the tag packet is over 64 MB".into()); // hostile file: no more RAM (R191), the caller falls back to the lofty write
+        }
         n_old += 1;
         last_granule = p.granule;
         if let Some(i) = p.segs.iter().position(|&s| s < 255) {

@@ -35,7 +35,7 @@ fn children(d: &[u8], s: usize, e: usize) -> Result<Vec<Bx>, String> {
             }
             n => (8usize, n),
         };
-        if size < hdr as u64 || p as u64 + size > e as u64 {
+        if size < hdr as u64 || size > (e - p) as u64 { // no `p + size`: a 64-bit size near u64::MAX wrapped (R190)
             return Err("a box runs past its parent".into());
         }
         v.push(Bx { ty, s: p, hdr, e: p + size as usize });
@@ -70,7 +70,7 @@ fn top_level(f: &mut std::fs::File, flen: u64) -> Result<Vec<Bx>, String> {
             }
             n => (8usize, n),
         };
-        if size < hdr as u64 || p + size > flen {
+        if size < hdr as u64 || size > flen - p { // same, no wrap (R190)
             return Err("a box runs past its parent".into());
         }
         v.push(Bx { ty, s: p as usize, hdr, e: (p + size) as usize });
