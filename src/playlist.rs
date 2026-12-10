@@ -180,10 +180,14 @@ impl App {
             .collect()
     }
 
-    fn pl_save(&self, id: i64) {
-        if let Some(i) = self.pl_find(id) {
-            db::save_playlist_items(&self.db, id, &self.playlists[i].keys);
+    /// False when the write failed (R237): the status line says so and the list on disk stays as it was.
+    fn pl_save(&mut self, id: i64) -> bool {
+        let Some(i) = self.pl_find(id) else { return true };
+        if db::save_playlist_items(&self.db, id, &self.playlists[i].keys) {
+            return true;
         }
+        self.say("Could not save the playlist (database busy). It is unchanged on disk.");
+        false
     }
 
     fn pl_refresh(&mut self) {
@@ -192,13 +196,17 @@ impl App {
         }
     }
 
-    fn pl_new(&mut self, name: &str) -> i64 {
+    /// None when the database refused the new playlist (R238); the status line says so.
+    fn pl_new(&mut self, name: &str) -> Option<i64> {
         let nm = name.trim();
         let nm = if nm.is_empty() { format!("Playlist {}", self.playlists.len() + 1) } else { nm.to_string() };
-        let id = db::new_playlist(&self.db, &nm);
+        let Some(id) = db::new_playlist(&self.db, &nm) else {
+            self.say("Could not create the playlist (database busy).");
+            return None;
+        };
         self.playlists.push(Playlist { id, name: nm, keys: vec![] });
         self.pl_refresh();
-        id
+        Some(id)
     }
 
     /// HTML addToPlaylist: songs already in the playlist are skipped.
@@ -213,9 +221,12 @@ impl App {
             }
         }
         let name = self.playlists[pi].name.clone();
+        let saved = n == 0 || self.pl_save(id);
         if n > 0 {
-            self.pl_save(id);
             self.pl_refresh();
+        }
+        if !saved {
+            return; // pl_save has said why
         }
         let msg = if n > 0 { format!("Added {} to \u{201c}{}\u{201d}", plural(n), name) } else { format!("Already in \u{201c}{name}\u{201d}") };
         self.say(&msg);
@@ -243,7 +254,7 @@ impl App {
     fn pl_delete(&mut self, id: i64) {
         let Some(pi) = self.pl_find(id) else { return };
         let p = self.playlists.remove(pi);
-        db::delete_playlist(&self.db, id);
+        let gone = db::delete_playlist(&self.db, id);
         // the pin of a deleted playlist goes too (a new playlist with the same name must not start pinned)
         let pk = format!("p:{}", p.name);
         if self.pins.contains(&pk) && !self.playlists.iter().any(|q| q.name == p.name) {
@@ -258,7 +269,11 @@ impl App {
             self.nav_gen = self.nav_gen.wrapping_add(1);
         }
         self.pl_refresh();
-        self.say(&format!("Deleted \u{201c}{}\u{201d}", p.name));
+        if gone {
+            self.say(&format!("Deleted \u{201c}{}\u{201d}", p.name));
+        } else {
+            self.say(&format!("Could not delete \u{201c}{}\u{201d} on disk (database busy). It comes back at restart.", p.name));
+        }
     }
 
     fn pl_remove(&mut self, id: i64, path: &str) {
@@ -266,8 +281,11 @@ impl App {
         let Some(i) = self.playlists[pi].keys.iter().position(|k| k == path) else { return };
         self.playlists[pi].keys.remove(i);
         let name = self.playlists[pi].name.clone();
-        self.pl_save(id);
+        let saved = self.pl_save(id);
         self.pl_refresh();
+        if !saved {
+            return; // pl_save has said why
+        }
         self.say(&format!("Removed from \u{201c}{name}\u{201d}"));
     }
 
@@ -501,7 +519,7 @@ impl App {
                 self.pl_pop = Some(pop);
             }
             Some(PlAct::Create(name, kind)) => {
-                let id = self.pl_new(&name);
+                let Some(id) = self.pl_new(&name) else { return };
                 if kind == NameKind::NewAdd {
                     self.pl_add(id, &pop.songs);
                     if qsel {

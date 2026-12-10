@@ -300,28 +300,39 @@ pub fn load_playlists(c: &Connection) -> Vec<(i64, String, Vec<String>)> {
         .collect()
 }
 
-pub fn new_playlist(c: &Connection, name: &str) -> i64 {
-    let _ = c.execute("INSERT INTO playlists(name) VALUES(?1)", params![name]);
-    c.last_insert_rowid()
+/// None when the insert failed (R238): `last_insert_rowid` would then be a row of another table or another playlist.
+pub fn new_playlist(c: &Connection, name: &str) -> Option<i64> {
+    c.execute("INSERT INTO playlists(name) VALUES(?1)", params![name]).ok()?;
+    Some(c.last_insert_rowid())
 }
 
 pub fn rename_playlist(c: &Connection, id: i64, name: &str) {
     let _ = c.execute("UPDATE playlists SET name=?2 WHERE id=?1", params![id, name]);
 }
 
-pub fn delete_playlist(c: &Connection, id: i64) {
-    let _ = c.execute("DELETE FROM playlists WHERE id=?1", params![id]);
-    let _ = c.execute("DELETE FROM pl_items WHERE pl=?1", params![id]);
+/// One transaction: both deletes or none (R237). False when it failed.
+pub fn delete_playlist(c: &Connection, id: i64) -> bool {
+    let run = || -> rusqlite::Result<()> {
+        let tx = c.unchecked_transaction()?;
+        tx.execute("DELETE FROM playlists WHERE id=?1", params![id])?;
+        tx.execute("DELETE FROM pl_items WHERE pl=?1", params![id])?;
+        tx.commit()
+    };
+    run().is_ok()
 }
 
-/// Rewrites the song list of one playlist.
-pub fn save_playlist_items(c: &Connection, id: i64, keys: &[String]) {
-    let Ok(tx) = c.unchecked_transaction() else { return };
-    let _ = tx.execute("DELETE FROM pl_items WHERE pl=?1", params![id]);
-    for (i, k) in keys.iter().enumerate() {
-        let _ = tx.execute("INSERT INTO pl_items(pl,pos,path) VALUES(?1,?2,?3)", params![id, i as i64, k]);
-    }
-    let _ = tx.commit();
+/// Rewrites the song list of one playlist. Commits only when every statement worked (a dropped transaction rolls back), so a busy
+/// database never leaves an old head with a new tail (R237). False when it failed.
+pub fn save_playlist_items(c: &Connection, id: i64, keys: &[String]) -> bool {
+    let run = || -> rusqlite::Result<()> {
+        let tx = c.unchecked_transaction()?;
+        tx.execute("DELETE FROM pl_items WHERE pl=?1", params![id])?;
+        for (i, k) in keys.iter().enumerate() {
+            tx.execute("INSERT INTO pl_items(pl,pos,path) VALUES(?1,?2,?3)", params![id, i as i64, k])?;
+        }
+        tx.commit()
+    };
+    run().is_ok()
 }
 
 /// Cached quality verdict of Song details (headline, detail, flag); valid only while size and mtime still match.
