@@ -12,328 +12,18 @@ impl App {
         let none = egui::Color32::TRANSPARENT;
         let ink = MUTED;
         let mut remove: Option<String> = None;
-        ui.horizontal(|ui| {
-            ui.set_height(32.0);
-            ui.add_space(8.0);
-            ui.spacing_mut().item_spacing.x = 10.0;
-            ui.add(icons::image("lib", 24.0, MUTED));
-            ui.label(egui::RichText::new("Your Library").family(egui::FontFamily::Name("bold".into())).size(16.0).color(MUTED));
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                ui.spacing_mut().item_spacing.x = 2.0;
-                if phone {
-                    ui.add_space(WIN_BTNS_W + 10.0); // clear gap to the window buttons
-                }
-                let add_btn = circ(ui, ph::PLUS, MUTED, "Add music");
-                egui::Popup::menu(&add_btn).align(egui::RectAlign::BOTTOM_END).gap(6.0).close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside).show(|ui| {
-                    menu_style(ui, 250.0);
-                    if mitem(ui, Some(ph::FOLDER), "Add folder", false).clicked() {
-                        self.add_folder_dialog(ctx);
-                    }
-                    if mitem(ui, Some(ph::ARROWS_CLOCKWISE), "Rescan library", false).tip("Read new and changed files").clicked() && idle {
-                        self.start_scan(ctx, false);
-                    }
-                    if mitem(ui, Some(ph::LRCDL), if self.ly_job.is_some() { "Stop fetching lyrics" } else { "Fetch missing lyrics from web" }, false).tip("Look up synced lyrics on lrclib.net for songs that have none").clicked() {
-                        let all = self.songs.clone();
-                        self.ly_fetch_many(ctx, all);
-                    }
-                    let cq = match self.cover_q {
-                        1 => "640 px",
-                        2 => "1200 px",
-                        _ => "Auto",
-                    };
-                    if mitem(ui, Some("svg:img"), &format!("Cover quality: {cq}"), false).tip("Now Playing cover: Auto = 1200 px when the cover on screen is bigger than 640 px, then 640 px only, then always 1200 px").clicked() {
-                        self.cover_q = (self.cover_q + 1) % 3;
-                        self.put("cover_q", match self.cover_q { 1 => "640", 2 => "1200", _ => "auto" });
-                        self.art_hi_t = None;
-                    }
-                    let zt = format!("Text size: {} %", (self.zoom * 100.0).round());
-                    if mitem(ui, Some("svg:img"), &zt, false).tip("Click: next size, after the largest back to 80 %. Also Ctrl + / Ctrl - and Ctrl 0 (100 %)").clicked() {
-                        let i = ZSTEPS.iter().position(|s| (*s - self.zoom).abs() < 0.001).unwrap_or(2);
-                        self.zoom_set(ctx, ZSTEPS[(i + 1) % ZSTEPS.len()]);
-                    }
-                    let vn = Path::new(&self.viewer).file_stem().map(|n| n.to_string_lossy().into_owned()).filter(|_| !self.viewer.is_empty());
-                    if mitem(ui, Some("svg:img"), &format!("Image viewer: {}", vn.as_deref().unwrap_or("not set")), false).tip("Program that opens \"Open album art\" (e.g. JPEGView.exe). Not set = Edge / browser / Paint").clicked() {
-                        self.pick_viewer();
-                    }
-                    if mitem(ui, Some(ph::EDIT), "Keyboard shortcuts", false).tip("Show the shortcuts and change them (also: ?)").clicked() {
-                        self.help_open = true;
-                        ui.close();
-                    }
-                    if mitem(ui, Some("svg:img"), "Lyrics: English translation", self.ly.tl_on).tip("Show a small English line under each lyric line when the song has a translation (Copy for LLM / Paste translation in the lyrics pane)").clicked() {
-                        self.ly_tl_toggle(ctx);
-                    }
-                    if mitem(ui, Some(ph::TRASH), "Rebuild database", false).tip("Forget all stored tags and covers and read every file again").clicked() && idle {
-                        self.start_scan(ctx, true);
-                    }
-                    msep(ui);
-                    mhead(ui, "Library folders");
-                    if self.folders.is_empty() {
-                        mitem(ui, None, "No folders yet", false);
-                    }
-                    for f in &self.folders {
-                        let (_, x) = mitem_x(ui, Some(ph::FOLDER), f, false, Some(ph::X));
-                        if x {
-                            remove = Some(f.clone());
-                        }
-                    }
-                });
-                if circ_spin(ui, "Rescan", self.scan_rx.is_some()).clicked() && idle {
-                    self.start_scan(ctx, false);
-                }
-                // HTML #namebtn and #cmpb (right to left here: grid, tag, +)
-                let f = self.eff_file();
-                let tip = if f { "Showing file names \u{2013} click to show tag titles (A)" } else { "Showing tag titles \u{2013} click to show file names (A)" };
-                if circ_toggle(ui, if f { "svg:file" } else { "svg:tag" }, f, ac, tip) {
-                    self.toggle_name_mode();
-                }
-                let tip = if self.compact { "Compact mode is on: click for normal mode (C)" } else { "Normal mode: click for compact mode, symbols only (C)" };
-                if circ_toggle(ui, "svg:grid", self.compact, ac, tip) {
-                    self.toggle_compact();
-                }
-            });
-        });
+        self.lib_head(ui, ctx, phone, idle, ac, &mut remove);
         if !self.engine_err.is_empty() {
             ui.colored_label(egui::Color32::LIGHT_RED, format!("Audio unavailable: {}", self.engine_err));
         }
         ui.add_space(12.0);
-        let tab_row = ui.horizontal(|ui| {
-            ui.add_space(8.0);
-            ui.spacing_mut().item_spacing.x = 8.0;
-            let mut pick: Option<Tab> = None;
-            let words = !self.compact;
-            let more_on = self.tab.in_more();
-            let more_label = if more_on { self.tab.label() } else { "More" };
-            // HTML fitTabs: tabs that do not fit go into the More menu; the current one, Linear / Tree and More stay,
-            // and the tabs nearest to the current one stay longest. User order: Songs sits left of Directory.
-            const ROW: [(Tab, &str); 4] = [(Tab::Songs, "Songs"), (Tab::Dir, "Directory"), (Tab::Pinned, "Pinned"), (Tab::Playlists, "Playlists")];
-            // place of each chip in the row (More sits between Pinned and Playlists); Playlists is hidden without playlists
-            const POS: [isize; 4] = [0, 1, 2, 4];
-            let pl_vis = !self.playlists.is_empty() || self.tab == Tab::Playlists;
-            let mut shown = [false; 4];
-            {
-                let avail = ui.available_width() - 8.0;
-                let w: Vec<f32> = ROW.iter().map(|(_, l)| if words { word_w(ui, l) + 24.0 } else { 40.0 }).collect();
-                let mut tot = if words { word_w(ui, more_label) + 44.0 } else { 62.0 };
-                if self.tab == Tab::Dir {
-                    tot += 2.0 * (8.0 + if words { 0.0 } else { 40.0 });
-                    if words {
-                        tot += word_w(ui, "Linear") + word_w(ui, "Tree") + 48.0;
-                    }
-                }
-                let act = ROW.iter().position(|(t, _)| *t == self.tab);
-                if let Some(i) = act {
-                    shown[i] = true;
-                    tot += w[i] + 8.0;
-                }
-                let ai = act.map_or(3, |i| POS[i]);
-                let mut rest: Vec<usize> = (0..4).filter(|i| Some(*i) != act && (*i < 3 || pl_vis)).collect();
-                rest.sort_by_key(|i| (POS[*i] - ai).abs());
-                for i in rest {
-                    if tot + 8.0 + w[i] <= avail {
-                        tot += 8.0 + w[i];
-                        shown[i] = true;
-                    }
-                }
-            }
-            if shown[0] && chip(ui, ph::PLAYLIST, self.tab == Tab::Songs, true, "Songs", words) {
-                pick = Some(Tab::Songs);
-            }
-            if shown[1] && chip(ui, ph::FOLDER, self.tab == Tab::Dir, true, "Directory", words) && self.tab != Tab::Dir {
-                self.tab = Tab::Dir;
-                self.dirty = true;
-                self.nav_gen = self.nav_gen.wrapping_add(1);
-                self.put("tab", "dir");
-            }
-            if self.tab == Tab::Dir {
-                for (m, icon, tip, key) in [(DirMode::Linear, ph::LIST, "Linear", "linear"), (DirMode::Tree, ph::TREE_STRUCTURE, "Tree", "tree")] {
-                    if chip(ui, icon, self.dir_mode == m, false, tip, words) && self.dir_mode != m {
-                        self.dir_mode = m;
-                        self.dirty = true;
-                        self.nav_gen = self.nav_gen.wrapping_add(1);
-                        self.put("dirmode", key);
-                    }
-                }
-            }
-            if shown[2] && chip(ui, ph::PIN, self.tab == Tab::Pinned, true, "Pinned", words) {
-                pick = Some(Tab::Pinned);
-            }
-            // More (HTML #morebtn): the lists under it; shows the chosen list's name while one is open
-            let more = more_chip(ui, more_on, more_label, if more_on { self.tab.icon() } else { ph::DOTS_THREE }, words);
-            egui::Popup::menu(&more).align(egui::RectAlign::BOTTOM_START).gap(6.0).show(|ui| {
-                menu_style(ui, 190.0);
-                for (i, (t, l)) in ROW.iter().enumerate() {
-                    if !shown[i] && (i < 3 || pl_vis) && mitem(ui, Some(t.icon()), l, false).clicked() {
-                        pick = Some(*t);
-                        ui.close();
-                    }
-                }
-                for (n, t) in [Tab::Albums, Tab::Artists, Tab::Genres, Tab::Years, Tab::RecentAdd, Tab::RecentPlay, Tab::Favs, Tab::MostPlayed, Tab::Unplayed].into_iter().enumerate() {
-                    if n == 4 {
-                        msep(ui);
-                    }
-                    if mitem(ui, Some(t.icon()), t.label(), self.tab == t).clicked() {
-                        pick = Some(t);
-                        ui.close();
-                    }
-                }
-            });
-            // Playlists chip (right of More): hidden while there are no playlists, unless it is the open tab
-            if pl_vis && shown[3] && chip(ui, ph::PLIST, self.tab == Tab::Playlists, true, "Playlists", words) {
-                pick = Some(Tab::Playlists);
-            }
-            if let Some(t) = pick {
-                self.set_tab(t);
-            }
-        });
-        // wheel over the tab row (48 px high) switches tab, cyclic, in the HTML's tab order; the search box is cleared (setTabNow)
-        let r = tab_row.response.rect;
-        let hit = egui::Rect::from_x_y_ranges(ui.max_rect().x_range(), (r.top() - 8.0)..=(r.bottom() + 8.0));
-        if ui.rect_contains_pointer(hit) {
-            let (events, now_ms) = ui.input(|i| (i.events.clone(), i.time * 1000.0));
-            for ev in events {
-                let egui::Event::MouseWheel { unit, delta, modifiers, .. } = ev else { continue };
-                if modifiers.ctrl {
-                    continue;
-                }
-                let d = if delta.x.abs() > delta.y.abs() { delta.x } else { delta.y };
-                let px = match unit {
-                    egui::MouseWheelUnit::Point => 1.0,
-                    egui::MouseWheelUnit::Line => 100.0,
-                    egui::MouseWheelUnit::Page => 300.0,
-                };
-                let steps = self.tab_wheel.step(-d * px, now_ms);
-                if steps != 0 {
-                    const ORDER: [Tab; 13] = TAB_ORDER;
-                    let at = ORDER.iter().position(|t| *t == self.tab).unwrap_or(0) as isize;
-                    let next = ORDER[(at + steps).rem_euclid(ORDER.len() as isize) as usize];
-                    if !self.search.is_empty() {
-                        self.search.clear();
-                        self.dirty = true;
-                    }
-                    self.set_tab(next);
-                }
-            }
-        }
+        self.lib_tabs(ui);
         ui.add_space(12.0);
         // #sw: padding 4 16 8, gap 6; the box takes what the 32 px circles leave
-        ui.horizontal(|ui| {
-            ui.add_space(8.0);
-            ui.spacing_mut().item_spacing.x = 6.0;
-            let sort_ci = if self.full_on() { None } else { self.sort_ctx() };
-            let pl_list = self.tab == Tab::Playlists && self.group.is_none() && !self.full_on();
-            let buttons = 1.0 + if sort_ci.is_some() { 1.0 } else { 0.0 } + if self.search.is_empty() { 0.0 } else { 1.0 } + if pl_list { 2.0 } else { 0.0 };
-            let w = (ui.available_width() - 8.0 - buttons * (32.0 + 6.0)).max(60.0); // HTML #sw: right padding 16
-            let r = ui.add(egui::TextEdit::singleline(&mut self.search).id_salt("lib_search").hint_text(match self.tab {
-                _ if self.full_search => "Search songs, albums, artists, genres, folders".to_string(),
-                Tab::Songs => "Search songs".to_string(),
-                Tab::Dir => "Search this folder".to_string(),
-                Tab::Pinned => "Search pinned items".to_string(),
-                t => format!("Search {}", t.label().to_lowercase()),
-            }).font(egui::FontId::proportional(13.6)).desired_width(w).margin(egui::Margin::symmetric(12, 8)));
-            if r.changed() {
-                self.dirty = true;
-                self.kb = None;
-            }
-            if std::mem::take(&mut self.focus_search) {
-                r.request_focus();
-            }
-            if !self.search.is_empty() && circ(ui, ph::X, MUTED, "Clear search").clicked() {
-                self.search.clear();
-                self.dirty = true;
-            }
-            // HTML #scope: Full search on / off
-            if circ_toggle(ui, ph::MAGNIFYING_GLASS, self.full_search, ac, "Full search: everything (Alt+F)") {
-                self.toggle_full();
-            }
-            if let Some(ci) = sort_ci {
-                let sort_btn = circ(ui, ph::FUNNEL_SIMPLE, MUTED, "Sort");
-                // HTML #smenu: stays open while you pick (checked item green + tick, "Descending" check item, no Ascending item)
-                egui::Popup::menu(&sort_btn).align(egui::RectAlign::BOTTOM_END).gap(6.0).close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside).show(|ui| {
-                    menu_style(ui, 190.0);
-                    mhead(ui, "Sort by");
-                    let list: &[(QSort, &str)] = match ci {
-                        0 => &qsort::SORTS,
-                        1 => &qsort::INFOLDER,
-                        _ => &qsort::FOLDERS,
-                    };
-                    let mut changed = false;
-                    for (k, n) in list {
-                        if mitem(ui, None, n, self.sorts[ci].0 == *k).clicked() {
-                            if self.sorts[ci].0 != *k {
-                                self.sorts[ci].1 = *k == QSort::Modified; // Date modified starts newest first, the others ascending
-                            }
-                            self.sorts[ci].0 = *k;
-                            changed = true;
-                        }
-                    }
-                    msep(ui);
-                    if mitem(ui, None, "Descending", self.sorts[ci].1).clicked() {
-                        self.sorts[ci].1 = !self.sorts[ci].1;
-                        changed = true;
-                    }
-                    if changed {
-                        self.save_sorts();
-                        self.dirty = true;
-                        self.lib_req = Some(0.0);
-                    }
-                });
-            }
-            if pl_list {
-                // playlist list: sort menu (created / name / song count) and New playlist
-                let sb = circ(ui, ph::FUNNEL_SIMPLE, MUTED, "Sort");
-                egui::Popup::menu(&sb).align(egui::RectAlign::BOTTOM_END).gap(6.0).close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside).show(|ui| {
-                    menu_style(ui, 190.0);
-                    mhead(ui, "Sort by");
-                    let mut changed = false;
-                    for (k, nm) in [(0u8, "Date created"), (1, "Name"), (2, "Song count")] {
-                        if mitem(ui, None, nm, self.pl_sort.0 == k).clicked() {
-                            if self.pl_sort.0 != k {
-                                self.pl_sort.1 = k == 2;
-                            }
-                            self.pl_sort.0 = k;
-                            changed = true;
-                        }
-                    }
-                    msep(ui);
-                    if mitem(ui, None, "Descending", self.pl_sort.1).clicked() {
-                        self.pl_sort.1 = !self.pl_sort.1;
-                        changed = true;
-                    }
-                    if changed {
-                        self.pl_sort_save();
-                        self.dirty = true;
-                        self.lib_req = Some(0.0);
-                    }
-                });
-                let nb = circ(ui, ph::PLUS, MUTED, "New playlist");
-                if nb.clicked() {
-                    self.pl_new_dialog(nb.rect.left_bottom() + egui::vec2(0.0, 6.0));
-                }
-            }
-        });
+        self.lib_search(ui, ac);
         ui.add_space(8.0);
         // .stat: padding 0 16 6, .78rem, green
-        ui.horizontal(|ui| {
-            ui.add_space(8.0);
-            ui.spacing_mut().item_spacing.x = 6.0;
-            let line = |t: String| egui::RichText::new(t).size(12.5).color(ACCENT);
-            if self.full_on() {
-                if self.rows.is_empty() {
-                    ui.label(line("No results".to_string()));
-                }
-            } else if self.tab.grouped() && self.group.is_none() {
-                ui.label(line(format!("{} {}", self.row_folders, self.tab.label().to_lowercase())));
-            } else if matches!(self.tab, Tab::Dir | Tab::Pinned) && self.row_folders > 0 {
-                ui.label(line(format!("{} folders, {}", self.row_folders, plural(self.row_songs))));
-            } else {
-                ui.label(line(plural(self.row_songs)));
-            }
-            ui.label(line(self.status.clone()));
-            let left = self.art.warm_left();
-            if left > 0 {
-                ui.label(line(format!("Covers: {left} left")));
-            }
-        });
+        self.lib_stat(ui);
         ui.add_space(6.0);
         // Directory: inside a folder show back, cover, name, shuffle and play
         let mut pl_out: Vec<(u8, egui::Pos2, String)> = vec![]; // playlist menu rows (pl_menu)
@@ -807,6 +497,336 @@ impl App {
             }
             self.navigate(Some(p));
         }
+        });
+    }
+
+    /// Library panel header row: title, Add music menu, rescan, name mode, compact mode.
+    fn lib_head(&mut self, ui: &mut egui::Ui, ctx: &egui::Context, phone: bool, idle: bool, ac: egui::Color32, remove: &mut Option<String>) {
+        ui.horizontal(|ui| {
+            ui.set_height(32.0);
+            ui.add_space(8.0);
+            ui.spacing_mut().item_spacing.x = 10.0;
+            ui.add(icons::image("lib", 24.0, MUTED));
+            ui.label(egui::RichText::new("Your Library").family(egui::FontFamily::Name("bold".into())).size(16.0).color(MUTED));
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                ui.spacing_mut().item_spacing.x = 2.0;
+                if phone {
+                    ui.add_space(WIN_BTNS_W + 10.0); // clear gap to the window buttons
+                }
+                let add_btn = circ(ui, ph::PLUS, MUTED, "Add music");
+                egui::Popup::menu(&add_btn).align(egui::RectAlign::BOTTOM_END).gap(6.0).close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside).show(|ui| {
+                    menu_style(ui, 250.0);
+                    if mitem(ui, Some(ph::FOLDER), "Add folder", false).clicked() {
+                        self.add_folder_dialog(ctx);
+                    }
+                    if mitem(ui, Some(ph::ARROWS_CLOCKWISE), "Rescan library", false).tip("Read new and changed files").clicked() && idle {
+                        self.start_scan(ctx, false);
+                    }
+                    if mitem(ui, Some(ph::LRCDL), if self.ly_job.is_some() { "Stop fetching lyrics" } else { "Fetch missing lyrics from web" }, false).tip("Look up synced lyrics on lrclib.net for songs that have none").clicked() {
+                        let all = self.songs.clone();
+                        self.ly_fetch_many(ctx, all);
+                    }
+                    let cq = match self.cover_q {
+                        1 => "640 px",
+                        2 => "1200 px",
+                        _ => "Auto",
+                    };
+                    if mitem(ui, Some("svg:img"), &format!("Cover quality: {cq}"), false).tip("Now Playing cover: Auto = 1200 px when the cover on screen is bigger than 640 px, then 640 px only, then always 1200 px").clicked() {
+                        self.cover_q = (self.cover_q + 1) % 3;
+                        self.put("cover_q", match self.cover_q { 1 => "640", 2 => "1200", _ => "auto" });
+                        self.art_hi_t = None;
+                    }
+                    let zt = format!("Text size: {} %", (self.zoom * 100.0).round());
+                    if mitem(ui, Some("svg:img"), &zt, false).tip("Click: next size, after the largest back to 80 %. Also Ctrl + / Ctrl - and Ctrl 0 (100 %)").clicked() {
+                        let i = ZSTEPS.iter().position(|s| (*s - self.zoom).abs() < 0.001).unwrap_or(2);
+                        self.zoom_set(ctx, ZSTEPS[(i + 1) % ZSTEPS.len()]);
+                    }
+                    let vn = Path::new(&self.viewer).file_stem().map(|n| n.to_string_lossy().into_owned()).filter(|_| !self.viewer.is_empty());
+                    if mitem(ui, Some("svg:img"), &format!("Image viewer: {}", vn.as_deref().unwrap_or("not set")), false).tip("Program that opens \"Open album art\" (e.g. JPEGView.exe). Not set = Edge / browser / Paint").clicked() {
+                        self.pick_viewer();
+                    }
+                    if mitem(ui, Some(ph::EDIT), "Keyboard shortcuts", false).tip("Show the shortcuts and change them (also: ?)").clicked() {
+                        self.help_open = true;
+                        ui.close();
+                    }
+                    if mitem(ui, Some("svg:img"), "Lyrics: English translation", self.ly.tl_on).tip("Show a small English line under each lyric line when the song has a translation (Copy for LLM / Paste translation in the lyrics pane)").clicked() {
+                        self.ly_tl_toggle(ctx);
+                    }
+                    if mitem(ui, Some(ph::TRASH), "Rebuild database", false).tip("Forget all stored tags and covers and read every file again").clicked() && idle {
+                        self.start_scan(ctx, true);
+                    }
+                    msep(ui);
+                    mhead(ui, "Library folders");
+                    if self.folders.is_empty() {
+                        mitem(ui, None, "No folders yet", false);
+                    }
+                    for f in &self.folders {
+                        let (_, x) = mitem_x(ui, Some(ph::FOLDER), f, false, Some(ph::X));
+                        if x {
+                            *remove = Some(f.clone());
+                        }
+                    }
+                });
+                if circ_spin(ui, "Rescan", self.scan_rx.is_some()).clicked() && idle {
+                    self.start_scan(ctx, false);
+                }
+                // HTML #namebtn and #cmpb (right to left here: grid, tag, +)
+                let f = self.eff_file();
+                let tip = if f { "Showing file names \u{2013} click to show tag titles (A)" } else { "Showing tag titles \u{2013} click to show file names (A)" };
+                if circ_toggle(ui, if f { "svg:file" } else { "svg:tag" }, f, ac, tip) {
+                    self.toggle_name_mode();
+                }
+                let tip = if self.compact { "Compact mode is on: click for normal mode (C)" } else { "Normal mode: click for compact mode, symbols only (C)" };
+                if circ_toggle(ui, "svg:grid", self.compact, ac, tip) {
+                    self.toggle_compact();
+                }
+            });
+        });
+    }
+
+    /// Library tab row (Songs, Directory, Pinned, More, Playlists) and the wheel-over-tabs switch.
+    fn lib_tabs(&mut self, ui: &mut egui::Ui) {
+        let tab_row = ui.horizontal(|ui| {
+            ui.add_space(8.0);
+            ui.spacing_mut().item_spacing.x = 8.0;
+            let mut pick: Option<Tab> = None;
+            let words = !self.compact;
+            let more_on = self.tab.in_more();
+            let more_label = if more_on { self.tab.label() } else { "More" };
+            // HTML fitTabs: tabs that do not fit go into the More menu; the current one, Linear / Tree and More stay,
+            // and the tabs nearest to the current one stay longest. User order: Songs sits left of Directory.
+            const ROW: [(Tab, &str); 4] = [(Tab::Songs, "Songs"), (Tab::Dir, "Directory"), (Tab::Pinned, "Pinned"), (Tab::Playlists, "Playlists")];
+            // place of each chip in the row (More sits between Pinned and Playlists); Playlists is hidden without playlists
+            const POS: [isize; 4] = [0, 1, 2, 4];
+            let pl_vis = !self.playlists.is_empty() || self.tab == Tab::Playlists;
+            let mut shown = [false; 4];
+            {
+                let avail = ui.available_width() - 8.0;
+                let w: Vec<f32> = ROW.iter().map(|(_, l)| if words { word_w(ui, l) + 24.0 } else { 40.0 }).collect();
+                let mut tot = if words { word_w(ui, more_label) + 44.0 } else { 62.0 };
+                if self.tab == Tab::Dir {
+                    tot += 2.0 * (8.0 + if words { 0.0 } else { 40.0 });
+                    if words {
+                        tot += word_w(ui, "Linear") + word_w(ui, "Tree") + 48.0;
+                    }
+                }
+                let act = ROW.iter().position(|(t, _)| *t == self.tab);
+                if let Some(i) = act {
+                    shown[i] = true;
+                    tot += w[i] + 8.0;
+                }
+                let ai = act.map_or(3, |i| POS[i]);
+                let mut rest: Vec<usize> = (0..4).filter(|i| Some(*i) != act && (*i < 3 || pl_vis)).collect();
+                rest.sort_by_key(|i| (POS[*i] - ai).abs());
+                for i in rest {
+                    if tot + 8.0 + w[i] <= avail {
+                        tot += 8.0 + w[i];
+                        shown[i] = true;
+                    }
+                }
+            }
+            if shown[0] && chip(ui, ph::PLAYLIST, self.tab == Tab::Songs, true, "Songs", words) {
+                pick = Some(Tab::Songs);
+            }
+            if shown[1] && chip(ui, ph::FOLDER, self.tab == Tab::Dir, true, "Directory", words) && self.tab != Tab::Dir {
+                self.tab = Tab::Dir;
+                self.dirty = true;
+                self.nav_gen = self.nav_gen.wrapping_add(1);
+                self.put("tab", "dir");
+            }
+            if self.tab == Tab::Dir {
+                for (m, icon, tip, key) in [(DirMode::Linear, ph::LIST, "Linear", "linear"), (DirMode::Tree, ph::TREE_STRUCTURE, "Tree", "tree")] {
+                    if chip(ui, icon, self.dir_mode == m, false, tip, words) && self.dir_mode != m {
+                        self.dir_mode = m;
+                        self.dirty = true;
+                        self.nav_gen = self.nav_gen.wrapping_add(1);
+                        self.put("dirmode", key);
+                    }
+                }
+            }
+            if shown[2] && chip(ui, ph::PIN, self.tab == Tab::Pinned, true, "Pinned", words) {
+                pick = Some(Tab::Pinned);
+            }
+            // More (HTML #morebtn): the lists under it; shows the chosen list's name while one is open
+            let more = more_chip(ui, more_on, more_label, if more_on { self.tab.icon() } else { ph::DOTS_THREE }, words);
+            egui::Popup::menu(&more).align(egui::RectAlign::BOTTOM_START).gap(6.0).show(|ui| {
+                menu_style(ui, 190.0);
+                for (i, (t, l)) in ROW.iter().enumerate() {
+                    if !shown[i] && (i < 3 || pl_vis) && mitem(ui, Some(t.icon()), l, false).clicked() {
+                        pick = Some(*t);
+                        ui.close();
+                    }
+                }
+                for (n, t) in [Tab::Albums, Tab::Artists, Tab::Genres, Tab::Years, Tab::RecentAdd, Tab::RecentPlay, Tab::Favs, Tab::MostPlayed, Tab::Unplayed].into_iter().enumerate() {
+                    if n == 4 {
+                        msep(ui);
+                    }
+                    if mitem(ui, Some(t.icon()), t.label(), self.tab == t).clicked() {
+                        pick = Some(t);
+                        ui.close();
+                    }
+                }
+            });
+            // Playlists chip (right of More): hidden while there are no playlists, unless it is the open tab
+            if pl_vis && shown[3] && chip(ui, ph::PLIST, self.tab == Tab::Playlists, true, "Playlists", words) {
+                pick = Some(Tab::Playlists);
+            }
+            if let Some(t) = pick {
+                self.set_tab(t);
+            }
+        });
+        // wheel over the tab row (48 px high) switches tab, cyclic, in the HTML's tab order; the search box is cleared (setTabNow)
+        let r = tab_row.response.rect;
+        let hit = egui::Rect::from_x_y_ranges(ui.max_rect().x_range(), (r.top() - 8.0)..=(r.bottom() + 8.0));
+        if ui.rect_contains_pointer(hit) {
+            let (events, now_ms) = ui.input(|i| (i.events.clone(), i.time * 1000.0));
+            for ev in events {
+                let egui::Event::MouseWheel { unit, delta, modifiers, .. } = ev else { continue };
+                if modifiers.ctrl {
+                    continue;
+                }
+                let d = if delta.x.abs() > delta.y.abs() { delta.x } else { delta.y };
+                let px = match unit {
+                    egui::MouseWheelUnit::Point => 1.0,
+                    egui::MouseWheelUnit::Line => 100.0,
+                    egui::MouseWheelUnit::Page => 300.0,
+                };
+                let steps = self.tab_wheel.step(-d * px, now_ms);
+                if steps != 0 {
+                    const ORDER: [Tab; 13] = TAB_ORDER;
+                    let at = ORDER.iter().position(|t| *t == self.tab).unwrap_or(0) as isize;
+                    let next = ORDER[(at + steps).rem_euclid(ORDER.len() as isize) as usize];
+                    if !self.search.is_empty() {
+                        self.search.clear();
+                        self.dirty = true;
+                    }
+                    self.set_tab(next);
+                }
+            }
+        }
+    }
+
+    /// Library search row: box, clear, Full search toggle, sort menu, playlist sort + New playlist.
+    fn lib_search(&mut self, ui: &mut egui::Ui, ac: egui::Color32) {
+        ui.horizontal(|ui| {
+            ui.add_space(8.0);
+            ui.spacing_mut().item_spacing.x = 6.0;
+            let sort_ci = if self.full_on() { None } else { self.sort_ctx() };
+            let pl_list = self.tab == Tab::Playlists && self.group.is_none() && !self.full_on();
+            let buttons = 1.0 + if sort_ci.is_some() { 1.0 } else { 0.0 } + if self.search.is_empty() { 0.0 } else { 1.0 } + if pl_list { 2.0 } else { 0.0 };
+            let w = (ui.available_width() - 8.0 - buttons * (32.0 + 6.0)).max(60.0); // HTML #sw: right padding 16
+            let r = ui.add(egui::TextEdit::singleline(&mut self.search).id_salt("lib_search").hint_text(match self.tab {
+                _ if self.full_search => "Search songs, albums, artists, genres, folders".to_string(),
+                Tab::Songs => "Search songs".to_string(),
+                Tab::Dir => "Search this folder".to_string(),
+                Tab::Pinned => "Search pinned items".to_string(),
+                t => format!("Search {}", t.label().to_lowercase()),
+            }).font(egui::FontId::proportional(13.6)).desired_width(w).margin(egui::Margin::symmetric(12, 8)));
+            if r.changed() {
+                self.dirty = true;
+                self.kb = None;
+            }
+            if std::mem::take(&mut self.focus_search) {
+                r.request_focus();
+            }
+            if !self.search.is_empty() && circ(ui, ph::X, MUTED, "Clear search").clicked() {
+                self.search.clear();
+                self.dirty = true;
+            }
+            // HTML #scope: Full search on / off
+            if circ_toggle(ui, ph::MAGNIFYING_GLASS, self.full_search, ac, "Full search: everything (Alt+F)") {
+                self.toggle_full();
+            }
+            if let Some(ci) = sort_ci {
+                let sort_btn = circ(ui, ph::FUNNEL_SIMPLE, MUTED, "Sort");
+                // HTML #smenu: stays open while you pick (checked item green + tick, "Descending" check item, no Ascending item)
+                egui::Popup::menu(&sort_btn).align(egui::RectAlign::BOTTOM_END).gap(6.0).close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside).show(|ui| {
+                    menu_style(ui, 190.0);
+                    mhead(ui, "Sort by");
+                    let list: &[(QSort, &str)] = match ci {
+                        0 => &qsort::SORTS,
+                        1 => &qsort::INFOLDER,
+                        _ => &qsort::FOLDERS,
+                    };
+                    let mut changed = false;
+                    for (k, n) in list {
+                        if mitem(ui, None, n, self.sorts[ci].0 == *k).clicked() {
+                            if self.sorts[ci].0 != *k {
+                                self.sorts[ci].1 = *k == QSort::Modified; // Date modified starts newest first, the others ascending
+                            }
+                            self.sorts[ci].0 = *k;
+                            changed = true;
+                        }
+                    }
+                    msep(ui);
+                    if mitem(ui, None, "Descending", self.sorts[ci].1).clicked() {
+                        self.sorts[ci].1 = !self.sorts[ci].1;
+                        changed = true;
+                    }
+                    if changed {
+                        self.save_sorts();
+                        self.dirty = true;
+                        self.lib_req = Some(0.0);
+                    }
+                });
+            }
+            if pl_list {
+                // playlist list: sort menu (created / name / song count) and New playlist
+                let sb = circ(ui, ph::FUNNEL_SIMPLE, MUTED, "Sort");
+                egui::Popup::menu(&sb).align(egui::RectAlign::BOTTOM_END).gap(6.0).close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside).show(|ui| {
+                    menu_style(ui, 190.0);
+                    mhead(ui, "Sort by");
+                    let mut changed = false;
+                    for (k, nm) in [(0u8, "Date created"), (1, "Name"), (2, "Song count")] {
+                        if mitem(ui, None, nm, self.pl_sort.0 == k).clicked() {
+                            if self.pl_sort.0 != k {
+                                self.pl_sort.1 = k == 2;
+                            }
+                            self.pl_sort.0 = k;
+                            changed = true;
+                        }
+                    }
+                    msep(ui);
+                    if mitem(ui, None, "Descending", self.pl_sort.1).clicked() {
+                        self.pl_sort.1 = !self.pl_sort.1;
+                        changed = true;
+                    }
+                    if changed {
+                        self.pl_sort_save();
+                        self.dirty = true;
+                        self.lib_req = Some(0.0);
+                    }
+                });
+                let nb = circ(ui, ph::PLUS, MUTED, "New playlist");
+                if nb.clicked() {
+                    self.pl_new_dialog(nb.rect.left_bottom() + egui::vec2(0.0, 6.0));
+                }
+            }
+        });
+    }
+
+    /// Library status line under the search row (counts, scan status, cover warm-up).
+    fn lib_stat(&mut self, ui: &mut egui::Ui) {
+        ui.horizontal(|ui| {
+            ui.add_space(8.0);
+            ui.spacing_mut().item_spacing.x = 6.0;
+            let line = |t: String| egui::RichText::new(t).size(12.5).color(ACCENT);
+            if self.full_on() {
+                if self.rows.is_empty() {
+                    ui.label(line("No results".to_string()));
+                }
+            } else if self.tab.grouped() && self.group.is_none() {
+                ui.label(line(format!("{} {}", self.row_folders, self.tab.label().to_lowercase())));
+            } else if matches!(self.tab, Tab::Dir | Tab::Pinned) && self.row_folders > 0 {
+                ui.label(line(format!("{} folders, {}", self.row_folders, plural(self.row_songs))));
+            } else {
+                ui.label(line(plural(self.row_songs)));
+            }
+            ui.label(line(self.status.clone()));
+            let left = self.art.warm_left();
+            if left > 0 {
+                ui.label(line(format!("Covers: {left} left")));
+            }
         });
     }
 }
