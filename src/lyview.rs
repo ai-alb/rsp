@@ -125,10 +125,12 @@ impl App {
             self.ly.doc = d;
             self.ly_fade_reset();
         } else if let Some(p) = self.ly.path.clone() {
+            // a translation the song's folder could not take is kept in the app database (`ly_store_tl`)
+            let tdb = db::get_setting(&self.db, &format!("tlrc:{p}"));
             let (tx, rx) = channel();
             *LY_RX.lock().unwrap() = Some((p.clone(), rx));
             std::thread::spawn(move || {
-                let _ = tx.send((crate::lyrics::read_text(&p, None), crate::lyrics::read_tl(&p, None)));
+                let _ = tx.send((crate::lyrics::read_text(&p, None), crate::lyrics::read_tl(&p, tdb)));
             });
         } else {
             self.ly.doc = Default::default();

@@ -3,21 +3,63 @@
 
 const TL_PROMPT: &str = "Translate these song lyric lines into English. Keep every line and its number. Answer only with lines in the format: number | English line. Do not merge, split or skip lines. Leave the English text empty for a line that is only a sound or a name.\n\n";
 
-/// Lines of an LLM answer as `(number, text)`: `1 | text`, also `1. text`, `1: text`, `1) text`, `1 - text`. Markdown marks around a line are ignored.
+/// Lines of an LLM answer as `(number, text)`: `1 | text`, also `1. text`, `1: text`, `1) text`, `1 - text`, table rows `| 1 | text |`.
+/// Markdown marks around a line are ignored. Text copied from a rendered chat page can hold many answer lines on one line
+/// (soft line breaks become spaces): such a line is cut at every `n |` mark.
 fn ly_tl_parse(text: &str) -> Vec<(usize, String)> {
     let mut out = Vec::new();
     for raw in text.lines() {
-        let l = raw.trim().trim_start_matches(['*', '`', '>', '#', ' ']);
-        let digits = l.chars().take_while(char::is_ascii_digit).count();
-        if digits == 0 || digits > 4 {
-            continue;
+        let l = raw.trim();
+        let mut cuts: Vec<usize> = ly_tl_marks(l).into_iter().filter(|&c| c > 0).collect();
+        cuts.push(l.len());
+        let mut from = 0;
+        for c in cuts {
+            if let Some(x) = ly_tl_one(&l[from..c]) {
+                out.push(x);
+            }
+            from = c;
         }
-        let Ok(n) = l[..digits].parse::<usize>() else { continue };
-        let rest = l[digits..].trim_start_matches([' ', '\t', '|', '.', ':', ')', '-']);
-        let rest = rest.trim().trim_end_matches(['*', '`']).trim();
-        out.push((n, rest.to_string()));
     }
     out
+}
+
+/// One answer line: the number and the English text after it.
+fn ly_tl_one(seg: &str) -> Option<(usize, String)> {
+    let l = seg.trim().trim_start_matches(['*', '`', '>', '#', '|', '-', '+', ' ', '\t']);
+    let digits = l.chars().take_while(char::is_ascii_digit).count();
+    if digits == 0 || digits > 4 {
+        return None;
+    }
+    let n = l[..digits].parse::<usize>().ok()?;
+    let rest = l[digits..].trim_start_matches([' ', '\t', '|', '.', ':', ')', '-', '*']);
+    let rest = rest.trim().trim_end_matches(['*', '`', '|', ' ', '\t']).trim();
+    Some((n, rest.to_string()))
+}
+
+/// Byte offsets of every `n |` mark in a line (1 to 4 digits at the line start or after a space, then `|`, spaces or `*` between).
+fn ly_tl_marks(l: &str) -> Vec<usize> {
+    let b = l.as_bytes();
+    let mut v = vec![];
+    let mut i = 0;
+    while i < b.len() {
+        if b[i].is_ascii_digit() && (i == 0 || b[i - 1] == b' ' || b[i - 1] == b'\t') {
+            let mut j = i;
+            while j < b.len() && b[j].is_ascii_digit() {
+                j += 1;
+            }
+            let mut k = j;
+            while k < b.len() && matches!(b[k], b' ' | b'\t' | b'*') {
+                k += 1;
+            }
+            if j - i <= 4 && k < b.len() && b[k] == b'|' {
+                v.push(i);
+            }
+            i = j;
+        } else {
+            i += 1;
+        }
+    }
+    v
 }
 
 /// `mm:ss.xx` of an LRC time tag.
@@ -92,6 +134,7 @@ impl App {
             match paste {
                 Some(text) => {
                     self.ly.tl_wait = None;
+                    ctx.input_mut(|i| i.events.retain(|e| !matches!(e, egui::Event::Paste(_))));
                     let r = self.ly_tl_apply(&text);
                     match r {
                         Ok(n) => self.say(&format!("Translation saved: {n} lines")),
@@ -107,13 +150,20 @@ impl App {
             return;
         }
         let Some(text) = paste else { return };
-        let busy = ctx.egui_wants_keyboard_input() || self.help_open || self.lyp.is_some() || self.lyed.is_some() || self.ly_ask.is_some() || self.details.is_some() || self.arted.is_some() || self.taged.is_some() || self.tlp.is_some();
+        let busy = self.help_open || self.lyp.is_some() || self.lyed.is_some() || self.ly_ask.is_some() || self.details.is_some() || self.arted.is_some() || self.taged.is_some() || self.tlp.is_some();
         if busy || self.ly.doc.synced.is_empty() {
             return;
         }
-        // Ctrl+V without a request: only an answer that clearly fits these lines is used, anything else is ignored
-        if let Ok(n) = self.ly_tl_apply(&text) {
-            self.say(&format!("Translation saved: {n} lines"));
+        // Ctrl+V without a request: only text with numbered answer lines counts, all other text is left to the app. Such an answer is
+        // taken out of the input, so a text field with focus (the library search keeps it after a search) does not get it.
+        let marked = ly_tl_parse(&text).len() >= 2;
+        if !marked {
+            return;
+        }
+        ctx.input_mut(|i| i.events.retain(|e| !matches!(e, egui::Event::Paste(_))));
+        match self.ly_tl_apply(&text) {
+            Ok(n) => self.say(&format!("Translation saved: {n} lines")),
+            Err(m) => self.say(&m),
         }
     }
 
