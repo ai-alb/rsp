@@ -159,11 +159,17 @@ impl App {
 
     fn lyed_ui(&mut self, ctx: &egui::Context) {
         let Some(mut e) = self.lyed.take() else { return };
-        if !std::mem::take(&mut e.seen) {
-            // the lyrics pane is not showing: the editor closes; unsaved text waits for the next "Edit lyrics" of this song
-            if e.text.replace("\r\n", "\n") != e.orig {
+        // R256: the editor belongs to the song it opened for; stamps and Save must never go to another song
+        let moved = self.cur.and_then(|i| self.queue.get(i)).map_or(true, |s| s.path != e.path);
+        if !std::mem::take(&mut e.seen) || moved {
+            // the lyrics pane is not showing, or another song plays: the editor closes; unsaved text waits for the next "Edit lyrics" of this song
+            let unsaved = e.text.replace("\r\n", "\n") != e.orig;
+            if unsaved {
                 if let Ok(mut g) = LYED_KEEP.lock() {
                     *g = Some((e.path.clone(), e.text.clone()));
+                }
+                if moved {
+                    self.say("Lyrics editor closed: the song changed. Unsaved text comes back with Edit lyrics of that song");
                 }
             }
             return;

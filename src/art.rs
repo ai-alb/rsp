@@ -31,6 +31,7 @@ struct Req {
     full: bool,
     hi: bool,    // with `full`: the 1200 px version (key "H...") instead of 640 px ("F...")
     warm: bool,  // background warm-up: only fills the database, nothing is shown
+    round: usize,  // with `warm`: the warm-up round that queued it (`Shared::warm_gen`); 0 for the others
 }
 
 struct Done {
@@ -50,6 +51,7 @@ struct Shared {
     q: Mutex<Queues>,
     cv: Condvar,
     left: AtomicUsize, // covers still to make in the warm-up
+    warm_gen: AtomicUsize, // raised by every `warm`: a request of an older round no longer counts down `left` (R220)
     hold: AtomicBool, // a forced scan is reading the tags: cover workers wait (only the Now Playing cover is made)
     epoch: AtomicUsize, // raised by `forget` / `clear`: workers drop their folder-cover memory when it changes
     full_busy: AtomicUsize, // Now Playing covers being made right now: other workers start no new disk read meanwhile
@@ -214,7 +216,7 @@ impl ArtCache {
         let mut m = self.map.borrow_mut();
         m.insert(key.clone(), (Slot::Pending, Cell::new(self.frame.get())));
         let mut q = self.shared.q.lock().unwrap_or_else(|e| e.into_inner());
-        q.stack.push(Req { key, base, path: path.to_string(), pic, full, hi, warm: false });
+        q.stack.push(Req { key, base, path: path.to_string(), pic, full, hi, warm: false, round: 0 });
         if q.stack.len() > 80 {
             // scrolled far away: forget the oldest requests so they can be asked for again later
             for r in q.stack.drain(..20) {
@@ -238,7 +240,7 @@ impl ArtCache {
         }
         m.insert(key.clone(), (Slot::Pending, Cell::new(self.frame.get())));
         let mut q = self.shared.q.lock().unwrap_or_else(|e| e.into_inner());
-        if let Some(old) = q.hover.replace(Req { key, base, path: path.to_string(), pic, full: true, hi: false, warm: false }) {
+        if let Some(old) = q.hover.replace(Req { key, base, path: path.to_string(), pic, full: true, hi: false, warm: false, round: 0 }) {
             m.remove(&old.key); // never taken: free its key so it can be asked for again
         }
         drop(q);
@@ -282,12 +284,13 @@ impl ArtCache {
         let shared = self.shared.clone();
         let _ = std::thread::Builder::new().name("art-warm".into()).spawn(move || {
             let have: HashSet<String> = db::open().ok().map(|c| db::art_keys(&c)).unwrap_or_default();
+            let mut q = shared.q.lock().unwrap_or_else(|e| e.into_inner());
+            let round = shared.warm_gen.fetch_add(1, Ordering::Relaxed) + 1;
             let todo: Vec<Req> = items
                 .into_iter()
                 .filter(|(b, _, _)| !have.contains(b))
-                .map(|(base, path, pic)| Req { key: String::new(), base, path, pic, full: false, hi: false, warm: true })
+                .map(|(base, path, pic)| Req { key: String::new(), base, path, pic, full: false, hi: false, warm: true, round })
                 .collect();
-            let mut q = shared.q.lock().unwrap_or_else(|e| e.into_inner());
             q.warm.clear();
             shared.left.store(todo.len(), Ordering::Relaxed);
             q.warm.extend(todo);
@@ -429,7 +432,10 @@ fn worker(shared: Arc<Shared>, tx: std::sync::mpsc::Sender<Done>, wtx: Sender<(S
         }
         if req.warm {
             let _ = load_safe(conn.as_ref(), &wtx, &mut covers, &req);
-            shared.left.fetch_sub(1, Ordering::Relaxed);
+            // a request of an older round (its queue was replaced by a newer `warm`) must not count down the new round's total
+            if req.round == shared.warm_gen.load(Ordering::Relaxed) {
+                let _ = shared.left.fetch_update(Ordering::Relaxed, Ordering::Relaxed, |v| Some(v.saturating_sub(1)));
+            }
             continue;
         }
         let _busy = if req.full { Some(Busy(shared.clone())) } else { None }; // counted at pop time; released when this pass ends, even on a panic
