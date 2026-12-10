@@ -400,6 +400,7 @@ include!("lyview.rs");
 include!("lypick.rs");
 include!("lyedit.rs");
 include!("lyfetch.rs");
+include!("lytl.rs");
 include!("libload.rs");
 include!("view.rs");
 include!("transport.rs");
@@ -462,6 +463,7 @@ impl eframe::App for App {
         }
         self.ly_job_poll(ctx);
         self.ly_poll(ctx);
+        self.ly_tl_watch(ctx);
         self.queue_drop_poll(ctx);
         self.lib_poll(ctx);
         if done {

@@ -67,7 +67,7 @@ fn ly_trans(texts: &[&str], trans: &[String], synced: bool) -> Vec<Option<String
         .iter()
         .enumerate()
         .map(|(i, t)| {
-            let human = if synced && crate::trans::netease_on() && crate::trans::wants(t) { trans.get(i).filter(|s| !s.is_empty()) } else { None }; // English lines get no translation
+            let human = if synced && crate::trans::wants(t) { trans.get(i).filter(|s| !s.is_empty()) } else { None }; // English lines get no translation
             match human {
                 Some(s) => Some(crate::trans::ask(s).unwrap_or_else(|| s.clone())),
                 None if wait => None,
@@ -497,20 +497,17 @@ impl App {
             self.ly.set_open = !self.ly.set_open;
         }
         self.ly.aa_btn = r;
-        // left of Aa: the source of the line translation, NetEase human translation or the online translator (same switch as the menu entry).
-        // Only with the lyrics translation on and when the song has a NetEase translation, else the switch would change nothing.
-        if has_song && crate::trans::lyrics_on() && self.ly.doc.trans.iter().any(|s| !s.is_empty()) {
-            let ne = crate::trans::netease_on();
-            let tw = if compact { 34.0 } else { ly_word_w(&host, "NetEase") };
-            let word = match (compact, ne) {
-                (false, true) => "NetEase",
-                (false, false) => "Online",
-                (true, true) => "NE",
-                (true, false) => "Web",
-            };
-            let tr = egui::Rect::from_min_size(egui::pos2(aa_right - d - 8.0 - tw, top), egui::vec2(tw, d));
-            if ly_pill(&mut host, "lstr", tr, None, Some(word), egui::Color32::from_black_alpha(89), egui::Color32::WHITE, "Lyrics translation: click to switch between the NetEase human translation and the online translator").clicked() {
-                self.trans_netease_toggle(&ctx);
+        // left of Aa: LLM translation. Copy puts the lyrics with a prompt on the clipboard, Paste saves the answer as `<song>.tl.lrc` (Ctrl+V does the same)
+        if has_song && !self.ly.doc.synced.is_empty() {
+            let (ct, pt) = if compact { ("Copy", "Paste") } else { ("Copy for LLM", "Paste translation") };
+            let (cw, pw) = (ly_word_w(&host, ct), ly_word_w(&host, pt));
+            let pr = egui::Rect::from_min_size(egui::pos2(aa_right - d - 8.0 - pw, top), egui::vec2(pw, d));
+            let cr = egui::Rect::from_min_size(egui::pos2(aa_right - d - 8.0 - pw - 8.0 - cw, top), egui::vec2(cw, d));
+            if ly_pill(&mut host, "lcopy", cr, None, Some(ct), egui::Color32::from_black_alpha(89), egui::Color32::WHITE, "Copy the lyrics with a prompt for an LLM. Paste them into the LLM, copy its answer, then click Paste translation (or press Ctrl+V)").clicked() {
+                self.ly_tl_copy(&ctx);
+            }
+            if ly_pill(&mut host, "lpaste", pr, None, Some(pt), egui::Color32::from_black_alpha(89), egui::Color32::WHITE, "Save the answer of the LLM from the clipboard as the English line under each lyric line").clicked() {
+                self.ly_tl_paste_ask(&ctx);
             }
         }
         self.ly_panel(&ctx, area, ac);
