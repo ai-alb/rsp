@@ -30,6 +30,7 @@ struct PlPop {
     fresh: bool,
     qsel: bool, // opened from the queue's select mode: leave select mode after adding
     up: bool,   // anchored above a button at the bottom (HTML placeCm: right edge on the button, opens upwards)
+    counts: Option<Vec<usize>>, // pick mode: songs of each playlist that are in the library, worked out on the first frame (not at every frame)
 }
 
 enum PlAct {
@@ -296,7 +297,7 @@ impl App {
         if songs.is_empty() {
             return;
         }
-        self.pl_pop = Some(PlPop { songs, mode: PlMode::Pick, pos: at, fresh: true, qsel, up: false });
+        self.pl_pop = Some(PlPop { songs, mode: PlMode::Pick, pos: at, fresh: true, qsel, up: false, counts: None });
     }
 
     /// Same, anchored above a button at the bottom of the window: `at` = right edge / top of the button.
@@ -304,21 +305,21 @@ impl App {
         if songs.is_empty() {
             return;
         }
-        self.pl_pop = Some(PlPop { songs, mode: PlMode::Pick, pos: at, fresh: true, qsel: false, up: true });
+        self.pl_pop = Some(PlPop { songs, mode: PlMode::Pick, pos: at, fresh: true, qsel: false, up: true, counts: None });
     }
 
     fn pl_new_dialog(&mut self, at: egui::Pos2) {
         let value = format!("Playlist {}", self.playlists.len() + 1);
-        self.pl_pop = Some(PlPop { songs: vec![], mode: PlMode::Name { title: "New playlist".into(), value, ok: "Create", kind: NameKind::New, first: true }, pos: at, fresh: true, qsel: false, up: false });
+        self.pl_pop = Some(PlPop { songs: vec![], mode: PlMode::Name { title: "New playlist".into(), value, ok: "Create", kind: NameKind::New, first: true }, pos: at, fresh: true, qsel: false, up: false, counts: None });
     }
 
     fn pl_rename_dialog(&mut self, id: i64, at: egui::Pos2) {
         let value = self.pl_find(id).map(|i| self.playlists[i].name.clone()).unwrap_or_default();
-        self.pl_pop = Some(PlPop { songs: vec![], mode: PlMode::Name { title: "Rename playlist".into(), value, ok: "Save", kind: NameKind::Rename(id), first: true }, pos: at, fresh: true, qsel: false, up: false });
+        self.pl_pop = Some(PlPop { songs: vec![], mode: PlMode::Name { title: "Rename playlist".into(), value, ok: "Save", kind: NameKind::Rename(id), first: true }, pos: at, fresh: true, qsel: false, up: false, counts: None });
     }
 
     fn pl_delete_dialog(&mut self, id: i64, at: egui::Pos2) {
-        self.pl_pop = Some(PlPop { songs: vec![], mode: PlMode::Del(id), pos: at, fresh: true, qsel: false, up: false });
+        self.pl_pop = Some(PlPop { songs: vec![], mode: PlMode::Del(id), pos: at, fresh: true, qsel: false, up: false, counts: None });
     }
 
     /// Runs the rows of a playlist menu (`pl_menu`).
@@ -391,10 +392,14 @@ impl App {
                     PlMode::Pick => {
                         mhead(ui, "Add to playlist");
                         if !self.playlists.is_empty() {
-                            let m = self.path_map();
+                            if pop.counts.as_ref().map_or(true, |c| c.len() != self.playlists.len()) {
+                                let m = self.path_map();
+                                pop.counts = Some(self.playlists.iter().map(|p| p.keys.iter().filter(|k| m.contains_key(k.as_str())).count()).collect());
+                            }
+                            let counts = pop.counts.as_deref().unwrap_or(&[]);
                             egui::ScrollArea::vertical().max_height((screen_h * 0.4).min(280.0)).auto_shrink([false, true]).show(ui, |ui| {
-                                for p in &self.playlists {
-                                    let n = p.keys.iter().filter(|k| m.contains_key(k.as_str())).count();
+                                for (pi, p) in self.playlists.iter().enumerate() {
+                                    let n = counts.get(pi).copied().unwrap_or(0);
                                     if mitem_count(ui, ph::QUEUE, &p.name, n).clicked() {
                                         act = Some(PlAct::Add(p.id));
                                     }
