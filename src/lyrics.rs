@@ -180,6 +180,9 @@ fn legacy_text(b: &[u8]) -> Option<String> {
 fn read_file(p: &Path) -> String {
     use std::io::Read;
     let Ok(f) = std::fs::File::open(p) else { return String::new() };
+    if f.metadata().is_ok_and(|m| m.len() > LRC_MAX) {
+        return String::new(); // a wrong file, not lyrics: ignored whole instead of cut in the middle (R181)
+    }
     let mut b = Vec::new();
     if f.take(LRC_MAX).read_to_end(&mut b).is_err() {
         return String::new();
