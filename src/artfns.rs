@@ -290,3 +290,65 @@ fn art_field(b: &mut egui::Ui, rect: egui::Rect, id: &str, text: &mut String, hi
         .show(&mut tc);
     te.response.lost_focus() && b.ctx().input(|i| i.key_pressed(egui::Key::Enter))
 }
+
+/// Paints the scrolling grid of found covers into `gr`; a click selects one.
+fn art_grid(b: &mut egui::Ui, gr: egui::Rect, e: &mut ArtEd) {
+    let mut gb = b.new_child(egui::UiBuilder::new().max_rect(gr));
+    gb.set_clip_rect(gr);
+    egui::ScrollArea::vertical().id_salt("arted_sc").auto_shrink([false, false]).show(&mut gb, |ui| {
+        let w = ui.available_width();
+        let gap = 12.0f32;
+        let cols = (((w + gap) / (140.0 + gap)).floor() as usize).max(1);
+        let cw = ((w - gap * (cols - 1) as f32) / cols as f32).floor().max(60.0);
+        let chh = cw + 38.0;
+        let rows = (e.items.len() + cols - 1) / cols;
+        let (area, _) = ui.allocate_exact_size(egui::vec2(w, rows as f32 * (chh + gap)), egui::Sense::hover());
+        for (i, it) in e.items.iter().enumerate() {
+            let (r, c) = (i / cols, i % cols);
+            let rect = egui::Rect::from_min_size(area.min + egui::vec2(c as f32 * (cw + gap), r as f32 * (chh + gap)), egui::vec2(cw, chh));
+            if !ui.is_rect_visible(rect) {
+                continue;
+            }
+            let resp = ui.interact(rect, ui.id().with(("art_card", i)), egui::Sense::click()).on_hover_cursor(egui::CursorIcon::PointingHand);
+            let thumb = egui::Rect::from_min_size(rect.min, egui::vec2(cw, cw));
+            ui.painter().rect_filled(thumb, 6.0, LYP_LINE);
+            match &it.tex {
+                Some(t) => {
+                    let s = t.size_vec2();
+                    let k = (cw / s.x).min(cw / s.y);
+                    ui.painter().image(t.id(), egui::Rect::from_center_size(thumb.center(), s * k), egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0)), egui::Color32::WHITE);
+                }
+                None => {
+                    ui.painter().text(thumb.center(), egui::Align2::CENTER_CENTER, "...", egui::FontId::proportional(14.0), MUTED);
+                }
+            }
+            if resp.hovered() {
+                ui.painter().rect_filled(thumb, 6.0, egui::Color32::from_black_alpha(40));
+            }
+            if let Some((pw, ph)) = it.dim {
+                let g = ui.painter().layout_no_wrap(format!("{pw} \u{d7} {ph}"), egui::FontId::proportional(11.0), egui::Color32::WHITE);
+                let pill = egui::Rect::from_min_size(egui::pos2(thumb.right() - g.size().x - 14.0, thumb.bottom() - g.size().y - 10.0), g.size() + egui::vec2(10.0, 4.0));
+                ui.painter().rect_filled(pill, 4.0, egui::Color32::from_black_alpha(170));
+                ui.painter().galley(pill.min + egui::vec2(5.0, 2.0), g, egui::Color32::WHITE);
+            }
+            if e.sel == Some(i) {
+                ui.painter().rect_stroke(thumb, 6.0, egui::Stroke::new(3.0, ACCENT), egui::StrokeKind::Inside);
+            }
+            let t1 = if it.c.album.is_empty() { "(no title)" } else { it.c.album.as_str() };
+            let l1 = art_line(ui, t1, egui::FontId::proportional(12.5), egui::Color32::WHITE, cw);
+            ui.painter().galley(egui::pos2(rect.left(), thumb.bottom() + 4.0), l1, egui::Color32::WHITE);
+            let mut parts: Vec<&str> = vec![it.c.src];
+            if !it.c.artist.is_empty() {
+                parts.push(&it.c.artist);
+            }
+            if !it.c.info.is_empty() {
+                parts.push(&it.c.info);
+            }
+            let l2 = art_line(ui, &parts.join(" \u{b7} "), egui::FontId::proportional(11.5), MUTED, cw);
+            ui.painter().galley(egui::pos2(rect.left(), thumb.bottom() + 21.0), l2, egui::Color32::WHITE);
+            if resp.clicked() {
+                e.sel = Some(i);
+            }
+        }
+    });
+}
