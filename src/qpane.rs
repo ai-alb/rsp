@@ -1,4 +1,26 @@
-// Moved out of `fn ui` in app.rs in v1.9zs (split): the panel closure body as a method, captured locals passed as arguments.
+// Queue panel. `queue_pane` lays it out; header, search row, pointer drag, row menu and the
+// actions picked during a frame are separate methods below.
+
+/// What was picked in the queue panel this frame; `q_apply` runs it after the list is drawn.
+#[derive(Default)]
+struct QActs {
+    play: Option<usize>,
+    cover_tog: bool, // click on the playing song's cover: play / pause
+    remove: Option<usize>,
+    mv: Option<(usize, usize)>,
+    next: Option<usize>,
+    det: Option<String>, // "Song details" menu item: path of the song
+    ly: Vec<Arc<Song>>,
+    locs: Vec<(u8, String)>, // 1 = show in Directory tab, 2 = add to queue, 3 = open file location
+    tog: Vec<(u8, String)>, // 0 = pin, 1 = favourite
+    toggle: Option<(usize, bool)>, // select mode: row clicked (index, shift held)
+    selhere: Option<usize>,
+    multi: Option<u8>, // menu of a ticked row: 0 = play next, 1 = remove
+    pl: Vec<(Vec<Arc<Song>>, egui::Pos2, bool)>, // "Add to playlist..." picks (songs, place, leave select mode)
+    rm_set: Option<std::collections::HashSet<String>>,
+    clear: bool,
+}
+
 impl App {
     #[allow(clippy::too_many_arguments)]
     fn queue_pane(&mut self, ui: &mut egui::Ui, ctx: &egui::Context, phone: bool, th: &theme::Theme, ac: egui::Color32, np_a: egui::Color32, np_b: egui::Color32, q_a: egui::Color32, q_b: egui::Color32, tools_gap: f32, q_rect: &mut egui::Rect) {
@@ -34,154 +56,10 @@ impl App {
         // #uh: padding 46 2 6 8, a 32 px row (title, then 32 px circle buttons under the Theme button), gap 4, centred totals
         ui.spacing_mut().item_spacing = egui::vec2(0.0, 0.0);
         ui.add_space(if phone { 0.0 } else { 46.0 });
-        let mut clear = false;
+        let mut acts = QActs::default();
         let n = self.queue.len();
-        let head = if self.q_sel_mode {
-            let k = self.q_sel.len();
-            if k > 0 { format!("{} SELECTED", thousands(k)) } else { "SELECT SONGS".to_string() }
-        } else if n == 0 { "QUEUE".to_string() } else { format!("QUEUE \u{b7} {} SONG{}{}", thousands(n), if n == 1 { "" } else { "S" }, if self.shuffle { " \u{b7} SHUFFLE ON" } else { "" }) };
-        let (row, _) = ui.allocate_exact_size(egui::vec2(ui.available_width(), 32.0), egui::Sense::hover());
-        let (left_x, right_x) = (row.left() + 8.0 + if phone { 38.0 } else { 0.0 }, if phone { (row.right() - 2.0).min(ui.ctx().content_rect().right() - WIN_BTNS_W - 10.0) } else { row.right() - 2.0 }); // phone: 46 px left padding clears the round Player button; the header buttons stop left of the window buttons
-        let nb = if self.q_sel_mode { 6.0 } else if n > 0 { 2.0 } else { 0.0 }; // header buttons
-        let hp = ui.painter().with_clip_rect(egui::Rect::from_min_max(egui::pos2(left_x, row.top()), egui::pos2(right_x - nb * 40.0, row.bottom())));
-        let mut pl_q: Vec<(Vec<Arc<Song>>, egui::Pos2, bool)> = vec![]; // queue "Add to playlist..." picks (songs, place, leave select mode)
-        let mut rm_set: Option<std::collections::HashSet<String>> = None;
-        let mut sel_on = false;
-        let mut x = left_x;
-        for ch in head.chars() {
-            let g = hp.text(egui::pos2(x, row.center().y), egui::Align2::LEFT_CENTER, ch.to_string(), egui::FontId::proportional(12.0), MUTED);
-            x += g.width() + 12.0 * 0.07;
-        }
-        if self.q_sel_mode {
-            // select mode (HTML paintUh): All / None, Playlist, Remove, Done
-            let k = self.q_sel.len();
-            let all = n > 0 && k == n;
-            let cy = if phone { ui.ctx().content_rect().top() + 26.0 } else { row.center().y }; // phone: the buttons share the row of the window buttons (centre y 26)
-            if q_ub(ui, "q_done", egui::pos2(right_x - 16.0, cy), "check", "Done", true).clicked() {
-                self.q_sel_set(false);
-            }
-            if q_ub(ui, "q_rm", egui::pos2(right_x - 56.0, cy), "trash", "Remove the selected songs from the queue (D)", k > 0).clicked() {
-                rm_set = Some(self.q_sel.clone());
-            }
-            if q_ub(ui, "q_pl", egui::pos2(right_x - 96.0, cy), "addpl", "Add the selected songs to a playlist", k > 0).clicked() {
-                let l: Vec<Arc<Song>> = self.queue.iter().filter(|s| self.q_sel.contains(&s.path)).cloned().collect();
-                pl_q.push((l, egui::pos2(right_x - 150.0, row.bottom() + 6.0), true));
-            }
-            if q_ub(ui, "q_tags", egui::pos2(right_x - 176.0, cy), "edit", "Edit the tags of the selected songs", k > 0).clicked() {
-                let mut seen = std::collections::HashSet::new();
-                let paths: Vec<String> = self.queue.iter().filter(|s| self.q_sel.contains(&s.path) && seen.insert(s.path.clone())).map(|s| s.path.clone()).collect();
-                let c2 = ui.ctx().clone();
-                self.taged_open(&c2, paths);
-            }
-            if q_ub(ui, "q_art", egui::pos2(right_x - 216.0, cy), "img", "Set the album art of the selected songs", k > 0).clicked() {
-                let mut seen = std::collections::HashSet::new();
-                let paths: Vec<String> = self.queue.iter().filter(|s| self.q_sel.contains(&s.path) && seen.insert(s.path.clone())).map(|s| s.path.clone()).collect();
-                let c2 = ui.ctx().clone();
-                self.art_open_many(&c2, paths);
-            }
-            if q_ub(ui, "q_all", egui::pos2(right_x - 136.0, cy), if all { "selnone" } else { "selall" }, if all { "Select none" } else { "Select all" }, true).clicked() {
-                if all {
-                    self.q_sel.clear();
-                } else {
-                    for s in &self.queue {
-                        self.q_sel.insert(s.path.clone());
-                    }
-                }
-                self.q_sel_last = None;
-            }
-        } else if n > 0 {
-            let cy = if phone { ui.ctx().content_rect().top() + 26.0 } else { row.center().y }; // phone: the buttons share the row of the window buttons (centre y 26)
-            if q_ub(ui, "q_sel", egui::pos2(right_x - 56.0, cy), "check", "Select songs", true).clicked() {
-                sel_on = true;
-            }
-            let mresp = q_ub(ui, "q_more", egui::pos2(right_x - 16.0, cy), "more", "", true);
-            egui::Popup::menu(&mresp).align(egui::RectAlign::BOTTOM_END).gap(4.0).show(|ui| {
-                menu_style(ui, 270.0);
-                if mitem(ui, Some(ph::LIST_PLUS), "Add whole queue to playlist\u{2026}", false).clicked() {
-                    pl_q.push((self.queue.clone(), menu_at(ui), false));
-                    ui.close();
-                }
-                if mitem(ui, Some(ph::CHECK), "Select songs", false).clicked() {
-                    sel_on = true;
-                    ui.close();
-                }
-                msep(ui);
-                if mitem(ui, Some(ph::TRASH), "Clear queue (keep playing song)", false).clicked() {
-                    clear = true;
-                    ui.close();
-                }
-            });
-        }
-        if sel_on {
-            self.q_sel_set(true);
-        }
-        if n > 0 && !self.q_sel_mode {
-            // lengths that are not known yet count as 0 and add a "+"
-            let dur_of = |s: &Arc<Song>| (s.dur as f64).max(0.0);
-            let plus = if self.queue.iter().any(|s| s.dur as f64 <= 0.0) { "+" } else { "" };
-            let total: f64 = self.queue.iter().map(dur_of).sum();
-            let left = match self.cur {
-                Some(c) => {
-                    let after: f64 = self.queue.iter().skip(c + 1).map(dur_of).sum();
-                    let played = self.engine.as_ref().map_or(0.0, |e| e.position());
-                    after + self.queue.get(c).map_or(0.0, |s| (dur_of(s) - played).max(0.0))
-                }
-                None => total,
-            };
-            ui.add_space(4.0);
-            let (line, _) = ui.allocate_exact_size(egui::vec2(ui.available_width(), 17.0), egui::Sense::hover());
-            let mid = egui::pos2((line.left() + 8.0 + line.right() - 2.0) / 2.0, line.center().y);
-            ui.painter().text(mid, egui::Align2::CENTER_CENTER, format!("{}{plus} total \u{b7} {}{plus} left", fmt_len(total), fmt_len(left)), egui::FontId::proportional(12.5), egui::Color32::from_gray(208));
-        }
-        // search + sort (user's addition; styled like the library's #sw row: box, 32 px circles, gap 6)
-        let mut q_changed = false;
-        let mut resort = false;
-        if n > 0 {
-            ui.add_space(8.0);
-            ui.horizontal(|ui| {
-                ui.add_space(8.0);
-                ui.spacing_mut().item_spacing.x = 6.0;
-                let buttons = if self.q_search.is_empty() { 1.0 } else { 2.0 };
-                let w = (ui.available_width() - 2.0 - buttons * (32.0 + 6.0)).max(60.0); // sort circle lines up with the "..." circle above
-                let r = ui.add(egui::TextEdit::singleline(&mut self.q_search).id_salt("queue_search").hint_text("Search queue").font(egui::FontId::proportional(13.6)).desired_width(w).margin(egui::Margin::symmetric(12, 8)));
-                q_changed = r.changed();
-                if r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Escape)) && !self.q_search.is_empty() {
-                    self.q_search.clear();
-                    q_changed = true;
-                }
-                if !self.q_search.is_empty() && circ(ui, ph::X, MUTED, "Clear search").clicked() {
-                    self.q_search.clear();
-                    q_changed = true;
-                }
-                let sort_btn = circ(ui, ph::FUNNEL_SIMPLE, MUTED, "Sort queue");
-                egui::Popup::menu(&sort_btn).align(egui::RectAlign::BOTTOM_END).gap(6.0).show(|ui| {
-                    menu_style(ui, 190.0);
-                    mhead(ui, "Sort by");
-                    for (by, name) in qsort::SORTS {
-                        if mitem(ui, None, name, self.q_sort == Some(by)).clicked() {
-                            // a new field starts ascending, Date modified newest first
-                            if self.q_sort != Some(by) {
-                                self.q_sort_desc = by == QSort::Modified;
-                            }
-                            self.q_sort = Some(by);
-                            resort = true;
-                            ui.close();
-                        }
-                    }
-                    msep(ui);
-                    if mitem(ui, None, "Descending", self.q_sort_desc).clicked() {
-                        self.q_sort_desc = !self.q_sort_desc;
-                        resort = true;
-                        ui.close();
-                    }
-                });
-            });
-        } else {
-            self.q_search.clear();
-        }
-        if resort {
-            self.queue_sort();
-        }
+        self.q_head(ui, phone, n, &mut acts);
+        let q_changed = self.q_search_row(ui, n);
         ui.add_space(6.0);
 
         let row_h = 64.0;
@@ -201,115 +79,12 @@ impl App {
         if q_changed && !filtering {
             self.q_center = true; // back to the playing song
         }
-        let mut q_play = None;
-        let mut q_cover_tog = false;
-        let mut q_remove = None;
-        let mut q_move: Option<(usize, usize)> = None;
-        let mut q_next = None;
-        let mut q_det: Option<String> = None; // "Song details" menu item: path of the song
-        let mut q_ly: Vec<Arc<Song>> = vec![];
-        let mut q_locs: Vec<(u8, String)> = vec![]; // 1 = show in Directory tab, 2 = add to queue, 3 = open file location
-        let mut q_tog: Vec<(u8, String)> = vec![];
         ui.spacing_mut().item_spacing.y = 0.0;
         let now = ui.input(|i| i.time);
-        // drag-to-reorder (HTML qd): driven by the raw pointer, so it goes on when the grip row scrolls out of view
-        let mut scroll_by = None;
-        if self.q_drag.as_ref().is_some_and(|d| d.n != qn) {
-            self.q_drag = None;
-        }
-        if let Some(d) = self.q_drag.as_mut() {
-            let (pos, down) = ui.input(|i| (i.pointer.latest_pos(), i.pointer.primary_down()));
-            if !d.settling() {
-                if let Some(p) = pos {
-                    d.pointer(p.y, self.q_view.top(), self.q_off);
-                }
-                let esc = ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape));
-                if esc || !down {
-                    if d.go {
-                        d.release(!esc, now);
-                    } else {
-                        self.q_drag = None; // a press without movement
-                    }
-                }
-            }
-            if let Some(d) = self.q_drag.as_ref() {
-                let v = d.autoscroll(self.q_view.top(), self.q_view.bottom());
-                if v != 0.0 {
-                    let max_off = (qn as f32 * row_h - self.q_view.height()).max(0.0);
-                    scroll_by = Some((self.q_off + v).clamp(0.0, max_off));
-                }
-                rp(ui.ctx());
-            }
-        }
-        // the glide is over: move the song now, before the list is drawn, so no frame shows the old order
-        if let Some(m) = self.q_drag.as_ref().and_then(|d| d.finished(now)) {
-            self.q_drag = None;
-            if let Some((f, t)) = m {
-                self.queue_move(f, t);
-            }
-        }
-        // select mode: songs that left the queue are no longer ticked; an empty queue ends the mode
-        if qn == 0 && self.q_sel_mode {
-            self.q_sel_set(false);
-        }
-        if !self.q_sel.is_empty() {
-            let present = self.queue.iter().filter(|s| self.q_sel.contains(&s.path)).count();
-            if present != self.q_sel.len() {
-                let have: std::collections::HashSet<&String> = self.queue.iter().map(|s| &s.path).collect();
-                self.q_sel.retain(|p| have.contains(p));
-            }
-        }
-        // right-button drag (HTML rc): selects the rows it passes over, the list scrolls near its edges; a plain right-click still opens the menu
-        if filtering || self.q_drag.is_some() {
-            self.q_rc = None;
-        }
-        if let Some(mut rc) = self.q_rc.take() {
-            let (pos, down) = ui.input(|i| (i.pointer.latest_pos(), i.pointer.button_down(egui::PointerButton::Secondary)));
-            if let Some(p) = pos.filter(|_| down) {
-                if !rc.go && ((p.y - rc.y0).abs() >= 5.0 || (p.x - rc.x0).abs() >= 5.0) {
-                    rc.go = true;
-                    self.q_sel_mode = true;
-                    rc.base = self.q_sel.clone();
-                    rc.mode = self.queue.get(rc.j0).is_some_and(|s| !self.q_sel.contains(&s.path));
-                }
-                if rc.go {
-                    let j = (((p.y - self.q_view.top() + self.q_off) / row_h).floor().max(0.0) as usize).min(qn.saturating_sub(1));
-                    if rc.j1 != Some(j) {
-                        rc.j1 = Some(j);
-                        self.q_sel = rc.base.clone();
-                        for k in rc.j0.min(j)..=rc.j0.max(j) {
-                            if let Some(sk) = self.queue.get(k) {
-                                if rc.mode {
-                                    self.q_sel.insert(sk.path.clone());
-                                } else {
-                                    self.q_sel.remove(&sk.path);
-                                }
-                            }
-                        }
-                        self.q_sel_last = Some(j);
-                    }
-                    let z = 48.0;
-                    let (top, bot) = (self.q_view.top(), self.q_view.bottom());
-                    let v = if p.y < top + z { -((top + z - p.y) / z * 16.0).ceil() } else if p.y > bot - z { ((p.y - (bot - z)) / z * 16.0).ceil() } else { 0.0 };
-                    if v != 0.0 {
-                        let max_off = (qn as f32 * row_h - self.q_view.height()).max(0.0);
-                        scroll_by = Some((self.q_off + v).clamp(0.0, max_off));
-                    }
-                }
-            }
-            if down {
-                self.q_rc = Some(rc);
-                rp(ui.ctx());
-            } else if rc.go {
-                self.q_rc_until = now + 0.6; // the release must not open the context menu
-            }
-        }
+        let scroll_by = self.q_pointer(ui, qn, row_h, now, filtering);
         let rc_block = self.q_rc.as_ref().is_some_and(|r| r.go) || now < self.q_rc_until;
         let sel_mode = self.q_sel_mode;
         let (tx, txt) = if sel_mode { (40.0f32, 100.0f32) } else { (24.0f32, 84.0f32) }; // HTML #upn.selmode li .row padding-left 40
-        let mut q_toggle: Option<(usize, bool)> = None;
-        let mut q_selhere: Option<usize> = None;
-        let mut q_multi: Option<u8> = None;
         let mut rc_press: Option<(usize, egui::Pos2)> = None;
         let audio_on = self.engine.as_ref().is_some_and(|e| e.is_playing());
         let q_file = self.name_file == Some(true);
@@ -435,96 +210,14 @@ impl App {
                     let cov = on_cover(ui, vrect, tx);
                     if sel_mode {
                         if resp.clicked() && !mresp.hovered() {
-                            q_toggle = Some((i, ui.input(|inp| inp.modifiers.shift)));
+                            acts.toggle = Some((i, ui.input(|inp| inp.modifiers.shift)));
                         }
                     } else if resp.clicked() && cov && playing && !mresp.hovered() {
-                        q_cover_tog = true;
+                        acts.cover_tog = true;
                     } else if (resp.double_clicked() || (resp.clicked() && cov)) && !mresp.hovered() && !(cov && playing) {
-                        q_play = Some(i);
+                        acts.play = Some(i);
                     }
-                    let mut menu = |ui: &mut egui::Ui| {
-                        menu_style(ui, 210.0);
-                        if self.q_sel_mode && self.q_sel.contains(&s.path) {
-                            // a ticked row: the menu is for all ticked songs (HTML qselm)
-                            let k = self.q_sel.len();
-                            mhead(ui, &format!("{} song{} selected", thousands(k), if k == 1 { "" } else { "s" }));
-                            if mitem(ui, Some(ph::SKIP_FORWARD), "Play next", false).clicked() {
-                                q_multi = Some(0);
-                                ui.close();
-                            }
-                            if mitem(ui, Some(ph::LIST_PLUS), "Add to playlist\u{2026}", false).clicked() {
-                                let l: Vec<Arc<Song>> = self.queue.iter().filter(|x| self.q_sel.contains(&x.path)).cloned().collect();
-                                pl_q.push((l, menu_at(ui), true));
-                                ui.close();
-                            }
-                            msep(ui);
-                            if mitem(ui, Some(ph::MINUS), "Remove from queue", false).clicked() {
-                                q_multi = Some(1);
-                                ui.close();
-                            }
-                            return;
-                        }
-                        if mitem(ui, Some(ph::SKIP_FORWARD), "Play next", false).clicked() {
-                            q_next = Some(i);
-                            ui.close();
-                        }
-                        if mitem(ui, Some(ph::QUEUE), "Add to queue", false).clicked() {
-                            q_locs.push((2, s.path.clone()));
-                            ui.close();
-                        }
-                        if mitem(ui, Some(ph::LIST_PLUS), "Add to playlist\u{2026}", false).clicked() {
-                            pl_q.push((vec![s.clone()], menu_at(ui), false));
-                            ui.close();
-                        }
-                        let pk = format!("t:{}", s.path);
-                        if mitem(ui, Some(ph::PIN), if self.pins.contains(&pk) { "Unpin" } else { "Pin" }, false).clicked() {
-                            q_tog.push((0, pk));
-                            ui.close();
-                        }
-                        let is_fav = self.favs.contains(&s.path);
-                        if mitem(ui, Some(if is_fav { ph::HEART_FILL } else { ph::HEART }), if is_fav { "Remove from favourites" } else { "Add to favourites" }, false).clicked() {
-                            q_tog.push((1, s.path.clone()));
-                            ui.close();
-                        }
-                        msep(ui);
-                        if mitem(ui, Some(ph::FOLDER_OPEN), "Open file location", false).clicked() {
-                            q_locs.push((3, s.path.clone()));
-                            ui.close();
-                        }
-                        if mitem(ui, Some(ph::QUEUE), "Show in Directory tab", false).clicked() {
-                            q_locs.push((1, s.path.clone()));
-                            ui.close();
-                        }
-                        if !filtering && (i > 0 || i + 1 < qn) {
-                            msep(ui);
-                        }
-                        if !filtering && i > 0 && mitem(ui, Some(ph::CARET_UP), "Move up", false).clicked() {
-                            q_move = Some((i, i - 1));
-                            ui.close();
-                        }
-                        if !filtering && i + 1 < qn && mitem(ui, Some(ph::CARET_DOWN), "Move down", false).clicked() {
-                            q_move = Some((i, i + 1));
-                            ui.close();
-                        }
-                        if !self.q_sel_mode && mitem(ui, Some(ph::CHECK), "Select", false).clicked() {
-                            q_selhere = Some(i);
-                            ui.close();
-                        }
-                        msep(ui);
-                        if mitem(ui, Some(ph::MINUS), "Remove from queue", false).clicked() {
-                            q_remove = Some(i);
-                            ui.close();
-                        }
-                        msep(ui);
-                        if mitem(ui, Some(ph::LRCDL), "Find lyrics online\u{2026}", false).clicked() {
-                            q_ly.push(s.clone());
-                            ui.close();
-                        }
-                        if mitem(ui, Some("svg:img"), "Song details", false).clicked() {
-                            q_det = Some(s.path.clone());
-                            ui.close();
-                        }
-                    };
+                    let mut menu = |ui: &mut egui::Ui| self.q_row_menu(ui, i, &s, qn, filtering, &mut acts);
                     if !rc_block {
                         resp.context_menu(|ui| menu(ui));
                     }
@@ -581,6 +274,352 @@ impl App {
         if qn == 0 {
             ui.weak("The queue is empty. Double-click a song in the library, or right-click > Add to queue.");
         }
+        self.q_apply(ctx, acts, kb_q, hov_q);
+        });
+        if !phone {
+            self.ly_pact(ui, q_area);
+        }
+    }
+
+    /// Queue header: title, select / menu buttons, total and left time.
+    fn q_head(&mut self, ui: &mut egui::Ui, phone: bool, n: usize, a: &mut QActs) {
+        let head = if self.q_sel_mode {
+            let k = self.q_sel.len();
+            if k > 0 { format!("{} SELECTED", thousands(k)) } else { "SELECT SONGS".to_string() }
+        } else if n == 0 { "QUEUE".to_string() } else { format!("QUEUE \u{b7} {} SONG{}{}", thousands(n), if n == 1 { "" } else { "S" }, if self.shuffle { " \u{b7} SHUFFLE ON" } else { "" }) };
+        let (row, _) = ui.allocate_exact_size(egui::vec2(ui.available_width(), 32.0), egui::Sense::hover());
+        let (left_x, right_x) = (row.left() + 8.0 + if phone { 38.0 } else { 0.0 }, if phone { (row.right() - 2.0).min(ui.ctx().content_rect().right() - WIN_BTNS_W - 10.0) } else { row.right() - 2.0 }); // phone: 46 px left padding clears the round Player button; the header buttons stop left of the window buttons
+        let nb = if self.q_sel_mode { 6.0 } else if n > 0 { 2.0 } else { 0.0 }; // header buttons
+        let hp = ui.painter().with_clip_rect(egui::Rect::from_min_max(egui::pos2(left_x, row.top()), egui::pos2(right_x - nb * 40.0, row.bottom())));
+        let mut sel_on = false;
+        let mut x = left_x;
+        for ch in head.chars() {
+            let g = hp.text(egui::pos2(x, row.center().y), egui::Align2::LEFT_CENTER, ch.to_string(), egui::FontId::proportional(12.0), MUTED);
+            x += g.width() + 12.0 * 0.07;
+        }
+        if self.q_sel_mode {
+            // select mode (HTML paintUh): All / None, Playlist, Remove, Done
+            let k = self.q_sel.len();
+            let all = n > 0 && k == n;
+            let cy = if phone { ui.ctx().content_rect().top() + 26.0 } else { row.center().y }; // phone: the buttons share the row of the window buttons (centre y 26)
+            if q_ub(ui, "q_done", egui::pos2(right_x - 16.0, cy), "check", "Done", true).clicked() {
+                self.q_sel_set(false);
+            }
+            if q_ub(ui, "q_rm", egui::pos2(right_x - 56.0, cy), "trash", "Remove the selected songs from the queue (D)", k > 0).clicked() {
+                a.rm_set = Some(self.q_sel.clone());
+            }
+            if q_ub(ui, "q_pl", egui::pos2(right_x - 96.0, cy), "addpl", "Add the selected songs to a playlist", k > 0).clicked() {
+                let l: Vec<Arc<Song>> = self.queue.iter().filter(|s| self.q_sel.contains(&s.path)).cloned().collect();
+                a.pl.push((l, egui::pos2(right_x - 150.0, row.bottom() + 6.0), true));
+            }
+            if q_ub(ui, "q_tags", egui::pos2(right_x - 176.0, cy), "edit", "Edit the tags of the selected songs", k > 0).clicked() {
+                let mut seen = std::collections::HashSet::new();
+                let paths: Vec<String> = self.queue.iter().filter(|s| self.q_sel.contains(&s.path) && seen.insert(s.path.clone())).map(|s| s.path.clone()).collect();
+                let c2 = ui.ctx().clone();
+                self.taged_open(&c2, paths);
+            }
+            if q_ub(ui, "q_art", egui::pos2(right_x - 216.0, cy), "img", "Set the album art of the selected songs", k > 0).clicked() {
+                let mut seen = std::collections::HashSet::new();
+                let paths: Vec<String> = self.queue.iter().filter(|s| self.q_sel.contains(&s.path) && seen.insert(s.path.clone())).map(|s| s.path.clone()).collect();
+                let c2 = ui.ctx().clone();
+                self.art_open_many(&c2, paths);
+            }
+            if q_ub(ui, "q_all", egui::pos2(right_x - 136.0, cy), if all { "selnone" } else { "selall" }, if all { "Select none" } else { "Select all" }, true).clicked() {
+                if all {
+                    self.q_sel.clear();
+                } else {
+                    for s in &self.queue {
+                        self.q_sel.insert(s.path.clone());
+                    }
+                }
+                self.q_sel_last = None;
+            }
+        } else if n > 0 {
+            let cy = if phone { ui.ctx().content_rect().top() + 26.0 } else { row.center().y }; // phone: the buttons share the row of the window buttons (centre y 26)
+            if q_ub(ui, "q_sel", egui::pos2(right_x - 56.0, cy), "check", "Select songs", true).clicked() {
+                sel_on = true;
+            }
+            let mresp = q_ub(ui, "q_more", egui::pos2(right_x - 16.0, cy), "more", "", true);
+            egui::Popup::menu(&mresp).align(egui::RectAlign::BOTTOM_END).gap(4.0).show(|ui| {
+                menu_style(ui, 270.0);
+                if mitem(ui, Some(ph::LIST_PLUS), "Add whole queue to playlist\u{2026}", false).clicked() {
+                    a.pl.push((self.queue.clone(), menu_at(ui), false));
+                    ui.close();
+                }
+                if mitem(ui, Some(ph::CHECK), "Select songs", false).clicked() {
+                    sel_on = true;
+                    ui.close();
+                }
+                msep(ui);
+                if mitem(ui, Some(ph::TRASH), "Clear queue (keep playing song)", false).clicked() {
+                    a.clear = true;
+                    ui.close();
+                }
+            });
+        }
+        if sel_on {
+            self.q_sel_set(true);
+        }
+        if n > 0 && !self.q_sel_mode {
+            // lengths that are not known yet count as 0 and add a "+"
+            let dur_of = |s: &Arc<Song>| (s.dur as f64).max(0.0);
+            let plus = if self.queue.iter().any(|s| s.dur as f64 <= 0.0) { "+" } else { "" };
+            let total: f64 = self.queue.iter().map(dur_of).sum();
+            let left = match self.cur {
+                Some(c) => {
+                    let after: f64 = self.queue.iter().skip(c + 1).map(dur_of).sum();
+                    let played = self.engine.as_ref().map_or(0.0, |e| e.position());
+                    after + self.queue.get(c).map_or(0.0, |s| (dur_of(s) - played).max(0.0))
+                }
+                None => total,
+            };
+            ui.add_space(4.0);
+            let (line, _) = ui.allocate_exact_size(egui::vec2(ui.available_width(), 17.0), egui::Sense::hover());
+            let mid = egui::pos2((line.left() + 8.0 + line.right() - 2.0) / 2.0, line.center().y);
+            ui.painter().text(mid, egui::Align2::CENTER_CENTER, format!("{}{plus} total \u{b7} {}{plus} left", fmt_len(total), fmt_len(left)), egui::FontId::proportional(12.5), egui::Color32::from_gray(208));
+        }
+    }
+
+    /// Queue search box and sort menu. True when the search text changed.
+    fn q_search_row(&mut self, ui: &mut egui::Ui, n: usize) -> bool {
+        // search + sort (user's addition; styled like the library's #sw row: box, 32 px circles, gap 6)
+        let mut q_changed = false;
+        let mut resort = false;
+        if n > 0 {
+            ui.add_space(8.0);
+            ui.horizontal(|ui| {
+                ui.add_space(8.0);
+                ui.spacing_mut().item_spacing.x = 6.0;
+                let buttons = if self.q_search.is_empty() { 1.0 } else { 2.0 };
+                let w = (ui.available_width() - 2.0 - buttons * (32.0 + 6.0)).max(60.0); // sort circle lines up with the "..." circle above
+                let r = ui.add(egui::TextEdit::singleline(&mut self.q_search).id_salt("queue_search").hint_text("Search queue").font(egui::FontId::proportional(13.6)).desired_width(w).margin(egui::Margin::symmetric(12, 8)));
+                q_changed = r.changed();
+                if r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Escape)) && !self.q_search.is_empty() {
+                    self.q_search.clear();
+                    q_changed = true;
+                }
+                if !self.q_search.is_empty() && circ(ui, ph::X, MUTED, "Clear search").clicked() {
+                    self.q_search.clear();
+                    q_changed = true;
+                }
+                let sort_btn = circ(ui, ph::FUNNEL_SIMPLE, MUTED, "Sort queue");
+                egui::Popup::menu(&sort_btn).align(egui::RectAlign::BOTTOM_END).gap(6.0).show(|ui| {
+                    menu_style(ui, 190.0);
+                    mhead(ui, "Sort by");
+                    for (by, name) in qsort::SORTS {
+                        if mitem(ui, None, name, self.q_sort == Some(by)).clicked() {
+                            // a new field starts ascending, Date modified newest first
+                            if self.q_sort != Some(by) {
+                                self.q_sort_desc = by == QSort::Modified;
+                            }
+                            self.q_sort = Some(by);
+                            resort = true;
+                            ui.close();
+                        }
+                    }
+                    msep(ui);
+                    if mitem(ui, None, "Descending", self.q_sort_desc).clicked() {
+                        self.q_sort_desc = !self.q_sort_desc;
+                        resort = true;
+                        ui.close();
+                    }
+                });
+            });
+        } else {
+            self.q_search.clear();
+        }
+        if resort {
+            self.queue_sort();
+        }
+        q_changed
+    }
+
+    /// Queue pointer work before the list: drag-to-reorder, select cleanup, right-drag select.
+    /// Returns the scroll offset wanted by a drag near an edge.
+    fn q_pointer(&mut self, ui: &egui::Ui, qn: usize, row_h: f32, now: f64, filtering: bool) -> Option<f32> {
+        // drag-to-reorder (HTML qd): driven by the raw pointer, so it goes on when the grip row scrolls out of view
+        let mut scroll_by = None;
+        if self.q_drag.as_ref().is_some_and(|d| d.n != qn) {
+            self.q_drag = None;
+        }
+        if let Some(d) = self.q_drag.as_mut() {
+            let (pos, down) = ui.input(|i| (i.pointer.latest_pos(), i.pointer.primary_down()));
+            if !d.settling() {
+                if let Some(p) = pos {
+                    d.pointer(p.y, self.q_view.top(), self.q_off);
+                }
+                let esc = ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape));
+                if esc || !down {
+                    if d.go {
+                        d.release(!esc, now);
+                    } else {
+                        self.q_drag = None; // a press without movement
+                    }
+                }
+            }
+            if let Some(d) = self.q_drag.as_ref() {
+                let v = d.autoscroll(self.q_view.top(), self.q_view.bottom());
+                if v != 0.0 {
+                    let max_off = (qn as f32 * row_h - self.q_view.height()).max(0.0);
+                    scroll_by = Some((self.q_off + v).clamp(0.0, max_off));
+                }
+                rp(ui.ctx());
+            }
+        }
+        // the glide is over: move the song now, before the list is drawn, so no frame shows the old order
+        if let Some(m) = self.q_drag.as_ref().and_then(|d| d.finished(now)) {
+            self.q_drag = None;
+            if let Some((f, t)) = m {
+                self.queue_move(f, t);
+            }
+        }
+        // select mode: songs that left the queue are no longer ticked; an empty queue ends the mode
+        if qn == 0 && self.q_sel_mode {
+            self.q_sel_set(false);
+        }
+        if !self.q_sel.is_empty() {
+            let present = self.queue.iter().filter(|s| self.q_sel.contains(&s.path)).count();
+            if present != self.q_sel.len() {
+                let have: std::collections::HashSet<&String> = self.queue.iter().map(|s| &s.path).collect();
+                self.q_sel.retain(|p| have.contains(p));
+            }
+        }
+        // right-button drag (HTML rc): selects the rows it passes over, the list scrolls near its edges; a plain right-click still opens the menu
+        if filtering || self.q_drag.is_some() {
+            self.q_rc = None;
+        }
+        if let Some(mut rc) = self.q_rc.take() {
+            let (pos, down) = ui.input(|i| (i.pointer.latest_pos(), i.pointer.button_down(egui::PointerButton::Secondary)));
+            if let Some(p) = pos.filter(|_| down) {
+                if !rc.go && ((p.y - rc.y0).abs() >= 5.0 || (p.x - rc.x0).abs() >= 5.0) {
+                    rc.go = true;
+                    self.q_sel_mode = true;
+                    rc.base = self.q_sel.clone();
+                    rc.mode = self.queue.get(rc.j0).is_some_and(|s| !self.q_sel.contains(&s.path));
+                }
+                if rc.go {
+                    let j = (((p.y - self.q_view.top() + self.q_off) / row_h).floor().max(0.0) as usize).min(qn.saturating_sub(1));
+                    if rc.j1 != Some(j) {
+                        rc.j1 = Some(j);
+                        self.q_sel = rc.base.clone();
+                        for k in rc.j0.min(j)..=rc.j0.max(j) {
+                            if let Some(sk) = self.queue.get(k) {
+                                if rc.mode {
+                                    self.q_sel.insert(sk.path.clone());
+                                } else {
+                                    self.q_sel.remove(&sk.path);
+                                }
+                            }
+                        }
+                        self.q_sel_last = Some(j);
+                    }
+                    let z = 48.0;
+                    let (top, bot) = (self.q_view.top(), self.q_view.bottom());
+                    let v = if p.y < top + z { -((top + z - p.y) / z * 16.0).ceil() } else if p.y > bot - z { ((p.y - (bot - z)) / z * 16.0).ceil() } else { 0.0 };
+                    if v != 0.0 {
+                        let max_off = (qn as f32 * row_h - self.q_view.height()).max(0.0);
+                        scroll_by = Some((self.q_off + v).clamp(0.0, max_off));
+                    }
+                }
+            }
+            if down {
+                self.q_rc = Some(rc);
+                rp(ui.ctx());
+            } else if rc.go {
+                self.q_rc_until = now + 0.6; // the release must not open the context menu
+            }
+        }
+        scroll_by
+    }
+
+    /// Menu of one queue row (right-click and the "..." button).
+    fn q_row_menu(&self, ui: &mut egui::Ui, i: usize, s: &Arc<Song>, qn: usize, filtering: bool, a: &mut QActs) {
+        menu_style(ui, 210.0);
+        if self.q_sel_mode && self.q_sel.contains(&s.path) {
+            // a ticked row: the menu is for all ticked songs (HTML qselm)
+            let k = self.q_sel.len();
+            mhead(ui, &format!("{} song{} selected", thousands(k), if k == 1 { "" } else { "s" }));
+            if mitem(ui, Some(ph::SKIP_FORWARD), "Play next", false).clicked() {
+                a.multi = Some(0);
+                ui.close();
+            }
+            if mitem(ui, Some(ph::LIST_PLUS), "Add to playlist\u{2026}", false).clicked() {
+                let l: Vec<Arc<Song>> = self.queue.iter().filter(|x| self.q_sel.contains(&x.path)).cloned().collect();
+                a.pl.push((l, menu_at(ui), true));
+                ui.close();
+            }
+            msep(ui);
+            if mitem(ui, Some(ph::MINUS), "Remove from queue", false).clicked() {
+                a.multi = Some(1);
+                ui.close();
+            }
+            return;
+        }
+        if mitem(ui, Some(ph::SKIP_FORWARD), "Play next", false).clicked() {
+            a.next = Some(i);
+            ui.close();
+        }
+        if mitem(ui, Some(ph::QUEUE), "Add to queue", false).clicked() {
+            a.locs.push((2, s.path.clone()));
+            ui.close();
+        }
+        if mitem(ui, Some(ph::LIST_PLUS), "Add to playlist\u{2026}", false).clicked() {
+            a.pl.push((vec![s.clone()], menu_at(ui), false));
+            ui.close();
+        }
+        let pk = format!("t:{}", s.path);
+        if mitem(ui, Some(ph::PIN), if self.pins.contains(&pk) { "Unpin" } else { "Pin" }, false).clicked() {
+            a.tog.push((0, pk));
+            ui.close();
+        }
+        let is_fav = self.favs.contains(&s.path);
+        if mitem(ui, Some(if is_fav { ph::HEART_FILL } else { ph::HEART }), if is_fav { "Remove from favourites" } else { "Add to favourites" }, false).clicked() {
+            a.tog.push((1, s.path.clone()));
+            ui.close();
+        }
+        msep(ui);
+        if mitem(ui, Some(ph::FOLDER_OPEN), "Open file location", false).clicked() {
+            a.locs.push((3, s.path.clone()));
+            ui.close();
+        }
+        if mitem(ui, Some(ph::QUEUE), "Show in Directory tab", false).clicked() {
+            a.locs.push((1, s.path.clone()));
+            ui.close();
+        }
+        if !filtering && (i > 0 || i + 1 < qn) {
+            msep(ui);
+        }
+        if !filtering && i > 0 && mitem(ui, Some(ph::CARET_UP), "Move up", false).clicked() {
+            a.mv = Some((i, i - 1));
+            ui.close();
+        }
+        if !filtering && i + 1 < qn && mitem(ui, Some(ph::CARET_DOWN), "Move down", false).clicked() {
+            a.mv = Some((i, i + 1));
+            ui.close();
+        }
+        if !self.q_sel_mode && mitem(ui, Some(ph::CHECK), "Select", false).clicked() {
+            a.selhere = Some(i);
+            ui.close();
+        }
+        msep(ui);
+        if mitem(ui, Some(ph::MINUS), "Remove from queue", false).clicked() {
+            a.remove = Some(i);
+            ui.close();
+        }
+        msep(ui);
+        if mitem(ui, Some(ph::LRCDL), "Find lyrics online\u{2026}", false).clicked() {
+            a.ly.push(s.clone());
+            ui.close();
+        }
+        if mitem(ui, Some("svg:img"), "Song details", false).clicked() {
+            a.det = Some(s.path.clone());
+            ui.close();
+        }
+    }
+
+    /// Run what was picked in the queue panel this frame.
+    fn q_apply(&mut self, ctx: &egui::Context, a: QActs, kb_q: Option<usize>, hov_q: Option<Arc<Song>>) {
+        let QActs { play: q_play, cover_tog: q_cover_tog, remove: q_remove, mv: q_move, next: q_next, det: q_det, ly: q_ly, locs: q_locs, tog: q_tog, toggle: q_toggle, selhere: q_selhere, multi: q_multi, pl: pl_q, mut rm_set, clear } = a;
         for (k, v) in q_tog {
             if k == 0 {
                 self.toggle_pin(&v);
@@ -652,10 +691,6 @@ impl App {
         }
         if clear {
             self.queue_clear();
-        }
-        });
-        if !phone {
-            self.ly_pact(ui, q_area);
         }
     }
 }
