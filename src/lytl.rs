@@ -1,7 +1,27 @@
 // Lyrics translation by an LLM: "Copy for LLM" puts the lyrics with a prompt on the clipboard, the answer comes back with
 // "Paste translation" or Ctrl+V and is saved as `<song>.tl.lrc` (same times as the lyric lines). Included in app.rs.
 
-const TL_PROMPT: &str = "Translate these song lyric lines into English. Keep every line and its number. Answer only with lines in the format: number | English line. Do not merge, split or skip lines. Leave the English text empty for a line that is only a sound or a name.\n\n";
+/// The prompt that goes before the numbered lyric lines. `n` = number of lines, `song` = "title by artist" or empty.
+fn ly_tl_prompt(n: usize, song: &str) -> String {
+    let mut p = String::from("You translate song lyrics into English for a listener who follows along line by line.\n");
+    if !song.is_empty() {
+        p.push_str(&format!("Song: {song}\n"));
+    }
+    p.push_str(&format!(
+        "Below are {n} lyric lines, each as `number | original line`. The language may be Korean, Japanese, Chinese or another one, and may change from line to line.\n\n\
+Rules:\n\
+- Answer with exactly {n} lines, numbered 1 to {n}, same numbers, same order. Never merge, split, skip or reorder lines.\n\
+- Format of every answer line: number | English line\n\
+- Translate meaning and feeling, not word by word. Natural English a native speaker would accept as lyrics. Keep tone, slang, imagery. Do not censor or soften.\n\
+- Read all lines first and use the whole song as context: who speaks, to whom, tense, pronouns. A sentence that runs over several lines: each line gets its own part that still reads well alone.\n\
+- A phrase that repeats (chorus) gets the same English every time.\n\
+- Idioms: give the meaning, not the literal words. Names of people and places stay as they are.\n\
+- Leave the text empty (for example `7 |`) for a line that is only sounds (la la, oh, yeah) or only a name, and for a line that is already fully English. A mixed line gets one full English line.\n\
+- No notes, no explanation, no intro, no outro, no romanization. Never use the character | inside the English text.\n\
+- Put the whole answer in one code block, so it can be copied as is.\n\n"
+    ));
+    p
+}
 
 /// Lines of an LLM answer as `(number, text)`: `1 | text`, also `1. text`, `1: text`, `1) text`, `1 - text`, table rows `| 1 | text |`.
 /// Markdown marks around a line are ignored. Text copied from a rendered chat page can hold many answer lines on one line
@@ -81,7 +101,12 @@ impl App {
             self.say("No timed lyrics to copy");
             return;
         }
-        let mut text = String::from(TL_PROMPT);
+        let song = self.cur.and_then(|i| self.queue.get(i)).map(|s| match (s.title.trim(), s.artist.trim()) {
+            (t, "") => t.to_string(),
+            ("", a) => a.to_string(),
+            (t, a) => format!("{t} by {a}"),
+        }).unwrap_or_default();
+        let mut text = ly_tl_prompt(lines.len(), &song.replace(['\r', '\n'], " "));
         for (n, (_, t)) in lines.iter().enumerate() {
             text.push_str(&format!("{} | {}\n", n + 1, t.replace(['\r', '\n', '|'], " ")));
         }
