@@ -177,6 +177,13 @@ impl App {
         let fid = egui::Id::new("lyed_text");
         let (k_stamp, k_save) = ctx.input_mut(|i| (i.consume_key(egui::Modifiers::COMMAND, egui::Key::Enter), i.consume_key(egui::Modifiers::COMMAND, egui::Key::S)));
         let k_esc = esc_key(ctx, "lyed"); // not while CJK typing is composing
+        let mut act = self.lyed_prep(ctx, &mut e, secs, fid, k_stamp, k_save, k_esc);
+        act = self.lyed_draw(ctx, &mut e, r, fid, act);
+        self.lyed_act(ctx, e, act);
+    }
+
+    /// Editor keys of this frame: stamp the cursor line, first-frame focus. Returns the action: 1 save, 2 stamp, 3 download, 4 cancel, 0 none.
+    fn lyed_prep(&mut self, ctx: &egui::Context, e: &mut LyEd, secs: f64, fid: egui::Id, k_stamp: bool, k_save: bool, k_esc: bool) -> u8 {
         if k_stamp {
             e.stamp = true;
         }
@@ -204,6 +211,11 @@ impl App {
         } else if k_esc {
             act = 4;
         }
+        act
+    }
+
+    /// The editor box: title, buttons, text area. Returns `act` (changed by a button click).
+    fn lyed_draw(&mut self, ctx: &egui::Context, e: &mut LyEd, r: egui::Rect, fid: egui::Id, mut act: u8) -> u8 {
         let mono = egui::FontFamily::Name("ly-mono".into());
         egui::Area::new(egui::Id::new("lyed")).order(egui::Order::Middle).fixed_pos(r.min).constrain(false).show(ctx, |ui| {
             ui.set_clip_rect(r);
@@ -285,7 +297,11 @@ impl App {
                 self.ed_sc.glow(ui.painter(), sout.inner_rect, self.tint.ac);
             }
         });
+        act
+    }
 
+    /// Runs the chosen action; puts the editor back (`self.lyed`) unless it closed.
+    fn lyed_act(&mut self, ctx: &egui::Context, mut e: LyEd, act: u8) {
         match act {
             1 => {
                 let text = e.text.replace("\r\n", "\n");
