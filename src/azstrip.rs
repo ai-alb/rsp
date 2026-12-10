@@ -63,11 +63,13 @@ impl App {
             Some(Row::Song(si)) => {
                 let s = &self.songs[*si];
                 let stem = file_stem(&s.path);
+                // with O on the strip follows the English names (R116); the list itself stays in the order of the tagged text
+                let rom = crate::roman::is_on();
                 let t = if self.tab == Tab::Songs {
                     match self.sorts[0].0 {
-                        QSort::Title => if s.title.is_empty() { stem } else { s.title.clone() },
-                        QSort::Artist => s.artist.clone(),
-                        QSort::Album => s.album.clone(),
+                        QSort::Title => if s.title.is_empty() { stem } else if rom { crate::trans::peek(&s.title).unwrap_or_else(|| s.title.clone()) } else { s.title.clone() },
+                        QSort::Artist => if rom { crate::roman::peek_artist(&s.artist).unwrap_or_else(|| s.artist.clone()) } else { s.artist.clone() },
+                        QSort::Album => if rom { crate::trans::peek(&s.album).unwrap_or_else(|| s.album.clone()) } else { s.album.clone() },
                         QSort::Genre => s.genre.clone(),
                         QSort::Folder => self.sdir[*si].clone(),
                         _ => stem,

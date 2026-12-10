@@ -72,6 +72,11 @@ fn get(s: &str) -> Option<String> {
     if let Some(o) = crate::official::get(s) {
         return Some(o);
     }
+    rules(s)
+}
+
+/// The offline romanization of `s` (table of earlier results first). `None` for text that is not Korean / Chinese / Japanese.
+fn rules(s: &str) -> Option<String> {
     if let Some(r) = map().read().ok().and_then(|m| m.get(s).cloned()) {
         return Some(r);
     }
@@ -139,6 +144,17 @@ pub fn show(s: &str) -> Cow<'_, str> {
         Some(r) => Cow::Owned(r),
         None => Cow::Borrowed(s),
     }
+}
+
+/// English text of the first name of an artist tag, from what is already known (your names, official names, the offline rules).
+/// Never starts an online lookup, unlike `get`: the A-Z strip asks about every row of the list (R116). `None` = shown as tagged.
+pub fn peek_artist(s: &str) -> Option<String> {
+    if !is_on() {
+        return None;
+    }
+    let p = parts(s).next()?;
+    let r = over().read().ok().and_then(|m| m.get(p).cloned()).or_else(|| crate::official::peek(p)).or_else(|| rules(p))?;
+    (r != p).then_some(r)
 }
 
 /// Artist names are separated by ";" or " / " (as everywhere else in the app).

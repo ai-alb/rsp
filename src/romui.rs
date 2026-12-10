@@ -10,6 +10,7 @@ impl App {
     fn rom_set(&mut self, ctx: &egui::Context, on: bool) {
         crate::roman::set_on(on);
         self.put("rom", if on { "1" } else { "0" });
+        self.dirty = true; // the A-Z strip follows the names shown (R116)
         ctx.request_repaint();
     }
 

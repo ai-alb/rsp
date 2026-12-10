@@ -114,6 +114,14 @@ pub fn get(s: &str) -> Option<String> {
     None
 }
 
+/// Like `get`, but never starts a lookup: only an answer that is already known (the A-Z strip asks about every row, R116).
+pub fn peek(s: &str) -> Option<String> {
+    if !is_on() {
+        return None;
+    }
+    sh().done.read().ok().and_then(|d| d.get(s).cloned()).filter(|o| !o.is_empty())
+}
+
 /// True while the lookup of this name is still open: lookup on, a CJK artist name of the library, no answer yet, not paused.
 pub fn pending(s: &str) -> bool {
     is_on() && !paused() && cjk(s) && crate::roman::is_artist(s) && sh().done.read().is_ok_and(|d| !d.contains_key(s))

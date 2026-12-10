@@ -353,6 +353,15 @@ pub fn ask(s: &str) -> Option<String> {
     None
 }
 
+/// The English text of a title or album when it is already known, never queued (like `ask`, without the request and the mark).
+pub fn peek(s: &str) -> Option<String> {
+    if !wants(s) {
+        return None;
+    }
+    let t = sh().done.read().ok().and_then(|d| d.get(s).cloned())?;
+    (!t.is_empty() && !t.eq_ignore_ascii_case(s)).then_some(t)
+}
+
 /// What to draw for a title or album: with O on (romanized names) the English text when it is known, else the original.
 /// Works while the G switch is off; an unknown text is queued.
 pub fn shown(s: &str) -> Cow<'_, str> {
