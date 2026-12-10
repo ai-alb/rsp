@@ -497,9 +497,21 @@ fn setup_style(ctx: &egui::Context) {
 fn setup_fonts(ctx: &egui::Context) {
     let mut fd = egui::FontDefinitions::default();
     let dir = std::env::var("WINDIR").map(|w| std::path::PathBuf::from(w).join("Fonts")).unwrap_or_else(|_| "C:\\Windows\\Fonts".into());
+    // every file is read on its own thread (cold start: the CJK files are 5-20 MB each, read one after another they added up); the result
+    // is the same as reading them in turn
+    const WEIGHTS: [(&str, &str); 3] = [("segoe", "segoeui.ttf"), ("segoe-semibold", "seguisb.ttf"), ("segoe-bold", "segoeuib.ttf")];
+    const FALLBACKS: [&str; 6] = ["msyh.ttc", "YuGothR.ttc", "malgun.ttf", "msjh.ttc", "simsun.ttc", "seguisym.ttf"];
+    let (w_bytes, f_bytes, face_bytes): (Vec<Option<Vec<u8>>>, Vec<Option<Vec<u8>>>, Vec<Option<Vec<u8>>>) = std::thread::scope(|sc| {
+        let dir = &dir;
+        let w: Vec<_> = WEIGHTS.iter().map(|(_, file)| sc.spawn(move || std::fs::read(dir.join(file)).ok())).collect();
+        let f: Vec<_> = FALLBACKS.iter().map(|name| sc.spawn(move || std::fs::read(dir.join(name)).ok())).collect();
+        let fc: Vec<_> = crate::lyrics::FACES.iter().map(|(_, files)| sc.spawn(move || files.iter().find_map(|f| std::fs::read(dir.join(f)).ok()))).collect();
+        let join = |v: Vec<std::thread::ScopedJoinHandle<Option<Vec<u8>>>>| -> Vec<Option<Vec<u8>>> { v.into_iter().map(|h| h.join().ok().flatten()).collect() };
+        (join(w), join(f), join(fc))
+    });
     let mut weights: Vec<(&str, &str)> = vec![];
-    for (key, file) in [("segoe", "segoeui.ttf"), ("segoe-semibold", "seguisb.ttf"), ("segoe-bold", "segoeuib.ttf")] {
-        if let Ok(bytes) = std::fs::read(dir.join(file)) {
+    for ((key, file), bytes) in WEIGHTS.into_iter().zip(w_bytes) {
+        if let Some(bytes) = bytes {
             fd.font_data.insert(key.to_string(), Arc::new(egui::FontData::from_owned(bytes)));
             weights.push((key, file));
         }
@@ -511,8 +523,8 @@ fn setup_fonts(ctx: &egui::Context) {
         }
     }
     let mut fallbacks: Vec<String> = vec![];
-    for (i, name) in ["msyh.ttc", "YuGothR.ttc", "malgun.ttf", "msjh.ttc", "simsun.ttc", "seguisym.ttf"].iter().enumerate() {
-        if let Ok(bytes) = std::fs::read(dir.join(name)) {
+    for (i, bytes) in f_bytes.into_iter().enumerate() {
+        if let Some(bytes) = bytes {
             let key = format!("sys{i}");
             fd.font_data.insert(key.clone(), Arc::new(egui::FontData::from_owned(bytes)));
             for fam in [egui::FontFamily::Proportional, egui::FontFamily::Monospace] {
@@ -534,9 +546,9 @@ fn setup_fonts(ctx: &egui::Context) {
         fd.families.insert(egui::FontFamily::Name(fam.into()), v);
     }
     // the faces of the lyrics "Aa" panel (the first file that exists; else the normal font)
-    for (fam, files) in crate::lyrics::FACES {
+    for ((fam, _), bytes) in crate::lyrics::FACES.into_iter().zip(face_bytes) {
         let mut v: Vec<String> = vec![];
-        if let Some(bytes) = files.iter().find_map(|f| std::fs::read(dir.join(f)).ok()) {
+        if let Some(bytes) = bytes {
             fd.font_data.insert(fam.to_string(), Arc::new(egui::FontData::from_owned(bytes)));
             v.push(fam.to_string());
         }
