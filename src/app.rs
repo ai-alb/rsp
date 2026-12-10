@@ -2714,10 +2714,12 @@ impl App {
             Some(Err(_)) | None => None,
         };
         self.engine_probe = None;
+        if found == Some(false) {
+            // no device yet: the next try (2 s later) starts a new check
+            self.engine_err = "no audio output device".into();
+            return;
+        }
         if found != Some(true) {
-            if found == Some(false) {
-                self.engine_err = "no audio output device".into();
-            }
             let (tx, rx) = std::sync::mpsc::channel();
             if std::thread::Builder::new().name("audio-probe".into()).spawn(move || {
                 let _ = tx.send(Engine::device_ok());
@@ -4017,12 +4019,15 @@ impl eframe::App for App {
             }
         }
         if self.engine_lost.is_some() {
-            if self.engine_retry.elapsed() >= Duration::from_secs(2) {
+            // a running device check answers within milliseconds: read it quickly. Only a failed check waits 2 s for the next one
+            let wait = if self.engine_probe.is_some() { Duration::from_millis(30) } else { Duration::from_secs(2) };
+            if self.engine_retry.elapsed() >= wait {
                 self.engine_retry = Instant::now();
                 self.rebuild_engine();
             }
             if self.engine_lost.is_some() {
-                ctx.request_repaint_after(Duration::from_secs(2));
+                let wait = if self.engine_probe.is_some() { Duration::from_millis(30) } else { Duration::from_secs(2) };
+                ctx.request_repaint_after(wait);
             }
         }
         if let Some(p) = self.engine.as_ref().and_then(|e| e.take_advanced()) {
