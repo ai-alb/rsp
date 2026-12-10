@@ -5,7 +5,8 @@ impl App {
     fn bar_times(&self, cur_song: &Option<Arc<Song>>) -> (bool, f64, f64) {
         let playing = self.engine.as_ref().is_some_and(|e| e.is_playing());
         let dur = cur_song.as_ref().map_or(0.0, |s| if s.dur > 0.0 { s.dur as f64 } else { self.engine.as_ref().and_then(|e| e.duration(&s.path)).unwrap_or(0.0) });
-        let pos = self.engine.as_ref().map_or(0.0, |e| e.position()).min(dur.max(0.0));
+        let pos = self.engine.as_ref().map_or(0.0, |e| e.position());
+        let pos = if dur > 0.0 { pos.min(dur) } else { pos }; // R235: length unknown (raw AAC, odd VBR): show the elapsed time, do not clamp it to 0
         let held = self.seek_to.filter(|(t, at)| at.elapsed() < Duration::from_millis(1200) && (pos - t).abs() > 1.5).map(|(t, _)| t);
         (playing, dur, self.seeking.or(held).unwrap_or(pos))
     }

@@ -77,7 +77,14 @@ impl App {
         }
         let want = match self.ly.over {
             Some(o) => o,
-            None if self.ly.style.auto_hide => self.ly.path.is_some() && !self.ly.doc.is_empty(),
+            // R281: while the .lrc read of a new song is in flight `doc` is empty: keep the pane as it is until the answer is applied
+            None if self.ly.style.auto_hide => {
+                if LY_RX.lock().unwrap().is_some() {
+                    self.ly.shown
+                } else {
+                    self.ly.path.is_some() && !self.ly.doc.is_empty()
+                }
+            }
             None => self.ly.pane_lyrics,
         };
         if want != self.ly.shown {

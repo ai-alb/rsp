@@ -107,10 +107,15 @@ impl QueueDrag {
         if !self.go || self.settling() {
             return 0.0;
         }
-        if self.y < view_top + ZONE {
-            -((view_top + ZONE - self.y) / ZONE * SPEED).ceil()
-        } else if self.y > view_bottom - ZONE {
-            ((self.y - (view_bottom - ZONE)) / ZONE * SPEED).ceil()
+        // R292: in a very short list the two zones must not overlap, or the lower one is never reached
+        let zone = ZONE.min((view_bottom - view_top) / 3.0);
+        if zone <= 0.0 {
+            return 0.0;
+        }
+        if self.y < view_top + zone {
+            -((view_top + zone - self.y) / zone * SPEED).ceil()
+        } else if self.y > view_bottom - zone {
+            ((self.y - (view_bottom - zone)) / zone * SPEED).ceil()
         } else {
             0.0
         }

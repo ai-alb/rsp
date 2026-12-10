@@ -367,10 +367,7 @@ impl App {
                 pick = Some(Tab::Songs);
             }
             if shown[1] && chip(ui, ph::FOLDER, self.tab == Tab::Dir, true, "Directory", words) && self.tab != Tab::Dir {
-                self.tab = Tab::Dir;
-                self.dirty = true;
-                self.nav_gen = self.nav_gen.wrapping_add(1);
-                self.put("tab", "dir");
+                self.set_tab(Tab::Dir); // R252: same path as the other chips (also clears `group`)
             }
             if self.tab == Tab::Dir {
                 for (m, icon, tip, key) in [(DirMode::Linear, ph::LIST, "Linear", "linear"), (DirMode::Tree, ph::TREE_STRUCTURE, "Tree", "tree")] {
