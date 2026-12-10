@@ -441,6 +441,17 @@ impl App {
             ctx.request_repaint();
         }
 
+        self.ly_tools(&ctx, &mut host, tools_right, phone);
+        self.ly_panel(&ctx, area, ac);
+        if let Some(e) = &mut self.lyed {
+            e.area = area;
+            e.right = tools_right;
+            e.seen = true;
+        }
+    }
+
+    /// Buttons at the top right of the lyrics pane: Edit / Add lyrics, Find lyrics, Aa, LLM copy / paste.
+    fn ly_tools(&mut self, ctx: &egui::Context, host: &mut egui::Ui, tools_right: f32, phone: bool) {
         // #lyt: the tools at the top right
         // a round 32 px button like Theme / the pane switch (phone: 36 px like the round Lyrics / Player button), top 10 in the window's button row
         let d = if phone { 36.0 } else { 32.0 };
@@ -456,16 +467,16 @@ impl App {
         let aa_right = if has_song { find_right - fw - 8.0 } else { tools_right };
         if has_song {
             let er = egui::Rect::from_min_size(egui::pos2(tools_right - ew, top), egui::vec2(ew, d));
-            if ly_pill(&mut host, "edly", er, compact.then_some("edit"), (!compact).then_some(edit_label), egui::Color32::from_black_alpha(89), egui::Color32::WHITE, edit_label).clicked() {
+            if ly_pill(host, "edly", er, compact.then_some("edit"), (!compact).then_some(edit_label), egui::Color32::from_black_alpha(89), egui::Color32::WHITE, edit_label).clicked() {
                 self.lyed_open();
             }
             let fr = egui::Rect::from_min_size(egui::pos2(find_right - fw, top), egui::vec2(fw, d));
-            if ly_pill(&mut host, "lfetch", fr, compact.then_some("scope"), (!compact).then_some("Find lyrics"), egui::Color32::from_black_alpha(89), egui::Color32::WHITE, "Search lrclib.net and pick the right lyrics before saving").clicked() {
+            if ly_pill(host, "lfetch", fr, compact.then_some("scope"), (!compact).then_some("Find lyrics"), egui::Color32::from_black_alpha(89), egui::Color32::WHITE, "Search lrclib.net and pick the right lyrics before saving").clicked() {
                 self.lyp_open();
             }
         }
         let r = egui::Rect::from_min_size(egui::pos2(aa_right - d, top), egui::vec2(d, d));
-        if ly_pill(&mut host, "lsb", r, None, Some("Aa"), egui::Color32::from_black_alpha(89), egui::Color32::WHITE, "Lyrics appearance").clicked() {
+        if ly_pill(host, "lsb", r, None, Some("Aa"), egui::Color32::from_black_alpha(89), egui::Color32::WHITE, "Lyrics appearance").clicked() {
             self.ly.set_open = !self.ly.set_open;
         }
         self.ly.aa_btn = r;
@@ -475,18 +486,12 @@ impl App {
             let (cw, pw) = if compact { (34.0, 34.0) } else { (ly_word_w(&host, ct), ly_word_w(&host, pt)) };
             let pr = egui::Rect::from_min_size(egui::pos2(aa_right - d - 8.0 - pw, top), egui::vec2(pw, d));
             let cr = egui::Rect::from_min_size(egui::pos2(aa_right - d - 8.0 - pw - 8.0 - cw, top), egui::vec2(cw, d));
-            if ly_pill(&mut host, "lcopy", cr, compact.then_some("copy"), (!compact).then_some(ct), egui::Color32::from_black_alpha(89), egui::Color32::WHITE, "LLM copy: the lyrics with a prompt for an LLM. Paste them into the LLM, copy its answer, then click LLM paste (or press Ctrl+V)").clicked() {
+            if ly_pill(host, "lcopy", cr, compact.then_some("copy"), (!compact).then_some(ct), egui::Color32::from_black_alpha(89), egui::Color32::WHITE, "LLM copy: the lyrics with a prompt for an LLM. Paste them into the LLM, copy its answer, then click LLM paste (or press Ctrl+V)").clicked() {
                 self.ly_tl_copy(&ctx);
             }
-            if ly_pill(&mut host, "lpaste", pr, compact.then_some("paste"), (!compact).then_some(pt), egui::Color32::from_black_alpha(89), egui::Color32::WHITE, "LLM paste: save the answer of the LLM from the clipboard as the English line under each lyric line").clicked() {
+            if ly_pill(host, "lpaste", pr, compact.then_some("paste"), (!compact).then_some(pt), egui::Color32::from_black_alpha(89), egui::Color32::WHITE, "LLM paste: save the answer of the LLM from the clipboard as the English line under each lyric line").clicked() {
                 self.ly_tl_paste_ask(&ctx);
             }
-        }
-        self.ly_panel(&ctx, area, ac);
-        if let Some(e) = &mut self.lyed {
-            e.area = area;
-            e.right = tools_right;
-            e.seen = true;
         }
     }
 
