@@ -1,9 +1,8 @@
-// Song tags from the web (tag editor, "Find online"). One source at a time, chosen by the user: MusicBrainz, NetEase, iTunes or
+// Song tags from the web (used by `trans.rs` to look up official English titles and albums). One source per call: MusicBrainz, NetEase, iTunes or
 // Deezer. Everything here blocks: call it from a thread. The artist and the title of the song are sent to the chosen service.
 use crate::lysearch::{http_json, uenc};
 use serde_json::Value;
 
-pub const SOURCES: [&str; 4] = ["MusicBrainz", "NetEase", "iTunes", "Deezer"];
 const LIMIT: usize = 12;
 const NE: &str = "https://music.163.com/";
 

@@ -314,7 +314,6 @@ pub struct App {
     details: Option<Details>,        // Song details dialog (Now Playing menu)
     arted: Option<ArtEd>,            // album art editor dialog
     taged: Option<TagEd>,            // tag editor dialog
-    tf: Option<TagFind>,             // "Find tags online" dialog (tag editor)
     tlp: Option<TlPick>,             // "English tags" list: approve translated titles / albums, then write them
     ly_ask: Option<LyAsk>,           // its consent / confirm box
     ly_sc: crate::scroll::Scroller,
@@ -390,7 +389,6 @@ include!("details.rs");
 include!("arted.rs");
 include!("taged.rs");
 include!("tlpick.rs");
-include!("tagfind.rs");
 include!("romui.rs");
 include!("winmove.rs");
 include!("movemute.rs");
@@ -420,7 +418,7 @@ impl eframe::App for App {
             egui::Event::MouseWheel { unit, delta, modifiers, .. } if !modifiers.ctrl => {
                 let Some(p) = pos else { return true };
                 let top = ctx.layer_id_at(p);
-                if self.lyp.is_some() || self.ly_ask.is_some() || self.details.is_some() || self.arted.is_some() || self.taged.is_some() || self.tlp.is_some() || self.tf.is_some() {
+                if self.lyp.is_some() || self.ly_ask.is_some() || self.details.is_some() || self.arted.is_some() || self.taged.is_some() || self.tlp.is_some() {
                     return true;
                 }
                 if self.ed_sc.wheel(p, top, *unit, delta.y) {
@@ -570,7 +568,7 @@ impl eframe::App for App {
         }
         self.kb_keys(ctx);
         // keys (not while typing in a box)
-        if !ctx.egui_wants_keyboard_input() && !self.help_open && self.lyp.is_none() && self.ly_ask.is_none() && self.details.is_none() && self.arted.is_none() && self.taged.is_none() && self.tlp.is_none() && self.tf.is_none() {
+        if !ctx.egui_wants_keyboard_input() && !self.help_open && self.lyp.is_none() && self.ly_ask.is_none() && self.details.is_none() && self.arted.is_none() && self.taged.is_none() && self.tlp.is_none() {
             let pk = self.keymap.pressed(ctx);
             if Keymap::is(pk, Act::Play) {
                 self.toggle_play();
@@ -757,7 +755,6 @@ impl eframe::App for App {
         self.ly_ask_ui(&ctx);
         self.details_ui(&ctx);
         self.arted_ui(&ctx);
-        self.tf_ui(&ctx); // before the tag editor: it sits on top of it and takes the Escape key first
         self.taged_ui(&ctx);
         self.tlp_ui(&ctx);
         window_buttons(&ctx);
@@ -888,7 +885,7 @@ impl eframe::App for App {
         // ---- wheel over the player bar (not the seek bar) and the player pane changes the volume (HTML volWheel); pop-up #vhud
         let (events, now_s, hover) = ui.input(|i| (i.events.clone(), i.time, i.pointer.hover_pos()));
         // not while a dialog (shortcuts list, lyrics pick / edit / ask) is open: its wheel belongs to the dialog
-        let modal = self.help_open || self.lyp.is_some() || self.lyed.is_some() || self.ly_ask.is_some() || self.details.is_some() || self.arted.is_some() || self.taged.is_some() || self.tlp.is_some() || self.tf.is_some();
+        let modal = self.help_open || self.lyp.is_some() || self.lyed.is_some() || self.ly_ask.is_some() || self.details.is_some() || self.arted.is_some() || self.taged.is_some() || self.tlp.is_some();
         if let Some(pp) = hover.filter(|_| !modal) {
             if (self.bar_rect.contains(pp) && !self.seek_rect.contains(pp)) || self.np_rect.contains(pp) {
                 for ev in events {
