@@ -81,21 +81,10 @@ fn ogg(r: &mut Reader, res: &mut Tags) -> Result<(), Fail> {
         if let Some(q) = raw.iter().position(|&b| b == b'=').filter(|&q| q > 0) {
             let skip = q as u64 + 1;
             let key = utf8(&raw[..q]).to_uppercase();
+            // only the picture matters (the callers use `pic`; the text comments were decoded here once and never used): stop at the first
             if key == "METADATA_BLOCK_PICTURE" {
-                if pic.is_none() {
-                    pic = Some((p + skip, l.saturating_sub(skip)));
-                }
-            } else {
-                let slot = match key.as_str() {
-                    "TITLE" => Some(&mut res.title),
-                    "ARTIST" => Some(&mut res.artist),
-                    "ALBUM" => Some(&mut res.album),
-                    "GENRE" => Some(&mut res.genre),
-                    _ => None,
-                };
-                if let Some(slot) = slot {
-                    first(slot, || Ok(trim(&utf8(&rd(r, p + skip, l.saturating_sub(skip).min(2048))?))))?;
-                }
+                pic = Some((p + skip, l.saturating_sub(skip)));
+                break;
             }
         }
         p += l;

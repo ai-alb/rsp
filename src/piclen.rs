@@ -1,5 +1,5 @@
-//! (from thumbpack, trimmed to the picture length; no text decoding) Port of the player's `fastTags` / `loadArt` (v113). Only the album text and the picture
-//! reference are kept, because only those go into the thumbnail key.
+//! (from thumbpack, trimmed to the picture length; no text decoding) Port of the player's `fastTags` / `loadArt` (v113). Only the picture
+//! reference is kept: its length goes into the thumbnail key, its position is used to read MP3 covers directly. Tags come from `tagread`.
 //! Keep the quirks: `Ref::len` must be the same number the player records.
 
 use std::fs::File;
@@ -168,10 +168,6 @@ impl Ref {
 
 #[derive(Default)]
 pub struct Tags {
-    pub title: String,
-    pub artist: String,
-    pub album: String,
-    pub genre: String,
     pub pic: Option<Ref>,
 }
 
@@ -236,18 +232,8 @@ fn le32(b: &[u8], p: usize) -> Option<u32> {
 fn syncsafe(b: &[u8]) -> u64 {
     b.iter().fold(0, |a, &x| (a << 7) | (x & 127) as u64)
 }
-/// JavaScript's String.trim.
-fn trim(s: &str) -> String {
-    s.trim_matches(|c: char| (c.is_whitespace() && c != '\u{85}') || c == '\u{feff}').to_string()
-}
 fn utf8(b: &[u8]) -> String {
     String::from_utf8_lossy(b).into_owned()
-}
-fn first(slot: &mut String, v: impl FnOnce() -> io::Result<String>) -> io::Result<()> {
-    if slot.is_empty() {
-        *slot = v()?;
-    }
-    Ok(())
 }
 
 pub fn read_tags(path: &Path) -> Result<Tags, Fail> {
