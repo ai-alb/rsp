@@ -18,6 +18,20 @@ struct ArtItem {
 struct ArtDone {
     ok: Vec<String>,
     errs: Vec<String>,
+    cancelled: bool, // the user pressed Cancel: the songs not reached stay unchanged
+}
+
+/// A picture chosen from disk, read and decoded by a worker: name, bytes, size, grid picture (width, height, RGBA).
+type ArtFile = Result<(String, Vec<u8>, u32, u32, usize, usize, Vec<u8>), String>;
+
+type ArtJob = (usize, String, Vec<String>); // item index, grid picture url, full picture urls
+
+/// Grid pictures are fetched by at most `ART_WORKERS` threads. A new search stops the old pool: its jobs are dropped (R120).
+const ART_WORKERS: usize = 4;
+
+struct ArtPool {
+    q: std::sync::Mutex<(std::collections::VecDeque<ArtJob>, usize)>, // jobs waiting, workers running
+    stop: std::sync::atomic::AtomicBool,
 }
 
 struct ArtEd {
@@ -36,6 +50,9 @@ struct ArtEd {
     trx: Option<Receiver<ArtThumb>>,
     ttx: Option<std::sync::mpsc::Sender<ArtThumb>>,
     save: Option<Receiver<Result<ArtDone, String>>>,
+    prog: Option<(Arc<std::sync::atomic::AtomicUsize>, Arc<std::sync::atomic::AtomicBool>)>, // running save: songs done, cancel flag
+    pool: Option<Arc<ArtPool>>, // workers of the current search
+    frx: Option<Receiver<ArtFile>>, // a picture chosen from disk, being read
     msg: Option<String>, // problem shown in the footer
 }
 
@@ -45,18 +62,50 @@ fn art_rgba(img: &image::DynamicImage) -> (usize, usize, Vec<u8>) {
     (t.width() as usize, t.height() as usize, t.into_raw())
 }
 
-fn art_spawn_thumb(tx: std::sync::mpsc::Sender<ArtThumb>, ctx: egui::Context, idx: usize, url: String, full: Vec<String>) {
-    std::thread::spawn(move || {
+fn art_spawn_thumb(pool: &Arc<ArtPool>, tx: std::sync::mpsc::Sender<ArtThumb>, ctx: egui::Context, idx: usize, url: String, full: Vec<String>) {
+    use std::sync::atomic::Ordering;
+    let start = {
+        let Ok(mut g) = pool.q.lock() else { return };
+        g.0.push_back((idx, url, full));
+        if g.1 < ART_WORKERS {
+            g.1 += 1;
+            true
+        } else {
+            false
+        }
+    };
+    if !start {
+        return;
+    }
+    let pool = pool.clone();
+    std::thread::spawn(move || loop {
+        let (idx, url, full) = {
+            let Ok(mut g) = pool.q.lock() else { return };
+            if pool.stop.load(Ordering::Relaxed) {
+                g.0.clear();
+            }
+            match g.0.pop_front() {
+                Some(j) => j,
+                None => {
+                    g.1 -= 1; // under the lock: a job pushed now starts a new worker
+                    return;
+                }
+            }
+        };
+        let mut gone = false;
         if let Ok(b) = crate::artsearch::fetch(&url) {
             if let Ok(img) = image::load_from_memory(&b) {
                 let (w, h, px) = art_rgba(&img);
-                let _ = tx.send((idx, w, h, Some(px)));
+                gone |= tx.send((idx, w, h, Some(px))).is_err();
                 ctx.request_repaint();
             }
         }
         if let Some((w, h)) = crate::artsearch::probe_size(&full) {
-            let _ = tx.send((idx, w as usize, h as usize, None));
+            gone |= tx.send((idx, w as usize, h as usize, None)).is_err();
             ctx.request_repaint();
+        }
+        if gone {
+            pool.stop.store(true, Ordering::Relaxed); // the dialog is gone: drop the rest
         }
     });
 }
@@ -99,6 +148,9 @@ fn art_search(ctx: &egui::Context, e: &mut ArtEd) {
     e.srx = None;
     e.trx = None;
     e.ttx = None;
+    if let Some(p) = e.pool.take() {
+        p.stop.store(true, std::sync::atomic::Ordering::Relaxed); // old searches stop fetching pictures
+    }
     e.pending = 0;
     if e.artist.trim().is_empty() && e.album.trim().is_empty() {
         e.msg = Some("Type an artist and an album to search.".into());
@@ -113,6 +165,7 @@ fn art_search(ctx: &egui::Context, e: &mut ArtEd) {
     e.srx = Some(rx);
     e.trx = Some(trx);
     e.ttx = Some(ttx);
+    e.pool = Some(Arc::new(ArtPool { q: Default::default(), stop: Default::default() }));
     e.pending = names.len();
 }
 
@@ -149,10 +202,10 @@ fn art_poll(ctx: &egui::Context, e: &mut ArtEd) -> Option<Result<ArtDone, String
     }
     for c in found {
         let idx = e.items.len();
-        if let Some(tx) = &e.ttx {
+        if let (Some(tx), Some(pool)) = (&e.ttx, &e.pool) {
             let u = if !c.thumb.is_empty() { c.thumb.clone() } else { c.full.first().cloned().unwrap_or_default() };
             if !u.is_empty() {
-                art_spawn_thumb(tx.clone(), ctx.clone(), idx, u, c.full.clone());
+                art_spawn_thumb(pool, tx.clone(), ctx.clone(), idx, u, c.full.clone());
             }
         }
         e.items.push(ArtItem { c, local: None, dim: None, tex: None });
@@ -167,6 +220,27 @@ fn art_poll(ctx: &egui::Context, e: &mut ArtEd) -> Option<Result<ArtDone, String
             }
         }
     }
+    if let Some(rx) = &e.frx {
+        match rx.try_recv() {
+            Ok(r) => {
+                e.frx = None;
+                match r {
+                    Ok((name, bytes, w, h, tw, th, px)) => {
+                        let tex = ctx.load_texture("arted_file", egui::ColorImage::from_rgba_unmultiplied([tw, th], &px), egui::TextureOptions::LINEAR);
+                        e.items.push(ArtItem { c: ArtCand { src: "File", album: name, ..Default::default() }, local: Some(Arc::new(bytes)), dim: Some((w, h)), tex: Some(tex) });
+                        e.sel = Some(e.items.len() - 1);
+                        e.msg = None;
+                    }
+                    Err(m) => e.msg = Some(m),
+                }
+            }
+            Err(TryRecvError::Empty) => ctx.request_repaint_after(Duration::from_millis(100)),
+            Err(TryRecvError::Disconnected) => {
+                e.frx = None;
+                e.msg = Some("Reading the picture stopped unexpectedly".into());
+            }
+        }
+    }
     let mut res = None;
     if let Some(rx) = &e.save {
         match rx.try_recv() {
@@ -177,6 +251,7 @@ fn art_poll(ctx: &egui::Context, e: &mut ArtEd) -> Option<Result<ArtDone, String
     }
     if res.is_some() {
         e.save = None;
+        e.prog = None;
     }
     res
 }
@@ -186,7 +261,11 @@ fn art_save(ctx: &egui::Context, e: &mut ArtEd) {
     let Some(it) = e.sel.and_then(|i| e.items.get(i)) else { return };
     let (full, local, paths, c2) = (it.c.full.clone(), it.local.clone(), e.paths.clone(), ctx.clone());
     let (tx, rx) = channel();
+    let prog = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let cancel = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let (prog2, cancel2) = (prog.clone(), cancel.clone());
     std::thread::spawn(move || {
+        use std::sync::atomic::Ordering;
         let r = (|| -> Result<ArtDone, String> {
             let bytes = match local {
                 Some(b) => (*b).clone(),
@@ -194,8 +273,12 @@ fn art_save(ctx: &egui::Context, e: &mut ArtEd) {
             };
             let prep = crate::artedit::prepare(&bytes)?;
             // the picture is fetched and prepared once; every song is written one after the other, a failed song stays unchanged
-            let mut done = ArtDone { ok: Vec::new(), errs: Vec::new() };
+            let mut done = ArtDone { ok: Vec::new(), errs: Vec::new(), cancelled: false };
             for p in &paths {
+                if cancel2.load(Ordering::Relaxed) {
+                    done.cancelled = true;
+                    break;
+                }
                 match crate::artedit::embed(Path::new(p), &prep) {
                     Ok(()) => done.ok.push(p.clone()),
                     Err(m) => {
@@ -203,6 +286,7 @@ fn art_save(ctx: &egui::Context, e: &mut ArtEd) {
                         done.errs.push(if paths.len() == 1 { m } else { format!("{name}: {m}") });
                     }
                 }
+                prog2.fetch_add(1, Ordering::Relaxed);
             }
             Ok(done)
         })();
@@ -210,33 +294,34 @@ fn art_save(ctx: &egui::Context, e: &mut ArtEd) {
         c2.request_repaint();
     });
     e.save = Some(rx);
+    e.prog = Some((prog, cancel));
     e.msg = None;
 }
 
 /// "Choose image file": the fallback when the web has nothing. The picture becomes one more card and is selected.
 fn art_choose_file(ctx: &egui::Context, e: &mut ArtEd) {
     let Some(f) = rfd::FileDialog::new().add_filter("Picture", &["jpg", "jpeg", "png", "webp"]).pick_file() else { return };
-    let bytes = match std::fs::read(&f) {
-        Ok(b) => b,
-        Err(err) => {
-            e.msg = Some(format!("Cannot read the file ({err})"));
-            return;
-        }
-    };
-    if bytes.len() > crate::artedit::MAX_SOURCE {
-        e.msg = Some("That picture is too large (over 40 MB).".into());
-        return;
-    }
-    let Ok(img) = image::load_from_memory(&bytes) else {
-        e.msg = Some("That file is not a picture the player can read (jpg, png, webp).".into());
-        return;
-    };
-    let (w, h) = (img.width(), img.height());
-    let (tw, th, px) = art_rgba(&img);
-    let tex = ctx.load_texture("arted_file", egui::ColorImage::from_rgba_unmultiplied([tw, th], &px), egui::TextureOptions::LINEAR);
-    let name = f.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
-    e.items.push(ArtItem { c: ArtCand { src: "File", album: name, ..Default::default() }, local: Some(Arc::new(bytes)), dim: Some((w, h)), tex: Some(tex) });
-    e.sel = Some(e.items.len() - 1);
+    // read + decode in a worker: a big picture or a network share must not stall the window (R121)
+    let (tx, rx) = channel();
+    let c2 = ctx.clone();
+    std::thread::spawn(move || {
+        let r = (|| -> ArtFile {
+            let bytes = std::fs::read(&f).map_err(|err| format!("Cannot read the file ({err})"))?;
+            if bytes.len() > crate::artedit::MAX_SOURCE {
+                return Err("That picture is too large (over 40 MB).".into());
+            }
+            let Ok(img) = image::load_from_memory(&bytes) else {
+                return Err("That file is not a picture the player can read (jpg, png, webp).".into());
+            };
+            let (w, h) = (img.width(), img.height());
+            let (tw, th, px) = art_rgba(&img);
+            let name = f.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
+            Ok((name, bytes, w, h, tw, th, px))
+        })();
+        let _ = tx.send(r);
+        c2.request_repaint();
+    });
+    e.frx = Some(rx);
     e.msg = None;
 }
 
@@ -297,6 +382,9 @@ impl App {
             trx: None,
             ttx: None,
             save: None,
+            prog: None,
+            pool: None,
+            frx: None,
             msg: None,
         };
         art_search(ctx, &mut e);
@@ -348,12 +436,16 @@ impl App {
                 if !d.ok.is_empty() {
                     self.art_saved_many(ctx, &d.ok);
                 }
-                if d.errs.is_empty() {
-                    return;
-                }
-                let first = d.errs[0].clone();
                 let total = e.paths.len();
-                e.msg = Some(if total == 1 { first } else { format!("Saved {} of {total} songs. {} failed, first problem: {first}", d.ok.len(), d.errs.len()) });
+                if d.cancelled {
+                    e.msg = Some(format!("Cancelled: saved {} of {total} songs{}.", d.ok.len(), if d.errs.is_empty() { String::new() } else { format!(", {} failed, first problem: {}", d.errs.len(), d.errs[0]) }));
+                } else {
+                    if d.errs.is_empty() {
+                        return;
+                    }
+                    let first = d.errs[0].clone();
+                    e.msg = Some(if total == 1 { first } else { format!("Saved {} of {total} songs. {} failed, first problem: {first}", d.ok.len(), d.errs.len()) });
+                }
             }
             Some(Err(m)) => e.msg = Some(m),
             None => {}
@@ -365,6 +457,8 @@ impl App {
         let (mut close, mut do_search, mut do_save, mut do_file) = (false, false, false, false);
         let mut src_click: Option<usize> = None; // 0 = All, 1.. = one source
         let saving = e.save.is_some();
+        let mut cancel_req = false;
+        let busy_file = e.frx.is_some();
         let amber = egui::Color32::from_rgb(255, 176, 64);
         egui::Area::new(egui::Id::new("arted")).order(egui::Order::Foreground).fixed_pos(screen.min).constrain(false).show(ctx, |ui| {
             ui.allocate_rect(screen, egui::Sense::click_and_drag());
@@ -465,7 +559,8 @@ impl App {
 
             // footer buttons (right to left: Close, Save, Choose)
             let by = bx.bottom() - 18.0 - 34.0;
-            let cw = lyp_tw(&b, "Close", 13.6) + 42.0;
+            let cl_label = if saving && many { "Cancel" } else { "Close" };
+            let cw = lyp_tw(&b, cl_label, 13.6) + 42.0;
             let cl = egui::Rect::from_min_size(egui::pos2(bx.right() - 18.0 - cw, by), egui::vec2(cw, 34.0));
             let sl = if saving { "Saving..." } else { "Save cover" };
             let svw = lyp_tw(&b, "Save cover", 13.6) + 42.0;
@@ -473,20 +568,24 @@ impl App {
             let chl = "Choose image file...";
             let chw = lyp_tw(&b, chl, 13.6) + 42.0;
             let ch = egui::Rect::from_min_size(egui::pos2(sv.left() - 8.0 - chw, by), egui::vec2(chw, 34.0));
-            if lyp_pill(&mut b, "arted_close", cl, "Close", false, 13.6, !saving).clicked() {
-                close = true;
+            if lyp_pill(&mut b, "arted_close", cl, cl_label, false, 13.6, !saving || many).clicked() {
+                if saving {
+                    cancel_req = true; // many songs: stop after the song being written
+                } else {
+                    close = true;
+                }
             }
             if lyp_pill(&mut b, "arted_save", sv, sl, true, 13.6, e.sel.is_some() && !saving).clicked() {
                 do_save = true;
             }
-            if lyp_pill(&mut b, "arted_file", ch, chl, false, 13.6, !saving).clicked() {
+            if lyp_pill(&mut b, "arted_file", ch, chl, false, 13.6, !saving && !busy_file).clicked() {
                 do_file = true;
             }
             // footer text: problem, saving, or what is selected
             let lw = ch.left() - 12.0 - fl;
             if lw > 80.0 {
                 let (txt, col) = if saving {
-                    ((if many { "Saving into the songs..." } else { "Saving into the song..." }).to_string(), egui::Color32::WHITE)
+                    (if many { format!("Saving into the songs... {} of {}", e.prog.as_ref().map_or(0, |p| p.0.load(std::sync::atomic::Ordering::Relaxed)), e.paths.len()) } else { "Saving into the song...".to_string() }, egui::Color32::WHITE)
                 } else if long_msg.is_some() {
                     ("Problem: full text above the covers.".to_string(), amber)
                 } else if let Some(m) = &e.msg {
@@ -581,6 +680,11 @@ impl App {
             }
             db::set_setting(&self.db, "art_src", &art_on_names(&e.on).join(","));
             do_search = true;
+        }
+        if cancel_req {
+            if let Some((_, c)) = &e.prog {
+                c.store(true, std::sync::atomic::Ordering::Relaxed);
+            }
         }
         if do_file {
             art_choose_file(ctx, &mut e);
