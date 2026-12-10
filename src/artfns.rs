@@ -352,3 +352,163 @@ fn art_grid(b: &mut egui::Ui, gr: egui::Rect, e: &mut ArtEd) {
         }
     });
 }
+
+// ---- album art editor dialog: the parts of `arted_ui` (layout only; the dialog state is `ArtEd`) ----
+
+/// Amber text colour of the dialog: problem messages.
+const ART_AMBER: egui::Color32 = egui::Color32::from_rgb(255, 176, 64);
+
+/// What the user asked for during one frame of the dialog; `arted_ui` acts on it after the dialog is drawn.
+#[derive(Default)]
+struct ArtActs {
+    close: bool,
+    do_search: bool,
+    do_save: bool,
+    do_file: bool,
+    cancel_req: bool, // many songs: stop after the song being written
+    src_click: Option<usize>, // 0 = All, 1.. = one source
+}
+
+/// Dialog head: title and close button.
+fn arted_head(b: &egui::Ui, bx: egui::Rect, bw: f32, e: &ArtEd, many: bool, acts: &mut ArtActs) {
+    let cr = egui::Rect::from_min_size(egui::pos2(bx.right() - 40.0, bx.top() + 12.0), egui::vec2(32.0, 32.0));
+    let cresp = b.interact(cr, egui::Id::new("arted_x"), egui::Sense::click()).on_hover_cursor(egui::CursorIcon::PointingHand);
+    if cresp.hovered() {
+        b.painter().circle_filled(cr.center(), 16.0, LYP_HOVER);
+    }
+    icons::paint(b.painter(), cr.center(), 20.0, "x", if cresp.hovered() { egui::Color32::WHITE } else { MUTED });
+    if cresp.clicked() {
+        acts.close = true;
+    }
+    let head = if many { format!("Album art for {}", e.title) } else { format!("Album art for \u{201c}{}\u{201d}", e.title) };
+    let tg = art_line(b, &head, bold(16.8), egui::Color32::WHITE, bw - 18.0 - 8.0 - 32.0 - 8.0);
+    b.painter().galley(egui::pos2(bx.left() + 18.0, bx.top() + 28.0 - tg.size().y / 2.0), tg, egui::Color32::WHITE);
+}
+
+/// Search row (artist, album, Search) and the source chips. Returns the y of the current-cover row.
+fn arted_search(b: &mut egui::Ui, bx: egui::Rect, e: &mut ArtEd, saving: bool, acts: &mut ArtActs) -> f32 {
+    let sy = bx.top() + 48.0 + 6.0;
+    let sw = lyp_tw(b, "Search", 12.8) + 30.0;
+    let fl = bx.left() + 18.0;
+    let fw = bx.width() - 36.0 - sw - 8.0 - 8.0;
+    let aw = (fw * 0.42).floor();
+    let ar = egui::Rect::from_min_size(egui::pos2(fl, sy), egui::vec2(aw, 32.0));
+    let br = egui::Rect::from_min_size(egui::pos2(fl + aw + 8.0, sy), egui::vec2(fw - aw, 32.0));
+    let e1 = art_field(b, ar, "arted_artist", &mut e.artist, "Artist");
+    let e2 = art_field(b, br, "arted_album", &mut e.album, "Album");
+    let sr = egui::Rect::from_min_size(egui::pos2(bx.right() - 18.0 - sw, sy), egui::vec2(sw, 32.0));
+    if lyp_pill(b, "arted_go", sr, "Search", false, 12.8, true).clicked() || e1 || e2 {
+        acts.do_search = true;
+    }
+
+    // sources: All + one chip each, white = searched
+    let chy = sy + 32.0 + 8.0;
+    let all_on = e.on.iter().all(|o| *o);
+    let mut chx = fl;
+    for k in 0..=crate::artsearch::SOURCES.len() {
+        let name = if k == 0 { "All" } else { crate::artsearch::SOURCES[k - 1] };
+        let lit = if k == 0 { all_on } else { e.on[k - 1] };
+        let cwid = lyp_tw(b, name, 12.0) + 26.0;
+        let cr2 = egui::Rect::from_min_size(egui::pos2(chx, chy), egui::vec2(cwid, 26.0));
+        if lyp_pill(b, &format!("arted_src{k}"), cr2, name, lit, 12.0, !saving).clicked() {
+            acts.src_click = Some(k);
+        }
+        chx += cwid + 6.0;
+    }
+    chy + 26.0 + 12.0
+}
+
+/// Current cover (picture, size, hint text) at row `cy`.
+fn arted_cover(b: &egui::Ui, bx: egui::Rect, e: &ArtEd, many: bool, cy: f32) {
+    let fl = bx.left() + 18.0;
+    let cbox = egui::Rect::from_min_size(egui::pos2(fl, cy), egui::vec2(64.0, 64.0));
+    b.painter().rect_filled(cbox, 4.0, LYP_LINE);
+    if let Some(t) = &e.cur {
+        let s = t.size_vec2();
+        let k = (64.0 / s.x).min(64.0 / s.y);
+        b.painter().image(t.id(), egui::Rect::from_center_size(cbox.center(), s * k), egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0)), egui::Color32::WHITE);
+    }
+    let tx = cbox.right() + 14.0;
+    let tw = bx.right() - 18.0 - tx;
+    let g1 = art_line(b, if many { "Current cover (first song)" } else { "Current cover" }, semibold(13.6), egui::Color32::WHITE, tw);
+    b.painter().galley(egui::pos2(tx, cy + 8.0), g1, egui::Color32::WHITE);
+    let g2 = art_line(b, &format!("{} px", e.cur_info.replace(" px", "")), egui::FontId::proportional(12.5), MUTED, tw);
+    b.painter().galley(egui::pos2(tx, cy + 28.0), g2, egui::Color32::WHITE);
+    let g3 = art_line(b, if many { "The chosen cover replaces the cover of every selected song. Saved into the tags, longest side 1200 px." } else { "The chosen cover replaces it. Saved into the song's tags, longest side 1200 px." }, egui::FontId::proportional(12.5), MUTED, tw);
+    b.painter().galley(egui::pos2(tx, cy + 44.0), g3, egui::Color32::WHITE);
+}
+
+/// Status line (and a long problem text). Returns the y below it and the long problem text, if any.
+fn arted_status(b: &egui::Ui, bx: egui::Rect, e: &ArtEd, cy: f32) -> (f32, Option<String>) {
+    let fl = bx.left() + 18.0;
+    let web = e.items.iter().filter(|i| i.local.is_none()).count();
+    let mut status = if e.pending > 0 {
+        format!("Searching... {} of {} sources still working, {web} covers so far.", e.pending, art_on_names(&e.on).len())
+    } else if e.srx.is_none() && web == 0 && e.msg.is_none() {
+        "Nothing found. Change the artist or album and press Search, or choose an image file.".to_string()
+    } else {
+        format!("{web} covers found.")
+    };
+    if !e.fails.is_empty() && e.pending == 0 {
+        status.push_str(&format!(" Not available: {}.", e.fails.join(", ")));
+    }
+    let sy2 = cy + 64.0 + 12.0;
+    let sg = b.painter().layout(status, egui::FontId::proportional(12.5), MUTED, bx.width() - 36.0);
+    let mut sh = sg.size().y;
+    b.painter().galley(egui::pos2(fl, sy2), sg, egui::Color32::WHITE);
+    // a long problem text does not fit the one-line footer: show it in full here (wrapped), the footer points to it
+    let long_msg = e.msg.as_ref().filter(|m| m.chars().count() > 48).cloned();
+    if let Some(m) = &long_msg {
+        let mg = b.painter().layout(m.clone(), egui::FontId::proportional(12.5), ART_AMBER, bx.width() - 36.0);
+        let mh = mg.size().y;
+        b.painter().galley(egui::pos2(fl, sy2 + sh + 4.0), mg, egui::Color32::WHITE);
+        sh += 4.0 + mh;
+    }
+    (sy2 + sh, long_msg)
+}
+
+/// Footer: Choose / Save / Close buttons and the footer text. Returns the y of the button row.
+fn arted_footer(b: &mut egui::Ui, bx: egui::Rect, e: &ArtEd, many: bool, saving: bool, busy_file: bool, long_msg: &Option<String>, acts: &mut ArtActs) -> f32 {
+    let fl = bx.left() + 18.0;
+    let by = bx.bottom() - 18.0 - 34.0;
+    let cl_label = if saving && many { "Cancel" } else { "Close" };
+    let cw = lyp_tw(b, cl_label, 13.6) + 42.0;
+    let cl = egui::Rect::from_min_size(egui::pos2(bx.right() - 18.0 - cw, by), egui::vec2(cw, 34.0));
+    let sl = if saving { "Saving..." } else { "Save cover" };
+    let svw = lyp_tw(b, "Save cover", 13.6) + 42.0;
+    let sv = egui::Rect::from_min_size(egui::pos2(cl.left() - 8.0 - svw, by), egui::vec2(svw, 34.0));
+    let chl = "Choose image file...";
+    let chw = lyp_tw(b, chl, 13.6) + 42.0;
+    let ch = egui::Rect::from_min_size(egui::pos2(sv.left() - 8.0 - chw, by), egui::vec2(chw, 34.0));
+    if lyp_pill(b, "arted_close", cl, cl_label, false, 13.6, !saving || many).clicked() {
+        if saving {
+            acts.cancel_req = true; // many songs: stop after the song being written
+        } else {
+            acts.close = true;
+        }
+    }
+    if lyp_pill(b, "arted_save", sv, sl, true, 13.6, e.sel.is_some() && !saving).clicked() {
+        acts.do_save = true;
+    }
+    if lyp_pill(b, "arted_file", ch, chl, false, 13.6, !saving && !busy_file).clicked() {
+        acts.do_file = true;
+    }
+    // footer text: problem, saving, or what is selected
+    let lw = ch.left() - 12.0 - fl;
+    if lw > 80.0 {
+        let (txt, col) = if saving {
+            (if many { format!("Saving into the songs... {} of {}", e.prog.as_ref().map_or(0, |p| p.0.load(std::sync::atomic::Ordering::Relaxed)), e.paths.len()) } else { "Saving into the song...".to_string() }, egui::Color32::WHITE)
+        } else if long_msg.is_some() {
+            ("Problem: full text above the covers.".to_string(), ART_AMBER)
+        } else if let Some(m) = &e.msg {
+            (m.clone(), ART_AMBER)
+        } else if let Some(it) = e.sel.and_then(|i| e.items.get(i)) {
+            (format!("Selected: {} \u{b7} {}", it.c.src, it.c.album), MUTED)
+        } else {
+            ("Pick a cover below.".to_string(), MUTED)
+        };
+        let fg = art_line(b, &txt, egui::FontId::proportional(12.5), col, lw);
+        b.painter().galley(egui::pos2(fl, by + 17.0 - fg.size().y / 2.0), fg, egui::Color32::WHITE);
+    }
+    by
+}
