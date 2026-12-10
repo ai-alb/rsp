@@ -156,6 +156,7 @@ impl App {
             details: None,
             arted: None,
             taged: None,
+            tf: None,
             tlp: None,
             ly_ask: None,
             ly_sc: crate::scroll::Scroller::new(),

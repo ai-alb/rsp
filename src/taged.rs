@@ -368,6 +368,7 @@ impl App {
         let (mut close, mut do_save, mut back_picker) = (false, false, false);
         let mut open_picker = false;
         let mut copy_llm = false;
+        let mut find_online = false;
         let mut want_paste = false;
         let mut picked: Option<(ItemKey, String)> = None;
         let saving = e.save.is_some();
@@ -396,13 +397,14 @@ impl App {
             }
             let head = if single { format!("Tags of \u{201c}{}\u{201d}", e.title) } else { format!("Tags of {}", e.title) };
             // pills left of the close button, right to left
-            let labels: &[&str] = &["Paste from LLM", "Copy for LLM"];
+            let labels: &[&str] = &["Find online", "Paste from LLM", "Copy for LLM"];
             let mut x_right = cr.left() - 8.0;
             for lab in labels.iter() {
                 let w = lyp_tw(&b, lab, 12.0) + 26.0;
                 let er = egui::Rect::from_min_size(egui::pos2(x_right - w, bx.top() + 15.0), egui::vec2(w, 26.0));
                 if lyp_pill(&mut b, &format!("taged_hdr_{lab}"), er, lab, false, 12.0, !busy).clicked() {
                     match *lab {
+                        "Find online" => find_online = true,
                         "Paste from LLM" => want_paste = true,
                         _ => copy_llm = true,
                     }
@@ -634,6 +636,18 @@ impl App {
                 }
             }
         });
+        if find_online && !saving {
+            let paths = e.paths.clone();
+            if single {
+                // over the editor: Apply fills its boxes
+                let artist = e.basic.get(1).map(|f| f.text.clone()).unwrap_or_default();
+                let title = e.basic.get(0).map(|f| f.text.clone()).unwrap_or_default();
+                self.tf_open_single(ctx, paths, artist, title);
+            } else {
+                self.tf_open_many(ctx, paths);
+                return; // the tag editor closes, the list opens
+            }
+        }
         if copy_llm && !saving {
             let paths = e.paths.clone();
             self.tlp_copy_llm(ctx, &paths);
