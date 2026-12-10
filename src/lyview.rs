@@ -471,14 +471,14 @@ impl App {
         self.ly.aa_btn = r;
         // left of Aa: LLM translation. Copy puts the lyrics with a prompt on the clipboard, Paste saves the answer as `<song>.tl.lrc` (Ctrl+V does the same)
         if has_song && !self.ly.doc.synced.is_empty() {
-            let (ct, pt) = if compact { ("Copy", "Paste") } else { ("Copy for LLM", "Paste translation") };
-            let (cw, pw) = (ly_word_w(&host, ct), ly_word_w(&host, pt));
+            let (ct, pt) = ("LLM copy", "LLM paste");
+            let (cw, pw) = if compact { (34.0, 34.0) } else { (ly_word_w(&host, ct), ly_word_w(&host, pt)) };
             let pr = egui::Rect::from_min_size(egui::pos2(aa_right - d - 8.0 - pw, top), egui::vec2(pw, d));
             let cr = egui::Rect::from_min_size(egui::pos2(aa_right - d - 8.0 - pw - 8.0 - cw, top), egui::vec2(cw, d));
-            if ly_pill(&mut host, "lcopy", cr, None, Some(ct), egui::Color32::from_black_alpha(89), egui::Color32::WHITE, "Copy the lyrics with a prompt for an LLM. Paste them into the LLM, copy its answer, then click Paste translation (or press Ctrl+V)").clicked() {
+            if ly_pill(&mut host, "lcopy", cr, compact.then_some("copy"), (!compact).then_some(ct), egui::Color32::from_black_alpha(89), egui::Color32::WHITE, "LLM copy: the lyrics with a prompt for an LLM. Paste them into the LLM, copy its answer, then click LLM paste (or press Ctrl+V)").clicked() {
                 self.ly_tl_copy(&ctx);
             }
-            if ly_pill(&mut host, "lpaste", pr, None, Some(pt), egui::Color32::from_black_alpha(89), egui::Color32::WHITE, "Save the answer of the LLM from the clipboard as the English line under each lyric line").clicked() {
+            if ly_pill(&mut host, "lpaste", pr, compact.then_some("paste"), (!compact).then_some(pt), egui::Color32::from_black_alpha(89), egui::Color32::WHITE, "LLM paste: save the answer of the LLM from the clipboard as the English line under each lyric line").clicked() {
                 self.ly_tl_paste_ask(&ctx);
             }
         }

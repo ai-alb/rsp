@@ -334,7 +334,7 @@ pub struct State {
     pub wheel_dir: f32,
     pub wheel_lock: f64,
     pub tl_on: bool,                  // English line under each lyric line that has one in `doc.trans` (menu, setting `lytr`)
-    pub tl_wait: Option<std::time::Instant>, // `Paste translation` asked the clipboard, the answer arrives as a paste event
+    pub tl_wait: Option<std::time::Instant>, // `LLM paste` asked the clipboard, the answer arrives as a paste event
 }
 
 impl State {

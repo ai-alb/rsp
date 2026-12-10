@@ -1,5 +1,5 @@
-// Lyrics translation by an LLM: "Copy for LLM" puts the lyrics with a prompt on the clipboard, the answer comes back with
-// "Paste translation" or Ctrl+V and is saved as `<song>.tl.lrc` (same times as the lyric lines). Included in app.rs.
+// Lyrics translation by an LLM: "LLM copy" puts the lyrics with a prompt on the clipboard, the answer comes back with
+// "LLM paste" or Ctrl+V and is saved as `<song>.tl.lrc` (same times as the lyric lines). Included in app.rs.
 
 /// The prompt that goes before the numbered lyric lines. `n` = number of lines, `song` = "title by artist" or empty.
 fn ly_tl_prompt(n: usize, song: &str) -> String {
@@ -152,7 +152,7 @@ impl App {
         Ok(hit)
     }
 
-    /// Once per frame: the answer asked by `Paste translation`, or a Ctrl+V of an LLM answer while the lyrics show.
+    /// Once per frame: the answer asked by `LLM paste`, or a Ctrl+V of an LLM answer while the lyrics show.
     fn ly_tl_watch(&mut self, ctx: &egui::Context) {
         let paste = ctx.input(|i| i.events.iter().find_map(|ev| if let egui::Event::Paste(t) = ev { Some(t.clone()) } else { None }));
         if let Some(t0) = self.ly.tl_wait {

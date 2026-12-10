@@ -277,7 +277,7 @@ impl App {
                         self.help_open = true;
                         ui.close();
                     }
-                    if mitem(ui, Some("svg:img"), "Lyrics: English translation", self.ly.tl_on).tip("Show a small English line under each lyric line when the song has a translation (Copy for LLM / Paste translation in the lyrics pane)").clicked() {
+                    if mitem(ui, Some("svg:img"), "Lyrics: English translation", self.ly.tl_on).tip("Show a small English line under each lyric line when the song has a translation (LLM copy / LLM paste in the lyrics pane)").clicked() {
                         self.ly_tl_toggle(ctx);
                     }
                     if mitem(ui, Some(ph::TRASH), "Rebuild database", false).tip("Forget all stored tags and covers and read every file again").clicked() && idle {
