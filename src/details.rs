@@ -309,8 +309,8 @@ impl App {
         });
     }
 
-    fn details_ui(&mut self, ctx: &egui::Context) {
-        let Some(mut d) = self.details.take() else { return };
+    /// Once per frame: the answer of the file reader and of the quality analysis.
+    fn det_poll(&self, ctx: &egui::Context, d: &mut Details) {
         if let Some(rx) = &d.load {
             match rx.try_recv() {
                 Ok(b) => {
@@ -332,7 +332,7 @@ impl App {
         }
         if d.q.start {
             d.q.start = false;
-            q_start(ctx, &mut d);
+            q_start(ctx, d);
         }
         let mut got: Option<Result<Option<crate::analyse::Report>, String>> = None;
         if let Some(run) = &d.q.run {
@@ -358,6 +358,11 @@ impl App {
                 Err(e) => d.q.err = Some(e),
             }
         }
+    }
+
+    fn details_ui(&mut self, ctx: &egui::Context) {
+        let Some(mut d) = self.details.take() else { return };
+        self.det_poll(ctx, &mut d);
         let screen = ctx.content_rect();
         let w = 520.0f32.min(screen.width() - 32.0);
         let f_lab = egui::FontId::proportional(13.6);
@@ -426,35 +431,7 @@ impl App {
             let body_bottom = r.bottom() - 20.0 - 34.0 - 8.0;
             let vis = body_bottom - r.top();
             let max_scroll = (20.0 + total + 4.0 - vis).max(0.0);
-            if max_scroll > 0.0 {
-                let over = ui.input(|i| i.pointer.hover_pos()).is_some_and(|pp| r.contains(pp));
-                let (wheel, step) = ui.input(|i| {
-                    let mut st = 0.0f32;
-                    if i.key_pressed(egui::Key::ArrowDown) { st += 40.0; }
-                    if i.key_pressed(egui::Key::ArrowUp) { st -= 40.0; }
-                    if i.key_pressed(egui::Key::PageDown) { st += vis * 0.9; }
-                    if i.key_pressed(egui::Key::PageUp) { st -= vis * 0.9; }
-                    if i.key_pressed(egui::Key::Home) { st -= 1.0e6; }
-                    if i.key_pressed(egui::Key::End) { st += 1.0e6; }
-                    (if over { i.smooth_scroll_delta.y } else { 0.0 }, st)
-                });
-                d.scroll -= wheel;
-                d.scroll += step;
-                // thumb: drag it, or click the track
-                let track = egui::Rect::from_min_max(egui::pos2(r.right() - 10.0, r.top() + 10.0), egui::pos2(r.right() - 2.0, body_bottom - 4.0));
-                let th = (track.height() * vis / (vis + max_scroll)).max(24.0).min(track.height());
-                let ty = track.top() + (track.height() - th) * (d.scroll.clamp(0.0, max_scroll) / max_scroll);
-                let thumb = egui::Rect::from_min_size(egui::pos2(track.left(), ty), egui::vec2(track.width(), th));
-                let tr = ui.interact(track, egui::Id::new("det_thumb"), egui::Sense::click_and_drag());
-                if tr.dragged() || tr.clicked() {
-                    if let Some(pp) = tr.interact_pointer_pos() {
-                        let f = ((pp.y - track.top() - th / 2.0) / (track.height() - th).max(1.0)).clamp(0.0, 1.0);
-                        d.scroll = f * max_scroll;
-                    }
-                }
-                let hot = tr.hovered() || tr.dragged();
-                ui.painter().rect_filled(thumb, 4.0, egui::Color32::from_white_alpha(if hot { 120 } else { 60 }));
-            }
+            det_scroll(ui, &mut d.scroll, r, body_bottom, vis, max_scroll);
             d.scroll = d.scroll.clamp(0.0, max_scroll);
             let p = ui.painter().with_clip_rect(egui::Rect::from_min_max(r.min, egui::pos2(r.right(), body_bottom)));
             let mut y = r.top() + 20.0 - d.scroll;
@@ -477,36 +454,7 @@ impl App {
                 }
             }
             if let Some(tex) = &d.q.tex {
-                let sr = egui::Rect::from_min_size(egui::pos2(r.left() + 20.0, y), egui::vec2(qw, DET_SPEC_H));
-                p.image(tex.id(), sr, egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0)), egui::Color32::WHITE);
-                if d.q.nyq > 0.0 {
-                    let at = |hz: f32| sr.bottom() - hz / d.q.nyq * DET_SPEC_H;
-                    let mut k = 5000.0f32;
-                    while k < d.q.nyq {
-                        let yy = at(k);
-                        p.line_segment([egui::pos2(sr.left(), yy), egui::pos2(sr.left() + 6.0, yy)], egui::Stroke::new(1.0, egui::Color32::from_white_alpha(160)));
-                        p.galley(egui::pos2(sr.left() + 9.0, yy - 7.0), ui.painter().layout_no_wrap(format!("{} kHz", (k / 1000.0) as u32), egui::FontId::proportional(11.0), egui::Color32::from_white_alpha(190)), egui::Color32::WHITE);
-                        k += 5000.0;
-                    }
-                    if let Some(e) = d.q.edge {
-                        let yy = at(e);
-                        p.line_segment([egui::pos2(sr.left(), yy), egui::pos2(sr.right(), yy)], egui::Stroke::new(1.0, egui::Color32::from_rgba_unmultiplied(255, 80, 80, 200)));
-                    }
-                }
-                // time axis under the spectrogram (the picture covers the whole song)
-                if d.dur > 0.0 && d.dur.is_finite() {
-                    // step grows in whole hours past the table, so a corrupt huge duration still gives at most ~8 ticks
-                    let step = [10.0f32, 30.0, 60.0, 120.0, 300.0, 600.0, 1800.0].into_iter().find(|s| d.dur / s <= 7.0).unwrap_or_else(|| (d.dur / 7.0 / 3600.0).ceil().max(1.0) * 3600.0);
-                    let mut t = 0.0f32;
-                    while t <= d.dur {
-                        let x = sr.left() + t / d.dur * qw;
-                        let g = ui.painter().layout_no_wrap(fmt_time(t as f64), egui::FontId::proportional(11.0), egui::Color32::from_gray(150));
-                        let gx = (x - g.size().x / 2.0).clamp(sr.left(), sr.right() - g.size().x);
-                        p.line_segment([egui::pos2(x, sr.bottom()), egui::pos2(x, sr.bottom() + 3.0)], egui::Stroke::new(1.0, egui::Color32::from_gray(120)));
-                        p.galley(egui::pos2(gx, sr.bottom() + 3.0), g, egui::Color32::WHITE);
-                        t += step;
-                    }
-                }
+                det_spec(ui, &p, &d, tex, r.left() + 20.0, y, qw);
                 y += DET_SPEC_H + 14.0 + 10.0;
             }
             for (title, g1, g2, ih) in &items {
@@ -520,32 +468,11 @@ impl App {
                 }
                 y += ih;
             }
-            let by = r.bottom() - 20.0 - 34.0;
-            let cw = lyp_tw(ui, "Close", 13.6) + 42.0;
-            let cl = egui::Rect::from_min_size(egui::pos2(r.right() - 20.0 - cw, by), egui::vec2(cw, 34.0));
-            let kw = lyp_tw(ui, "Copy details", 13.6) + 42.0;
-            let ko = egui::Rect::from_min_size(egui::pos2(cl.left() - 8.0 - kw, by), egui::vec2(kw, 34.0));
-            if lyp_pill(ui, "det_close", cl, "Close", true, 13.6, true).clicked() {
-                close = true;
-            }
-            if lyp_pill(ui, "det_copy", ko, "Copy details", false, 13.6, true).clicked() {
-                copy = true;
-            }
-            let el = "Edit tags";
-            let ew = lyp_tw(ui, el, 13.6) + 42.0;
-            let eo = egui::Rect::from_min_size(egui::pos2(ko.left() - 8.0 - ew, by), egui::vec2(ew, 34.0));
-            if lyp_pill(ui, "det_tags", eo, el, false, 13.6, true).clicked() {
-                tag_click = true;
-            }
-            // Stop while running; Analyse (again) when there is no fresh spectrogram
-            let an_label = if d.q.run.is_some() { Some("Stop") } else if d.q.tex.is_some() { None } else if d.q.verdict.is_some() { Some("Analyse again") } else { Some("Analyse") };
-            if let Some(lb) = an_label {
-                let aw = lyp_tw(ui, lb, 13.6) + 42.0;
-                let ao = egui::Rect::from_min_size(egui::pos2(eo.left() - 8.0 - aw, by), egui::vec2(aw, 34.0));
-                if lyp_pill(ui, "det_an", ao, lb, false, 13.6, true).clicked() {
-                    an_click = true;
-                }
-            }
+            let (b_close, b_copy, b_an, b_tag) = det_btns(ui, &d, r);
+            close |= b_close;
+            copy |= b_copy;
+            an_click |= b_an;
+            tag_click |= b_tag;
         });
         if tag_click {
             q_cancel(&d.q);
@@ -562,16 +489,7 @@ impl App {
             }
         }
         if copy {
-            let mut t = String::new();
-            for (title, rows) in &d.secs {
-                t.push_str(&format!("[{title}]\n"));
-                for (l, v) in rows {
-                    t.push_str(&format!("{l}: {v}\n"));
-                }
-            }
-            if let Some((hd, dt, _)) = &d.q.verdict {
-                t.push_str(&format!("[Quality]\n{hd}\n{dt}\n"));
-            }
+            let t = det_text(&d);
             ctx.copy_text(t);
             self.say("Details copied");
         }
@@ -584,4 +502,118 @@ impl App {
             self.details = Some(d);
         }
     }
+}
+
+/// Scroll bar of the details dialog: wheel, keys, drag / click on the thumb. Keeps `scroll` inside 0..=max_scroll.
+fn det_scroll(ui: &mut egui::Ui, scroll: &mut f32, r: egui::Rect, body_bottom: f32, vis: f32, max_scroll: f32) {
+    if max_scroll > 0.0 {
+        let over = ui.input(|i| i.pointer.hover_pos()).is_some_and(|pp| r.contains(pp));
+        let (wheel, step) = ui.input(|i| {
+            let mut st = 0.0f32;
+            if i.key_pressed(egui::Key::ArrowDown) { st += 40.0; }
+            if i.key_pressed(egui::Key::ArrowUp) { st -= 40.0; }
+            if i.key_pressed(egui::Key::PageDown) { st += vis * 0.9; }
+            if i.key_pressed(egui::Key::PageUp) { st -= vis * 0.9; }
+            if i.key_pressed(egui::Key::Home) { st -= 1.0e6; }
+            if i.key_pressed(egui::Key::End) { st += 1.0e6; }
+            (if over { i.smooth_scroll_delta.y } else { 0.0 }, st)
+        });
+        *scroll -= wheel;
+        *scroll += step;
+        // thumb: drag it, or click the track
+        let track = egui::Rect::from_min_max(egui::pos2(r.right() - 10.0, r.top() + 10.0), egui::pos2(r.right() - 2.0, body_bottom - 4.0));
+        let th = (track.height() * vis / (vis + max_scroll)).max(24.0).min(track.height());
+        let ty = track.top() + (track.height() - th) * ((*scroll).clamp(0.0, max_scroll) / max_scroll);
+        let thumb = egui::Rect::from_min_size(egui::pos2(track.left(), ty), egui::vec2(track.width(), th));
+        let tr = ui.interact(track, egui::Id::new("det_thumb"), egui::Sense::click_and_drag());
+        if tr.dragged() || tr.clicked() {
+            if let Some(pp) = tr.interact_pointer_pos() {
+                let f = ((pp.y - track.top() - th / 2.0) / (track.height() - th).max(1.0)).clamp(0.0, 1.0);
+                *scroll = f * max_scroll;
+            }
+        }
+        let hot = tr.hovered() || tr.dragged();
+        ui.painter().rect_filled(thumb, 4.0, egui::Color32::from_white_alpha(if hot { 120 } else { 60 }));
+    }
+}
+
+/// Spectrogram picture with the kHz marks, the cut-off line and the time axis, left edge `x`, top `y`, width `qw`.
+fn det_spec(ui: &egui::Ui, p: &egui::Painter, d: &Details, tex: &egui::TextureHandle, x: f32, y: f32, qw: f32) {
+    let sr = egui::Rect::from_min_size(egui::pos2(x, y), egui::vec2(qw, DET_SPEC_H));
+    p.image(tex.id(), sr, egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0)), egui::Color32::WHITE);
+    if d.q.nyq > 0.0 {
+        let at = |hz: f32| sr.bottom() - hz / d.q.nyq * DET_SPEC_H;
+        let mut k = 5000.0f32;
+        while k < d.q.nyq {
+            let yy = at(k);
+            p.line_segment([egui::pos2(sr.left(), yy), egui::pos2(sr.left() + 6.0, yy)], egui::Stroke::new(1.0, egui::Color32::from_white_alpha(160)));
+            p.galley(egui::pos2(sr.left() + 9.0, yy - 7.0), ui.painter().layout_no_wrap(format!("{} kHz", (k / 1000.0) as u32), egui::FontId::proportional(11.0), egui::Color32::from_white_alpha(190)), egui::Color32::WHITE);
+            k += 5000.0;
+        }
+        if let Some(e) = d.q.edge {
+            let yy = at(e);
+            p.line_segment([egui::pos2(sr.left(), yy), egui::pos2(sr.right(), yy)], egui::Stroke::new(1.0, egui::Color32::from_rgba_unmultiplied(255, 80, 80, 200)));
+        }
+    }
+    // time axis under the spectrogram (the picture covers the whole song)
+    if d.dur > 0.0 && d.dur.is_finite() {
+        // step grows in whole hours past the table, so a corrupt huge duration still gives at most ~8 ticks
+        let step = [10.0f32, 30.0, 60.0, 120.0, 300.0, 600.0, 1800.0].into_iter().find(|s| d.dur / s <= 7.0).unwrap_or_else(|| (d.dur / 7.0 / 3600.0).ceil().max(1.0) * 3600.0);
+        let mut t = 0.0f32;
+        while t <= d.dur {
+            let x = sr.left() + t / d.dur * qw;
+            let g = ui.painter().layout_no_wrap(fmt_time(t as f64), egui::FontId::proportional(11.0), egui::Color32::from_gray(150));
+            let gx = (x - g.size().x / 2.0).clamp(sr.left(), sr.right() - g.size().x);
+            p.line_segment([egui::pos2(x, sr.bottom()), egui::pos2(x, sr.bottom() + 3.0)], egui::Stroke::new(1.0, egui::Color32::from_gray(120)));
+            p.galley(egui::pos2(gx, sr.bottom() + 3.0), g, egui::Color32::WHITE);
+            t += step;
+        }
+    }
+}
+
+/// Button row of the details dialog. Returns (close, copy, analyse / stop, edit tags) clicks.
+fn det_btns(ui: &mut egui::Ui, d: &Details, r: egui::Rect) -> (bool, bool, bool, bool) {
+    let (mut close, mut copy, mut an_click, mut tag_click) = (false, false, false, false);
+    let by = r.bottom() - 20.0 - 34.0;
+    let cw = lyp_tw(ui, "Close", 13.6) + 42.0;
+    let cl = egui::Rect::from_min_size(egui::pos2(r.right() - 20.0 - cw, by), egui::vec2(cw, 34.0));
+    let kw = lyp_tw(ui, "Copy details", 13.6) + 42.0;
+    let ko = egui::Rect::from_min_size(egui::pos2(cl.left() - 8.0 - kw, by), egui::vec2(kw, 34.0));
+    if lyp_pill(ui, "det_close", cl, "Close", true, 13.6, true).clicked() {
+        close = true;
+    }
+    if lyp_pill(ui, "det_copy", ko, "Copy details", false, 13.6, true).clicked() {
+        copy = true;
+    }
+    let el = "Edit tags";
+    let ew = lyp_tw(ui, el, 13.6) + 42.0;
+    let eo = egui::Rect::from_min_size(egui::pos2(ko.left() - 8.0 - ew, by), egui::vec2(ew, 34.0));
+    if lyp_pill(ui, "det_tags", eo, el, false, 13.6, true).clicked() {
+        tag_click = true;
+    }
+    // Stop while running; Analyse (again) when there is no fresh spectrogram
+    let an_label = if d.q.run.is_some() { Some("Stop") } else if d.q.tex.is_some() { None } else if d.q.verdict.is_some() { Some("Analyse again") } else { Some("Analyse") };
+    if let Some(lb) = an_label {
+        let aw = lyp_tw(ui, lb, 13.6) + 42.0;
+        let ao = egui::Rect::from_min_size(egui::pos2(eo.left() - 8.0 - aw, by), egui::vec2(aw, 34.0));
+        if lyp_pill(ui, "det_an", ao, lb, false, 13.6, true).clicked() {
+            an_click = true;
+        }
+    }
+    (close, copy, an_click, tag_click)
+}
+
+/// The text of the `Copy details` button.
+fn det_text(d: &Details) -> String {
+    let mut t = String::new();
+    for (title, rows) in &d.secs {
+        t.push_str(&format!("[{title}]\n"));
+        for (l, v) in rows {
+            t.push_str(&format!("{l}: {v}\n"));
+        }
+    }
+    if let Some((hd, dt, _)) = &d.q.verdict {
+        t.push_str(&format!("[Quality]\n{hd}\n{dt}\n"));
+    }
+    t
 }
