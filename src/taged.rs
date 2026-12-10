@@ -55,6 +55,295 @@ struct TagEd {
 
 include!("tagfns.rs");
 
+/// What was clicked in the tag editor this frame, applied after the draw.
+#[derive(Default)]
+struct TagOut {
+    close: bool,
+    do_save: bool,
+    open_picker: bool,
+    back_picker: bool,
+    copy_llm: bool,
+    find_online: bool,
+    want_paste: bool,
+    picked: Option<(ItemKey, String)>,
+}
+
+const TAGED_LAB_W: f32 = 116.0;
+const TAGED_ROW_H: f32 = 32.0;
+const TAGED_STEP: f32 = TAGED_ROW_H + 8.0;
+
+/// Title, close button and the pills left of it.
+fn taged_head(b: &mut egui::Ui, e: &TagEd, bx: egui::Rect, busy: bool, o: &mut TagOut) {
+    let single = e.paths.len() == 1;
+    let bw = bx.width();
+    let fl = bx.left() + 18.0;
+    // head: title + close
+    let cr = egui::Rect::from_min_size(egui::pos2(bx.right() - 40.0, bx.top() + 12.0), egui::vec2(32.0, 32.0));
+    let cresp = b.interact(cr, egui::Id::new("taged_x"), egui::Sense::click()).on_hover_cursor(egui::CursorIcon::PointingHand);
+    if cresp.hovered() {
+        b.painter().circle_filled(cr.center(), 16.0, LYP_HOVER);
+    }
+    icons::paint(b.painter(), cr.center(), 20.0, "x", if cresp.hovered() { egui::Color32::WHITE } else { MUTED });
+    if cresp.clicked() {
+        o.close = true;
+    }
+    let head = if single { format!("Tags of \u{201c}{}\u{201d}", e.title) } else { format!("Tags of {}", e.title) };
+    // pills left of the close button, right to left
+    let labels: &[&str] = &["Find online", "Paste from LLM", "Copy for LLM"];
+    let mut x_right = cr.left() - 8.0;
+    for lab in labels.iter() {
+        let w = lyp_tw(&b, lab, 12.0) + 26.0;
+        let er = egui::Rect::from_min_size(egui::pos2(x_right - w, bx.top() + 15.0), egui::vec2(w, 26.0));
+        if lyp_pill(b, &format!("taged_hdr_{lab}"), er, lab, false, 12.0, !busy).clicked() {
+            match *lab {
+                "Find online" => o.find_online = true,
+                "Paste from LLM" => o.want_paste = true,
+                _ => o.copy_llm = true,
+            }
+        }
+        x_right = er.left() - 8.0;
+    }
+    let enw = cr.left() - (x_right + 8.0) + 8.0;
+    let tg = art_line(&b, &head, bold(16.8), egui::Color32::WHITE, bw - 18.0 - 8.0 - 32.0 - 8.0 - enw);
+    b.painter().galley(egui::pos2(fl, bx.top() + 28.0 - tg.size().y / 2.0), tg, egui::Color32::WHITE);
+}
+
+/// Problem text, buttons and the hint line. Returns the bottom edge of the room left for the body.
+fn taged_foot(b: &mut egui::Ui, e: &TagEd, bx: egui::Rect, o: &mut TagOut) -> f32 {
+    let single = e.paths.len() == 1;
+    let saving = e.save.is_some();
+    let busy = saving || e.loading.is_some();
+    let can_edit = e.load_err.is_none() && e.loading.is_none();
+    let amber = egui::Color32::from_rgb(255, 176, 64);
+    let fl = bx.left() + 18.0;
+    // footer: problem text (wrapped, above the buttons) and buttons
+    let by = bx.bottom() - 18.0 - 34.0;
+    let mut foot_top = by - 12.0;
+    if let Some(m) = &e.msg {
+        let mg = b.painter().layout(m.clone(), egui::FontId::proportional(12.5), amber, bx.width() - 36.0);
+        let mh = mg.size().y;
+        b.painter().galley(egui::pos2(fl, by - 8.0 - mh), mg, egui::Color32::WHITE);
+        foot_top -= mh + 8.0;
+    }
+    let cw = lyp_tw(&b, "Close", 13.6) + 42.0;
+    let cl = egui::Rect::from_min_size(egui::pos2(bx.right() - 18.0 - cw, by), egui::vec2(cw, 34.0));
+    let sl = if saving { "Saving..." } else { "Save tags" };
+    let svw = lyp_tw(&b, "Save tags", 13.6) + 42.0;
+    let sv = egui::Rect::from_min_size(egui::pos2(cl.left() - 8.0 - svw, by), egui::vec2(svw, 34.0));
+    if lyp_pill(b, "taged_close", cl, "Close", false, 13.6, !saving).clicked() {
+        o.close = true;
+    }
+    let changed = taged_any(e);
+    if lyp_pill(b, "taged_save", sv, sl, true, 13.6, can_edit && changed && !busy).clicked() {
+        o.do_save = true;
+    }
+    let lw = sv.left() - 12.0 - fl;
+    if lw > 80.0 {
+        let (txt, col) = if saving {
+            ("Saving into the song(s)...".to_string(), egui::Color32::WHITE)
+        } else if e.loading.is_some() {
+            ("Reading the tags...".to_string(), MUTED)
+        } else if single {
+            (format!("Tag type: {}. Only changed fields are written.", e.tag_type), MUTED)
+        } else {
+            ("Blank = keep each song's value. Clear / x removes the field from every song.".to_string(), MUTED)
+        };
+        let fg = art_line(&b, &txt, egui::FontId::proportional(12.5), col, lw);
+        b.painter().galley(egui::pos2(fl, by + 17.0 - fg.size().y / 2.0), fg, egui::Color32::WHITE);
+    }
+    foot_top
+}
+
+/// "Add item...": all keys this file type can hold (except the basic fields and items already listed).
+fn taged_picker(b: &mut egui::Ui, e: &mut TagEd, gr: egui::Rect, o: &mut TagOut) {
+    // picker: all keys this file type can hold (except the basic fields and items already listed)
+    let fr = egui::Rect::from_min_size(gr.min, egui::vec2(gr.width() - 90.0, 32.0));
+    art_field(b, fr, "taged_filter", &mut e.add_filter, "Search item names");
+    let br = egui::Rect::from_min_size(egui::pos2(gr.right() - 82.0, gr.top() + 3.0), egui::vec2(82.0, 26.0));
+    if lyp_pill(b, "taged_pback", br, "Back", false, 12.0, true).clicked() {
+        o.back_picker = true;
+    }
+    let lr = egui::Rect::from_min_max(egui::pos2(gr.left(), gr.top() + 42.0), gr.max);
+    let mut lb = b.new_child(egui::UiBuilder::new().max_rect(lr));
+    lb.set_clip_rect(lr);
+    let q = e.add_filter.trim().to_lowercase();
+    let cands: Vec<(ItemKey, String)> = e
+        .addable
+        .iter()
+        .filter(|(k, _)| !crate::tagedit::BASIC.contains(k) && !e.extras.iter().any(|x| x.key == *k))
+        .map(|(k, l)| (*k, tag_nice(l)))
+        .filter(|(_, l)| q.is_empty() || l.to_lowercase().contains(&q))
+        .collect();
+    egui::ScrollArea::vertical().id_salt("taged_pick_sc").auto_shrink([false, false]).show(&mut lb, |ui| {
+        let w = ui.available_width();
+        if cands.is_empty() {
+            ui.label(egui::RichText::new("No item names match.").color(MUTED).size(12.5));
+        }
+        for (i, (k, l)) in cands.iter().enumerate() {
+            let (r, resp) = ui.allocate_exact_size(egui::vec2(w, 28.0), egui::Sense::click());
+            let resp = resp.on_hover_cursor(egui::CursorIcon::PointingHand);
+            let _ = i;
+            if resp.hovered() {
+                ui.painter().rect_filled(r, 4.0, LYP_HOVER);
+            }
+            ui.painter().text(egui::pos2(r.left() + 10.0, r.center().y), egui::Align2::LEFT_CENTER, l, egui::FontId::proportional(13.0), egui::Color32::WHITE);
+            if resp.clicked() {
+                o.picked = Some((*k, l.clone()));
+            }
+        }
+    });
+}
+
+/// The basic fields. Returns the height used.
+fn taged_basic(ui: &mut egui::Ui, e: &mut TagEd, area: egui::Rect, w: f32) -> f32 {
+    let single = e.paths.len() == 1;
+    let amber = egui::Color32::from_rgb(255, 176, 64);
+    let (lab_w, row_h, step) = (TAGED_LAB_W, TAGED_ROW_H, TAGED_STEP);
+    let mut y = 0.0f32;
+    let right_slot = if single { 0.0f32 } else { 72.0f32 }; // the Clear pill (many songs)
+    for (i, f) in e.basic.iter_mut().enumerate() {
+        let top = area.top() + y;
+        let g = ui.painter().layout_no_wrap(f.name.to_string(), egui::FontId::proportional(13.0), MUTED);
+        ui.painter().galley(egui::pos2(area.left(), top + row_h / 2.0 - g.size().y / 2.0), g, MUTED);
+        let fx = area.left() + lab_w;
+        let fr = egui::Rect::from_min_size(egui::pos2(fx, top), egui::vec2((w - lab_w - right_slot - if right_slot > 0.0 { 8.0 } else { 0.0 }).max(60.0), row_h));
+        if f.clear {
+            ui.painter().rect_filled(fr, 4.0, LYP_LINE);
+            ui.painter().text(egui::pos2(fr.left() + 12.0, fr.center().y), egui::Align2::LEFT_CENTER, "will be removed from every song", egui::FontId::proportional(13.0), amber);
+        } else {
+            let hint = if single {
+                if f.n_orig > 1 { format!("{} values, joined with ;", f.n_orig) } else { String::new() }
+            } else {
+                "keep".to_string()
+            };
+            art_field(ui, fr, &format!("taged_b{i}"), &mut f.text, &hint);
+        }
+        if !single {
+            let pr = egui::Rect::from_min_size(egui::pos2(area.right() - right_slot, top + 3.0), egui::vec2(right_slot, 26.0));
+            if lyp_pill(ui, &format!("taged_clr{i}"), pr, "Clear", f.clear, 12.0, true).clicked() {
+                f.clear = !f.clear;
+            }
+        }
+        y += step;
+    }
+    y
+}
+
+/// The other tag items, from height `y` on. Returns the row to remove / restore and the row that gets one more value.
+fn taged_extras(ui: &mut egui::Ui, e: &mut TagEd, area: egui::Rect, w: f32, mut y: f32, o: &mut TagOut) -> (Option<usize>, Option<usize>) {
+    let single = e.paths.len() == 1;
+    let n_songs = e.paths.len();
+    let amber = egui::Color32::from_rgb(255, 176, 64);
+    let (lab_w, row_h, step) = (TAGED_LAB_W, TAGED_ROW_H, TAGED_STEP);
+    let (mut toggle, mut add) = (None, None);
+    // other items (many songs: the ones found in any of the songs)
+    let hy = area.top() + y + 6.0;
+    let g = ui.painter().layout_no_wrap((if single { "Other tag items" } else { "Other tag items in these songs" }).to_string(), bold(14.0), egui::Color32::WHITE);
+    ui.painter().galley(egui::pos2(area.left(), hy + 13.0 - g.size().y / 2.0), g, egui::Color32::WHITE);
+    let al = "Add item...";
+    let aw = lyp_tw(ui, al, 12.0) + 26.0;
+    let ar = egui::Rect::from_min_size(egui::pos2(area.right() - aw, hy), egui::vec2(aw, 26.0));
+    if lyp_pill(ui, "taged_additem", ar, al, false, 12.0, !e.addable.is_empty()).clicked() {
+        o.open_picker = true;
+    }
+    y += 46.0;
+    for (i, x) in e.extras.iter_mut().enumerate() {
+        let top0 = area.top() + y;
+        let g = ui.painter().layout_job({
+            let mut j = egui::text::LayoutJob::default();
+            j.wrap.max_width = lab_w - 8.0;
+            j.wrap.max_rows = 1;
+            j.wrap.break_anywhere = true;
+            j.wrap.overflow_character = Some('\u{2026}');
+            j.append(&x.label, 0.0, egui::TextFormat { font_id: egui::FontId::proportional(13.0), color: MUTED, ..Default::default() });
+            j
+        });
+        ui.painter().galley(egui::pos2(area.left(), top0 + row_h / 2.0 - g.size().y / 2.0), g, MUTED);
+        let fx = area.left() + lab_w;
+        let fw = (w - lab_w - 72.0 - 8.0).max(60.0);
+        let lines = if x.removed || !single { 1 } else { x.vals.len().max(1) };
+        if x.removed {
+            let fr = egui::Rect::from_min_size(egui::pos2(fx, top0), egui::vec2(fw, row_h));
+            ui.painter().rect_filled(fr, 4.0, LYP_LINE);
+            ui.painter().text(egui::pos2(fr.left() + 12.0, fr.center().y), egui::Align2::LEFT_CENTER, if single { "will be removed" } else { "will be removed from every song" }, egui::FontId::proportional(13.0), amber);
+        } else {
+            if x.vals.is_empty() {
+                x.vals.push(String::new());
+            }
+            let hint = if single || x.songs == 0 { String::new() } else { format!("keep ({} of {} songs)", x.songs, n_songs) };
+            for (j, v) in x.vals.iter_mut().enumerate().take(lines) {
+                let fr = egui::Rect::from_min_size(egui::pos2(fx, top0 + j as f32 * step), egui::vec2(fw, row_h));
+                art_field(ui, fr, &format!("taged_e{i}_{j}"), v, &hint);
+            }
+        }
+        // buttons: x (remove / undo) on the first line, + (one more value) on the last line
+        let xr = egui::Rect::from_min_size(egui::pos2(area.right() - 32.0, top0), egui::vec2(32.0, row_h));
+        let xresp = ui.interact(xr, ui.id().with(("taged_rm", i)), egui::Sense::click()).on_hover_cursor(egui::CursorIcon::PointingHand);
+        if xresp.hovered() {
+            ui.painter().circle_filled(xr.center(), 14.0, LYP_HOVER);
+        }
+        icons::paint(ui.painter(), xr.center(), 18.0, if x.removed { "plus" } else { "x" }, if xresp.hovered() { egui::Color32::WHITE } else { MUTED });
+        if xresp.clicked() {
+            toggle = Some(i);
+        }
+        if !x.removed && single {
+            let pr = egui::Rect::from_min_size(egui::pos2(area.right() - 64.0, top0 + (lines - 1) as f32 * step), egui::vec2(32.0, row_h));
+            let presp = ui.interact(pr, ui.id().with(("taged_pl", i)), egui::Sense::click()).on_hover_cursor(egui::CursorIcon::PointingHand);
+            if presp.hovered() {
+                ui.painter().circle_filled(pr.center(), 14.0, LYP_HOVER);
+            }
+            icons::paint(ui.painter(), pr.center(), 18.0, "plus", if presp.hovered() { egui::Color32::WHITE } else { MUTED });
+            if presp.clicked() {
+                add = Some(i);
+            }
+        }
+        y += lines as f32 * step;
+    }
+    if !e.binary.is_empty() {
+        let t = format!("Not editable here: {}.", e.binary.join(", "));
+        let g = ui.painter().layout(t, egui::FontId::proportional(12.0), MUTED, w);
+        ui.painter().galley(egui::pos2(area.left(), area.top() + y + 4.0), g, MUTED);
+    }
+    (toggle, add)
+}
+
+/// The scrolling list of fields.
+fn taged_rows(b: &mut egui::Ui, e: &mut TagEd, gr: egui::Rect, o: &mut TagOut) {
+    let single = e.paths.len() == 1;
+    let mut gb = b.new_child(egui::UiBuilder::new().max_rect(gr));
+    gb.set_clip_rect(gr);
+    let mut toggle_extra: Option<usize> = None;
+    let mut add_value: Option<usize> = None;
+    egui::ScrollArea::vertical().id_salt("taged_sc").auto_shrink([false, false]).show(&mut gb, |ui| {
+        let w = ui.available_width();
+        // total height first, so the content can be placed by hand
+        let mut total = e.basic.len() as f32 * TAGED_STEP + 46.0;
+        for x in &e.extras {
+            total += if x.removed || !single { TAGED_STEP } else { x.vals.len().max(1) as f32 * TAGED_STEP };
+        }
+        if single && !e.binary.is_empty() {
+            total += 40.0;
+        }
+        let (area, _) = ui.allocate_exact_size(egui::vec2(w, total), egui::Sense::hover());
+        let y = taged_basic(ui, e, area, w);
+        (toggle_extra, add_value) = taged_extras(ui, e, area, w, y, o);
+    });
+    if let Some(i) = toggle_extra {
+        if let Some(x) = e.extras.get_mut(i) {
+            if x.orig.is_empty() && x.songs == 0 && !x.removed {
+                e.extras.remove(i); // an item added here and not saved yet: x drops it
+            } else {
+                x.removed = !x.removed;
+            }
+        }
+    }
+    if let Some(i) = add_value {
+        if let Some(x) = e.extras.get_mut(i) {
+            x.vals.push(String::new());
+        }
+    }
+}
+
 impl App {
     /// Opens the tag editor for one song (`paths.len() == 1`) or for many songs.
     fn taged_open(&mut self, ctx: &egui::Context, paths: Vec<String>) {
@@ -135,6 +424,94 @@ impl App {
         }
     }
 
+    /// "Paste from LLM": the clipboard text arrives as a paste event, then the review list opens. True = the editor closes.
+    fn taged_paste(&mut self, ctx: &egui::Context, e: &mut TagEd) -> bool {
+        if let Some(t0) = e.paste_wait {
+            let got = ctx.input(|i| i.events.iter().find_map(|ev| if let egui::Event::Paste(t) = ev { Some(t.clone()) } else { None }));
+            if let Some(text) = got {
+                let paths = e.paths.clone();
+                match self.tlp_open_llm(ctx, &paths, &text) {
+                    Ok(()) => return true, // the tag editor closes, the list opens
+                    Err(m) => {
+                        e.paste_wait = None;
+                        e.msg = Some(m);
+                    }
+                }
+            } else if t0.elapsed() > Duration::from_secs(2) {
+                e.paste_wait = None;
+                e.msg = Some("Nothing to paste. Copy the answer of the LLM first.".into());
+            } else {
+                ctx.request_repaint_after(Duration::from_millis(100));
+            }
+        }
+        false
+    }
+
+    /// Applies the clicks and keys of this frame. False = the editor is gone.
+    fn taged_act(&mut self, ctx: &egui::Context, e: &mut TagEd, mut o: TagOut) -> bool {
+        let single = e.paths.len() == 1;
+        let saving = e.save.is_some();
+        let busy = saving || e.loading.is_some();
+        if o.find_online && !saving {
+            let paths = e.paths.clone();
+            if single {
+                // over the editor: Apply fills its boxes
+                let artist = e.basic.get(1).map(|f| f.text.clone()).unwrap_or_default();
+                let title = e.basic.get(0).map(|f| f.text.clone()).unwrap_or_default();
+                self.tf_open_single(ctx, paths, artist, title);
+            } else {
+                self.tf_open_many(ctx, paths);
+                return false; // the tag editor closes, the list opens
+            }
+        }
+        if o.copy_llm && !saving {
+            let paths = e.paths.clone();
+            self.tlp_copy_llm(ctx, &paths);
+            e.msg = None;
+        }
+        if o.want_paste && !saving {
+            // the paste must not land in a text box that has focus
+            ctx.memory_mut(|m| {
+                if let Some(id) = m.focused() {
+                    m.surrender_focus(id);
+                }
+            });
+            e.msg = None;
+            e.paste_wait = Some(Instant::now());
+            ctx.send_viewport_cmd(egui::ViewportCommand::RequestPaste);
+            ctx.request_repaint();
+        }
+        if o.open_picker {
+            e.add_open = true;
+            e.add_filter.clear();
+        }
+        if o.back_picker {
+            e.add_open = false;
+        }
+        if let Some((k, l)) = o.picked {
+            e.extras.push(TagExtra { key: k, label: l, orig: Vec::new(), vals: vec![String::new()], removed: false, songs: 0 });
+            e.add_open = false;
+        }
+        if esc_key(ctx, "taged") {
+            if e.add_open {
+                e.add_open = false;
+            } else {
+                o.close = true;
+            }
+        }
+        if o.do_save && !busy {
+            taged_save(ctx, e);
+        }
+        if o.close && !saving {
+            let sig: String = e.basic.iter().map(|f| format!("{}\u{1}{}\u{2}", f.text, f.clear)).chain(e.extras.iter().map(|x| format!("{}\u{1}{}\u{2}", x.vals.join("\u{3}"), x.removed))).collect();
+            if close_ok(ctx, "taged", taged_any(e), sig) {
+                return false; // a save in progress cannot be closed away
+            }
+            self.say("Tags not saved yet. Close again to discard them, or Save tags.");
+        }
+        true
+    }
+
     fn taged_ui(&mut self, ctx: &egui::Context) {
         let Some(mut e) = self.taged.take() else { return };
         if let Some(done) = taged_poll(ctx, &mut e) {
@@ -151,41 +528,15 @@ impl App {
                 format!("Saved {} of {} songs. {} failed, first problem: {first}", done.ok, done.total, done.errs.len())
             });
         }
-        // "Paste from LLM": the clipboard text arrives as a paste event, then the review list opens
-        if let Some(t0) = e.paste_wait {
-            let got = ctx.input(|i| i.events.iter().find_map(|ev| if let egui::Event::Paste(t) = ev { Some(t.clone()) } else { None }));
-            if let Some(text) = got {
-                let paths = e.paths.clone();
-                match self.tlp_open_llm(ctx, &paths, &text) {
-                    Ok(()) => return, // the tag editor closes, the list opens
-                    Err(m) => {
-                        e.paste_wait = None;
-                        e.msg = Some(m);
-                    }
-                }
-            } else if t0.elapsed() > Duration::from_secs(2) {
-                e.paste_wait = None;
-                e.msg = Some("Nothing to paste. Copy the answer of the LLM first.".into());
-            } else {
-                ctx.request_repaint_after(Duration::from_millis(100));
-            }
+        if self.taged_paste(ctx, &mut e) {
+            return;
         }
-        let single = e.paths.len() == 1;
-        let n_songs = e.paths.len();
         let screen = ctx.content_rect();
         let bw = (screen.width() - 32.0).min(660.0).max(100.0);
         let bh = (screen.height() - 32.0).min(720.0).max(100.0);
         let bx = egui::Rect::from_center_size(screen.center(), egui::vec2(bw, bh));
-        let (mut close, mut do_save, mut back_picker) = (false, false, false);
-        let mut open_picker = false;
-        let mut copy_llm = false;
-        let mut find_online = false;
-        let mut want_paste = false;
-        let mut picked: Option<(ItemKey, String)> = None;
-        let saving = e.save.is_some();
-        let busy = saving || e.loading.is_some();
-        let amber = egui::Color32::from_rgb(255, 176, 64);
-        let can_edit = e.load_err.is_none() && e.loading.is_none();
+        let mut o = TagOut::default();
+        let busy = e.save.is_some() || e.loading.is_some();
         egui::Area::new(egui::Id::new("taged")).order(egui::Order::Foreground).fixed_pos(screen.min).constrain(false).show(ctx, |ui| {
             ui.allocate_rect(screen, egui::Sense::click_and_drag());
             ui.painter().rect_filled(screen, 0.0, egui::Color32::from_black_alpha(153));
@@ -194,81 +545,16 @@ impl App {
             let mut b = ui.new_child(egui::UiBuilder::new().max_rect(bx));
             b.set_clip_rect(bx);
             b.spacing_mut().item_spacing = egui::vec2(0.0, 0.0);
-            let fl = bx.left() + 18.0;
-
-            // head: title + close
-            let cr = egui::Rect::from_min_size(egui::pos2(bx.right() - 40.0, bx.top() + 12.0), egui::vec2(32.0, 32.0));
-            let cresp = b.interact(cr, egui::Id::new("taged_x"), egui::Sense::click()).on_hover_cursor(egui::CursorIcon::PointingHand);
-            if cresp.hovered() {
-                b.painter().circle_filled(cr.center(), 16.0, LYP_HOVER);
-            }
-            icons::paint(b.painter(), cr.center(), 20.0, "x", if cresp.hovered() { egui::Color32::WHITE } else { MUTED });
-            if cresp.clicked() {
-                close = true;
-            }
-            let head = if single { format!("Tags of \u{201c}{}\u{201d}", e.title) } else { format!("Tags of {}", e.title) };
-            // pills left of the close button, right to left
-            let labels: &[&str] = &["Find online", "Paste from LLM", "Copy for LLM"];
-            let mut x_right = cr.left() - 8.0;
-            for lab in labels.iter() {
-                let w = lyp_tw(&b, lab, 12.0) + 26.0;
-                let er = egui::Rect::from_min_size(egui::pos2(x_right - w, bx.top() + 15.0), egui::vec2(w, 26.0));
-                if lyp_pill(&mut b, &format!("taged_hdr_{lab}"), er, lab, false, 12.0, !busy).clicked() {
-                    match *lab {
-                        "Find online" => find_online = true,
-                        "Paste from LLM" => want_paste = true,
-                        _ => copy_llm = true,
-                    }
-                }
-                x_right = er.left() - 8.0;
-            }
-            let enw = cr.left() - (x_right + 8.0) + 8.0;
-            let tg = art_line(&b, &head, bold(16.8), egui::Color32::WHITE, bw - 18.0 - 8.0 - 32.0 - 8.0 - enw);
-            b.painter().galley(egui::pos2(fl, bx.top() + 28.0 - tg.size().y / 2.0), tg, egui::Color32::WHITE);
-
-            // footer: problem text (wrapped, above the buttons) and buttons
-            let by = bx.bottom() - 18.0 - 34.0;
-            let mut foot_top = by - 12.0;
-            if let Some(m) = &e.msg {
-                let mg = b.painter().layout(m.clone(), egui::FontId::proportional(12.5), amber, bx.width() - 36.0);
-                let mh = mg.size().y;
-                b.painter().galley(egui::pos2(fl, by - 8.0 - mh), mg, egui::Color32::WHITE);
-                foot_top -= mh + 8.0;
-            }
-            let cw = lyp_tw(&b, "Close", 13.6) + 42.0;
-            let cl = egui::Rect::from_min_size(egui::pos2(bx.right() - 18.0 - cw, by), egui::vec2(cw, 34.0));
-            let sl = if saving { "Saving..." } else { "Save tags" };
-            let svw = lyp_tw(&b, "Save tags", 13.6) + 42.0;
-            let sv = egui::Rect::from_min_size(egui::pos2(cl.left() - 8.0 - svw, by), egui::vec2(svw, 34.0));
-            if lyp_pill(&mut b, "taged_close", cl, "Close", false, 13.6, !saving).clicked() {
-                close = true;
-            }
-            let changed = taged_any(&e);
-            if lyp_pill(&mut b, "taged_save", sv, sl, true, 13.6, can_edit && changed && !busy).clicked() {
-                do_save = true;
-            }
-            let lw = sv.left() - 12.0 - fl;
-            if lw > 80.0 {
-                let (txt, col) = if saving {
-                    ("Saving into the song(s)...".to_string(), egui::Color32::WHITE)
-                } else if e.loading.is_some() {
-                    ("Reading the tags...".to_string(), MUTED)
-                } else if single {
-                    (format!("Tag type: {}. Only changed fields are written.", e.tag_type), MUTED)
-                } else {
-                    ("Blank = keep each song's value. Clear / x removes the field from every song.".to_string(), MUTED)
-                };
-                let fg = art_line(&b, &txt, egui::FontId::proportional(12.5), col, lw);
-                b.painter().galley(egui::pos2(fl, by + 17.0 - fg.size().y / 2.0), fg, egui::Color32::WHITE);
-            }
+            taged_head(&mut b, &e, bx, busy, &mut o);
+            let foot_top = taged_foot(&mut b, &e, bx, &mut o);
 
             // body
-            let top = bx.top() + 56.0;
-            let gr = egui::Rect::from_min_max(egui::pos2(fl, top), egui::pos2(bx.right() - 18.0, foot_top));
+            let gr = egui::Rect::from_min_max(egui::pos2(bx.left() + 18.0, bx.top() + 56.0), egui::pos2(bx.right() - 18.0, foot_top));
             if gr.height() <= 40.0 {
                 return;
             }
             if let Some(m) = &e.load_err {
+                let amber = egui::Color32::from_rgb(255, 176, 64);
                 let g = b.painter().layout(format!("Cannot read the tags: {m}"), egui::FontId::proportional(13.0), amber, gr.width());
                 b.painter().galley(gr.min, g, egui::Color32::WHITE);
                 return;
@@ -277,233 +563,13 @@ impl App {
                 return;
             }
             if e.add_open {
-                // picker: all keys this file type can hold (except the basic fields and items already listed)
-                let fr = egui::Rect::from_min_size(gr.min, egui::vec2(gr.width() - 90.0, 32.0));
-                art_field(&mut b, fr, "taged_filter", &mut e.add_filter, "Search item names");
-                let br = egui::Rect::from_min_size(egui::pos2(gr.right() - 82.0, gr.top() + 3.0), egui::vec2(82.0, 26.0));
-                if lyp_pill(&mut b, "taged_pback", br, "Back", false, 12.0, true).clicked() {
-                    back_picker = true;
-                }
-                let lr = egui::Rect::from_min_max(egui::pos2(gr.left(), gr.top() + 42.0), gr.max);
-                let mut lb = b.new_child(egui::UiBuilder::new().max_rect(lr));
-                lb.set_clip_rect(lr);
-                let q = e.add_filter.trim().to_lowercase();
-                let cands: Vec<(ItemKey, String)> = e
-                    .addable
-                    .iter()
-                    .filter(|(k, _)| !crate::tagedit::BASIC.contains(k) && !e.extras.iter().any(|x| x.key == *k))
-                    .map(|(k, l)| (*k, tag_nice(l)))
-                    .filter(|(_, l)| q.is_empty() || l.to_lowercase().contains(&q))
-                    .collect();
-                egui::ScrollArea::vertical().id_salt("taged_pick_sc").auto_shrink([false, false]).show(&mut lb, |ui| {
-                    let w = ui.available_width();
-                    if cands.is_empty() {
-                        ui.label(egui::RichText::new("No item names match.").color(MUTED).size(12.5));
-                    }
-                    for (i, (k, l)) in cands.iter().enumerate() {
-                        let (r, resp) = ui.allocate_exact_size(egui::vec2(w, 28.0), egui::Sense::click());
-                        let resp = resp.on_hover_cursor(egui::CursorIcon::PointingHand);
-                        let _ = i;
-                        if resp.hovered() {
-                            ui.painter().rect_filled(r, 4.0, LYP_HOVER);
-                        }
-                        ui.painter().text(egui::pos2(r.left() + 10.0, r.center().y), egui::Align2::LEFT_CENTER, l, egui::FontId::proportional(13.0), egui::Color32::WHITE);
-                        if resp.clicked() {
-                            picked = Some((*k, l.clone()));
-                        }
-                    }
-                });
-                return;
-            }
-
-            let mut gb = b.new_child(egui::UiBuilder::new().max_rect(gr));
-            gb.set_clip_rect(gr);
-            let mut toggle_extra: Option<usize> = None;
-            let mut add_value: Option<usize> = None;
-            egui::ScrollArea::vertical().id_salt("taged_sc").auto_shrink([false, false]).show(&mut gb, |ui| {
-                let w = ui.available_width();
-                let lab_w = 116.0f32;
-                let row_h = 32.0f32;
-                let step = row_h + 8.0;
-                // total height first, so the content can be placed by hand
-                let mut total = e.basic.len() as f32 * step + 46.0;
-                for x in &e.extras {
-                    total += if x.removed || !single { step } else { x.vals.len().max(1) as f32 * step };
-                }
-                if single && !e.binary.is_empty() {
-                    total += 40.0;
-                }
-                let (area, _) = ui.allocate_exact_size(egui::vec2(w, total), egui::Sense::hover());
-                let mut y = 0.0f32;
-                let right_slot = if single { 0.0f32 } else { 72.0f32 }; // the Clear pill (many songs)
-                for (i, f) in e.basic.iter_mut().enumerate() {
-                    let top = area.top() + y;
-                    let g = ui.painter().layout_no_wrap(f.name.to_string(), egui::FontId::proportional(13.0), MUTED);
-                    ui.painter().galley(egui::pos2(area.left(), top + row_h / 2.0 - g.size().y / 2.0), g, MUTED);
-                    let fx = area.left() + lab_w;
-                    let fr = egui::Rect::from_min_size(egui::pos2(fx, top), egui::vec2((w - lab_w - right_slot - if right_slot > 0.0 { 8.0 } else { 0.0 }).max(60.0), row_h));
-                    if f.clear {
-                        ui.painter().rect_filled(fr, 4.0, LYP_LINE);
-                        ui.painter().text(egui::pos2(fr.left() + 12.0, fr.center().y), egui::Align2::LEFT_CENTER, "will be removed from every song", egui::FontId::proportional(13.0), amber);
-                    } else {
-                        let hint = if single {
-                            if f.n_orig > 1 { format!("{} values, joined with ;", f.n_orig) } else { String::new() }
-                        } else {
-                            "keep".to_string()
-                        };
-                        art_field(ui, fr, &format!("taged_b{i}"), &mut f.text, &hint);
-                    }
-                    if !single {
-                        let pr = egui::Rect::from_min_size(egui::pos2(area.right() - right_slot, top + 3.0), egui::vec2(right_slot, 26.0));
-                        if lyp_pill(ui, &format!("taged_clr{i}"), pr, "Clear", f.clear, 12.0, true).clicked() {
-                            f.clear = !f.clear;
-                        }
-                    }
-                    y += step;
-                }
-                {
-                    // other items (many songs: the ones found in any of the songs)
-                    let hy = area.top() + y + 6.0;
-                    let g = ui.painter().layout_no_wrap((if single { "Other tag items" } else { "Other tag items in these songs" }).to_string(), bold(14.0), egui::Color32::WHITE);
-                    ui.painter().galley(egui::pos2(area.left(), hy + 13.0 - g.size().y / 2.0), g, egui::Color32::WHITE);
-                    let al = "Add item...";
-                    let aw = lyp_tw(ui, al, 12.0) + 26.0;
-                    let ar = egui::Rect::from_min_size(egui::pos2(area.right() - aw, hy), egui::vec2(aw, 26.0));
-                    if lyp_pill(ui, "taged_additem", ar, al, false, 12.0, !e.addable.is_empty()).clicked() {
-                        open_picker = true;
-                    }
-                    y += 46.0;
-                    for (i, x) in e.extras.iter_mut().enumerate() {
-                        let top0 = area.top() + y;
-                        let g = ui.painter().layout_job({
-                            let mut j = egui::text::LayoutJob::default();
-                            j.wrap.max_width = lab_w - 8.0;
-                            j.wrap.max_rows = 1;
-                            j.wrap.break_anywhere = true;
-                            j.wrap.overflow_character = Some('\u{2026}');
-                            j.append(&x.label, 0.0, egui::TextFormat { font_id: egui::FontId::proportional(13.0), color: MUTED, ..Default::default() });
-                            j
-                        });
-                        ui.painter().galley(egui::pos2(area.left(), top0 + row_h / 2.0 - g.size().y / 2.0), g, MUTED);
-                        let fx = area.left() + lab_w;
-                        let fw = (w - lab_w - 72.0 - 8.0).max(60.0);
-                        let lines = if x.removed || !single { 1 } else { x.vals.len().max(1) };
-                        if x.removed {
-                            let fr = egui::Rect::from_min_size(egui::pos2(fx, top0), egui::vec2(fw, row_h));
-                            ui.painter().rect_filled(fr, 4.0, LYP_LINE);
-                            ui.painter().text(egui::pos2(fr.left() + 12.0, fr.center().y), egui::Align2::LEFT_CENTER, if single { "will be removed" } else { "will be removed from every song" }, egui::FontId::proportional(13.0), amber);
-                        } else {
-                            if x.vals.is_empty() {
-                                x.vals.push(String::new());
-                            }
-                            let hint = if single || x.songs == 0 { String::new() } else { format!("keep ({} of {} songs)", x.songs, n_songs) };
-                            for (j, v) in x.vals.iter_mut().enumerate().take(lines) {
-                                let fr = egui::Rect::from_min_size(egui::pos2(fx, top0 + j as f32 * step), egui::vec2(fw, row_h));
-                                art_field(ui, fr, &format!("taged_e{i}_{j}"), v, &hint);
-                            }
-                        }
-                        // buttons: x (remove / undo) on the first line, + (one more value) on the last line
-                        let xr = egui::Rect::from_min_size(egui::pos2(area.right() - 32.0, top0), egui::vec2(32.0, row_h));
-                        let xresp = ui.interact(xr, ui.id().with(("taged_rm", i)), egui::Sense::click()).on_hover_cursor(egui::CursorIcon::PointingHand);
-                        if xresp.hovered() {
-                            ui.painter().circle_filled(xr.center(), 14.0, LYP_HOVER);
-                        }
-                        icons::paint(ui.painter(), xr.center(), 18.0, if x.removed { "plus" } else { "x" }, if xresp.hovered() { egui::Color32::WHITE } else { MUTED });
-                        if xresp.clicked() {
-                            toggle_extra = Some(i);
-                        }
-                        if !x.removed && single {
-                            let pr = egui::Rect::from_min_size(egui::pos2(area.right() - 64.0, top0 + (lines - 1) as f32 * step), egui::vec2(32.0, row_h));
-                            let presp = ui.interact(pr, ui.id().with(("taged_pl", i)), egui::Sense::click()).on_hover_cursor(egui::CursorIcon::PointingHand);
-                            if presp.hovered() {
-                                ui.painter().circle_filled(pr.center(), 14.0, LYP_HOVER);
-                            }
-                            icons::paint(ui.painter(), pr.center(), 18.0, "plus", if presp.hovered() { egui::Color32::WHITE } else { MUTED });
-                            if presp.clicked() {
-                                add_value = Some(i);
-                            }
-                        }
-                        y += lines as f32 * step;
-                    }
-                    if !e.binary.is_empty() {
-                        let t = format!("Not editable here: {}.", e.binary.join(", "));
-                        let g = ui.painter().layout(t, egui::FontId::proportional(12.0), MUTED, w);
-                        ui.painter().galley(egui::pos2(area.left(), area.top() + y + 4.0), g, MUTED);
-                    }
-                }
-            });
-            if let Some(i) = toggle_extra {
-                if let Some(x) = e.extras.get_mut(i) {
-                    if x.orig.is_empty() && x.songs == 0 && !x.removed {
-                        e.extras.remove(i); // an item added here and not saved yet: x drops it
-                    } else {
-                        x.removed = !x.removed;
-                    }
-                }
-            }
-            if let Some(i) = add_value {
-                if let Some(x) = e.extras.get_mut(i) {
-                    x.vals.push(String::new());
-                }
+                taged_picker(&mut b, &mut e, gr, &mut o);
+            } else {
+                taged_rows(&mut b, &mut e, gr, &mut o);
             }
         });
-        if find_online && !saving {
-            let paths = e.paths.clone();
-            if single {
-                // over the editor: Apply fills its boxes
-                let artist = e.basic.get(1).map(|f| f.text.clone()).unwrap_or_default();
-                let title = e.basic.get(0).map(|f| f.text.clone()).unwrap_or_default();
-                self.tf_open_single(ctx, paths, artist, title);
-            } else {
-                self.tf_open_many(ctx, paths);
-                return; // the tag editor closes, the list opens
-            }
+        if self.taged_act(ctx, &mut e, o) {
+            self.taged = Some(e);
         }
-        if copy_llm && !saving {
-            let paths = e.paths.clone();
-            self.tlp_copy_llm(ctx, &paths);
-            e.msg = None;
-        }
-        if want_paste && !saving {
-            // the paste must not land in a text box that has focus
-            ctx.memory_mut(|m| {
-                if let Some(id) = m.focused() {
-                    m.surrender_focus(id);
-                }
-            });
-            e.msg = None;
-            e.paste_wait = Some(Instant::now());
-            ctx.send_viewport_cmd(egui::ViewportCommand::RequestPaste);
-            ctx.request_repaint();
-        }
-        if open_picker {
-            e.add_open = true;
-            e.add_filter.clear();
-        }
-        if back_picker {
-            e.add_open = false;
-        }
-        if let Some((k, l)) = picked {
-            e.extras.push(TagExtra { key: k, label: l, orig: Vec::new(), vals: vec![String::new()], removed: false, songs: 0 });
-            e.add_open = false;
-        }
-        if esc_key(ctx, "taged") {
-            if e.add_open {
-                e.add_open = false;
-            } else {
-                close = true;
-            }
-        }
-        if do_save && !busy {
-            taged_save(ctx, &mut e);
-        }
-        if close && !saving {
-            let sig: String = e.basic.iter().map(|f| format!("{}\u{1}{}\u{2}", f.text, f.clear)).chain(e.extras.iter().map(|x| format!("{}\u{1}{}\u{2}", x.vals.join("\u{3}"), x.removed))).collect();
-            if close_ok(ctx, "taged", taged_any(&e), sig) {
-                return; // a save in progress cannot be closed away
-            }
-            self.say("Tags not saved yet. Close again to discard them, or Save tags.");
-        }
-        self.taged = Some(e);
     }
 }
