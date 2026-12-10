@@ -3,7 +3,6 @@
 // read back and checked (edited items, other items, pictures, audio properties), and only then it replaces the original.
 // Items lofty cannot map to a generic key (format specific frames) are not listed and stay untouched in the file.
 // Everything here blocks: call it from a thread.
-#![allow(dead_code)]
 use crate::artedit::{chain, open, open_like, temp_path};
 use lofty::config::{ParseOptions, ParsingMode, WriteOptions};
 use lofty::file::{AudioFile, TaggedFile, TaggedFileExt};

@@ -143,8 +143,7 @@ pub enum Kind {
     Pic2,
     Apic,
     Flac,
-    #[allow(dead_code)]
-    Ogg(Vec<Chunk>),
+    Ogg,
 }
 
 /// A piece of the Ogg comment packet: packet offset, file offset, length.
@@ -159,14 +158,11 @@ pub struct Ref {
     pub kind: Kind,
     pub off: u64,
     pub len: u64,
-    /// only MP4 `covr` records one
-    #[allow(dead_code)]
-    pub mime: Option<&'static str>,
 }
 
 impl Ref {
     fn new(kind: Kind, off: u64, len: u64) -> Ref {
-        Ref { kind, off, len, mime: None }
+        Ref { kind, off, len }
     }
 }
 
@@ -177,46 +173,6 @@ pub struct Tags {
     pub album: String,
     pub genre: String,
     pub pic: Option<Ref>,
-}
-
-#[allow(dead_code)]
-fn js_trim(s: &str) -> &str {
-    s.trim_matches(|c: char| (c.is_whitespace() && c != '\u{85}') || c == '\u{feff}')
-}
-
-/// Port of the player's `normGenre`: "(13)", "(13)Pop", "13", "Pop;Rock" become readable names joined with "; ".
-#[allow(dead_code)]
-fn norm_genre(s: &str) -> String {
-    let mut out: Vec<String> = Vec::new();
-    for p in s.split(|c| c == '\0' || c == ';') {
-        let p = js_trim(p);
-        if p.is_empty() {
-            continue;
-        }
-        let num = |d: &str| -> Option<usize> {
-            if (1..=3).contains(&d.len()) && d.bytes().all(|b| b.is_ascii_digit()) { d.parse().ok() } else { None }
-        };
-        let name = |n: usize| GENRES.get(n).copied();
-        if let Some(rest) = p.strip_prefix('(') {
-            if let Some((d, after)) = rest.split_once(')') {
-                if let Some(n) = num(d) {
-                    let after = js_trim(after);
-                    if !after.is_empty() && !after.starts_with('(') {
-                        out.push(after.to_string());
-                    } else {
-                        out.push(name(n).map_or(after, |g| g).to_string());
-                    }
-                    continue;
-                }
-            }
-        }
-        if let Some(n) = num(p) {
-            out.push(name(n).unwrap_or(p).to_string());
-        } else {
-            out.push(p.to_string());
-        }
-    }
-    out.join("; ")
 }
 
 /// Why a file has no usable tags.
@@ -487,13 +443,7 @@ fn mp4(r: &mut Reader, res: &mut Tags) -> Result<(), Fail> {
                     match &it.kind {
                         b"covr" => {
                             if res.pic.is_none() {
-                                // the player reads the 24-bit flags at data+9..12: 14 = PNG
-                                let h = r.get(d.pos, 16, false)?;
-                                let flags = (*h.get(9).unwrap_or(&0) as u32) << 16
-                                    | (*h.get(10).unwrap_or(&0) as u32) << 8
-                                    | *h.get(11).unwrap_or(&0) as u32;
-                                let mime = if flags == 14 { "image/png" } else { "image/jpeg" };
-                                res.pic = Some(Ref { kind: Kind::Raw, off, len, mime: Some(mime) });
+                                res.pic = Some(Ref { kind: Kind::Raw, off, len });
                             }
                         }
                         b"gnre" => {
@@ -626,7 +576,7 @@ fn ogg(r: &mut Reader, res: &mut Tags) -> Result<(), Fail> {
         }
         p += l;
     }
-    res.pic = pic.map(|(off, len)| Ref::new(Kind::Ogg(chunks.clone()), off, len));
+    res.pic = pic.map(|(off, len)| Ref::new(Kind::Ogg, off, len));
     Ok(())
 }
 
@@ -660,14 +610,4 @@ pub fn read_tags(path: &Path) -> Result<Tags, Fail> {
         }
     }
     Ok(res)
-}
-
-/// Length of the embedded picture as the HTML player records it (`artRef.len`): 0 = the file has no embedded
-/// picture, -1 = unknown (unsynchronised / unknown ID3 version, damaged file).
-#[allow(dead_code)]
-pub fn pic_len(path: &str) -> i64 {
-    match read_tags(Path::new(path)) {
-        Ok(t) => t.pic.map_or(0, |r| r.len as i64),
-        Err(_) => -1,
-    }
 }

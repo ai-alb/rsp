@@ -4,27 +4,17 @@ use eframe::egui::{self, Color32, Pos2, Rect};
 
 /// Icon names, used as "svg:<name>" strings by the app (same call sites as before).
 pub mod ph {
-    #[allow(dead_code)]
-    pub const BOOKS: &str = "svg:lib";
     pub const PLUS: &str = "svg:plus";
     pub const FOLDER: &str = "svg:folder";
     pub const ARROWS_CLOCKWISE: &str = "svg:rescan";
     pub const TRASH: &str = "svg:trash";
     pub const X: &str = "svg:x";
-    #[allow(dead_code)]
-    pub const TIMER: &str = "svg:clock";
     pub const FOLDER_OPEN: &str = "svg:folder";
-    #[allow(dead_code)]
-    pub const COPY: &str = "svg:file";
     pub const PLAYLIST: &str = "svg:note";
     pub const LIST: &str = "svg:linear";
     pub const TREE_STRUCTURE: &str = "svg:tree";
     pub const MAGNIFYING_GLASS: &str = "svg:scope";
     pub const FUNNEL_SIMPLE: &str = "svg:sort";
-    #[allow(dead_code)]
-    pub const ARROW_UP: &str = "svg:up";
-    #[allow(dead_code)]
-    pub const ARROW_DOWN: &str = "svg:down";
     pub const CARET_LEFT: &str = "svg:back";
     pub const CARET_UP: &str = "svg:up";
     pub const CARET_DOWN: &str = "svg:down";

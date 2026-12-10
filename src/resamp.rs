@@ -73,8 +73,8 @@ impl Resampler {
         self.src
     }
 
-    /// True when the file already has the output rate (nothing is processed).
-    #[allow(dead_code)]
+    /// True when the file already has the output rate (nothing is processed). Used by the tests only.
+    #[cfg(test)]
     pub fn is_pass(&self) -> bool {
         self.rs.is_none()
     }

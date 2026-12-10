@@ -179,7 +179,7 @@ fn fallback_song(f: &Found) -> Song {
 /// Anything not made here (folder covers, flac / m4a / ogg pictures, failures) is left to the warm-up, which skips stored keys.
 fn read_song(f: &Found, claimed: &std::sync::Mutex<HashSet<String>>) -> (Song, Option<(String, Vec<u8>)>) {
     let stem = Path::new(&f.path).file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
-    // the same read as `piclen::pic_len` (-1 unknown, 0 none, else the picture length), keeping the picture's position
+    // the HTML player's picture length (-1 unknown, 0 none, else the picture length), keeping the picture's position
     let ptags = crate::piclen::read_tags(Path::new(&f.path));
     let piclen = match &ptags {
         Ok(t) => t.pic.as_ref().map_or(0, |r| r.len as i64),
