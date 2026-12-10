@@ -465,92 +465,9 @@ impl App {
             let mut gb = b.new_child(egui::UiBuilder::new().max_rect(gr));
             gb.set_clip_rect(gr);
             if p.single {
-                let rh = 46.0f32;
-                let total = p.cands.len() as f32 * rh;
-                egui::ScrollArea::vertical().id_salt("tf_sc1").auto_shrink([false, false]).show(&mut gb, |ui| {
-                    let w = ui.available_width();
-                    let (area, _) = ui.allocate_exact_size(egui::vec2(w, total.max(1.0)), egui::Sense::hover());
-                    if searching {
-                        let g = art_line(ui, "Searching...", egui::FontId::proportional(13.0), MUTED, w);
-                        ui.painter().galley(egui::pos2(area.left() + 4.0, area.top() + 10.0), g, egui::Color32::WHITE);
-                    }
-                    for (i, c) in p.cands.iter().enumerate() {
-                        let top = area.top() + i as f32 * rh;
-                        let rr = egui::Rect::from_min_size(egui::pos2(area.left(), top), egui::vec2(w, rh - 4.0));
-                        let resp = ui.interact(rr, ui.make_persistent_id(("tf_c", i)), egui::Sense::click()).on_hover_cursor(egui::CursorIcon::PointingHand);
-                        if i == p.sel {
-                            ui.painter().rect_filled(rr, 6.0, LYP_LINE);
-                        } else if resp.hovered() {
-                            ui.painter().rect_filled(rr, 6.0, LYP_HOVER);
-                        }
-                        if resp.clicked() {
-                            p.sel = i;
-                        }
-                        if resp.double_clicked() {
-                            p.sel = i;
-                            do_apply = true;
-                        }
-                        let l1 = if c.artist.is_empty() { c.title.clone() } else { format!("{} \u{2014} {}", c.artist, c.title) };
-                        let mut parts: Vec<String> = Vec::new();
-                        if !c.album.is_empty() {
-                            parts.push(c.album.clone());
-                        }
-                        if !c.year.is_empty() {
-                            parts.push(c.year.clone());
-                        }
-                        if !c.track.is_empty() {
-                            parts.push(format!("track {}", c.track));
-                        }
-                        let g1 = art_line(ui, &l1, egui::FontId::proportional(13.6), egui::Color32::WHITE, w - 24.0);
-                        ui.painter().galley(egui::pos2(rr.left() + 12.0, rr.top() + 6.0), g1, egui::Color32::WHITE);
-                        let g2 = art_line(ui, &parts.join("  \u{b7}  "), egui::FontId::proportional(12.0), MUTED, w - 24.0);
-                        ui.painter().galley(egui::pos2(rr.left() + 12.0, rr.top() + 25.0), g2, egui::Color32::WHITE);
-                    }
-                });
+                tf_list_one(&mut p, &mut gb, searching, &mut do_apply);
             } else {
-                let total: f32 = heights.iter().sum();
-                egui::ScrollArea::vertical().id_salt("tf_sc").auto_shrink([false, false]).show_viewport(&mut gb, |ui, viewport| {
-                    let w = ui.available_width();
-                    let (area, _) = ui.allocate_exact_size(egui::vec2(w, total.max(1.0)), egui::Sense::hover());
-                    let ow = ((w - 36.0) * 0.40).max(60.0);
-                    let mut y = 0.0f32;
-                    for (i, r) in p.rows.iter_mut().enumerate() {
-                        let h = heights[i];
-                        if h <= 0.0 {
-                            continue;
-                        }
-                        if y + h < viewport.min.y - 4.0 || y > viewport.max.y + 4.0 {
-                            y += h;
-                            continue;
-                        }
-                        let top = area.top() + y;
-                        let cb = egui::Rect::from_min_size(egui::pos2(area.left(), top + 6.0), egui::vec2(24.0, 24.0));
-                        if ui.put(cb, egui::Checkbox::without_text(&mut r.on)).changed() {
-                            touched = true;
-                        }
-                        let sh = tf_shown(r, &use_f);
-                        let mut line = 0.0f32;
-                        for k in 0..5 {
-                            if !sh[k] {
-                                continue;
-                            }
-                            let ry = top + 4.0 + line * 40.0;
-                            let cur = if r.cur[k].trim().is_empty() { "-" } else { r.cur[k].trim() };
-                            let mark = if r.weak && line == 0.0 { "? " } else { "" };
-                            let g = art_line(ui, &format!("{mark}{}: {cur}", TF_NAMES[k]), egui::FontId::proportional(13.0), MUTED, ow);
-                            ui.painter().galley(egui::pos2(area.left() + 32.0, ry + 16.0 - g.size().y / 2.0), g, egui::Color32::WHITE);
-                            let fr = egui::Rect::from_min_size(egui::pos2(area.left() + 32.0 + ow + 8.0, ry), egui::vec2((w - 32.0 - ow - 8.0).max(60.0), 32.0));
-                            let before = r.new[k].clone();
-                            art_field(ui, fr, &format!("tf_f{i}_{k}"), &mut r.new[k], "");
-                            if r.new[k] != before {
-                                touched = true;
-                            }
-                            line += 1.0;
-                        }
-                        ui.painter().hline(area.left()..=area.right(), top + h - 2.0, egui::Stroke::new(1.0, LYP_LINE));
-                        y += h;
-                    }
-                });
+                tf_list_many(&mut p, &mut gb, &heights, use_f, &mut touched);
             }
         });
 
@@ -640,4 +557,97 @@ impl App {
         }
         self.tf = Some(p);
     }
+}
+
+/// Find tags online, one song: the list of found songs (click selects, double-click applies).
+fn tf_list_one(p: &mut TagFind, gb: &mut egui::Ui, searching: bool, do_apply: &mut bool) {
+        let rh = 46.0f32;
+        let total = p.cands.len() as f32 * rh;
+        egui::ScrollArea::vertical().id_salt("tf_sc1").auto_shrink([false, false]).show(gb, |ui| {
+            let w = ui.available_width();
+            let (area, _) = ui.allocate_exact_size(egui::vec2(w, total.max(1.0)), egui::Sense::hover());
+            if searching {
+                let g = art_line(ui, "Searching...", egui::FontId::proportional(13.0), MUTED, w);
+                ui.painter().galley(egui::pos2(area.left() + 4.0, area.top() + 10.0), g, egui::Color32::WHITE);
+            }
+            for (i, c) in p.cands.iter().enumerate() {
+                let top = area.top() + i as f32 * rh;
+                let rr = egui::Rect::from_min_size(egui::pos2(area.left(), top), egui::vec2(w, rh - 4.0));
+                let resp = ui.interact(rr, ui.make_persistent_id(("tf_c", i)), egui::Sense::click()).on_hover_cursor(egui::CursorIcon::PointingHand);
+                if i == p.sel {
+                    ui.painter().rect_filled(rr, 6.0, LYP_LINE);
+                } else if resp.hovered() {
+                    ui.painter().rect_filled(rr, 6.0, LYP_HOVER);
+                }
+                if resp.clicked() {
+                    p.sel = i;
+                }
+                if resp.double_clicked() {
+                    p.sel = i;
+                    *do_apply = true;
+                }
+                let l1 = if c.artist.is_empty() { c.title.clone() } else { format!("{} \u{2014} {}", c.artist, c.title) };
+                let mut parts: Vec<String> = Vec::new();
+                if !c.album.is_empty() {
+                    parts.push(c.album.clone());
+                }
+                if !c.year.is_empty() {
+                    parts.push(c.year.clone());
+                }
+                if !c.track.is_empty() {
+                    parts.push(format!("track {}", c.track));
+                }
+                let g1 = art_line(ui, &l1, egui::FontId::proportional(13.6), egui::Color32::WHITE, w - 24.0);
+                ui.painter().galley(egui::pos2(rr.left() + 12.0, rr.top() + 6.0), g1, egui::Color32::WHITE);
+                let g2 = art_line(ui, &parts.join("  \u{b7}  "), egui::FontId::proportional(12.0), MUTED, w - 24.0);
+                ui.painter().galley(egui::pos2(rr.left() + 12.0, rr.top() + 25.0), g2, egui::Color32::WHITE);
+            }
+        });
+}
+
+/// Find tags online, many songs: one block per song with its check box and the editable found values.
+fn tf_list_many(p: &mut TagFind, gb: &mut egui::Ui, heights: &[f32], use_f: [bool; 5], touched: &mut bool) {
+        let total: f32 = heights.iter().sum();
+        egui::ScrollArea::vertical().id_salt("tf_sc").auto_shrink([false, false]).show_viewport(gb, |ui, viewport| {
+            let w = ui.available_width();
+            let (area, _) = ui.allocate_exact_size(egui::vec2(w, total.max(1.0)), egui::Sense::hover());
+            let ow = ((w - 36.0) * 0.40).max(60.0);
+            let mut y = 0.0f32;
+            for (i, r) in p.rows.iter_mut().enumerate() {
+                let h = heights[i];
+                if h <= 0.0 {
+                    continue;
+                }
+                if y + h < viewport.min.y - 4.0 || y > viewport.max.y + 4.0 {
+                    y += h;
+                    continue;
+                }
+                let top = area.top() + y;
+                let cb = egui::Rect::from_min_size(egui::pos2(area.left(), top + 6.0), egui::vec2(24.0, 24.0));
+                if ui.put(cb, egui::Checkbox::without_text(&mut r.on)).changed() {
+                    *touched = true;
+                }
+                let sh = tf_shown(r, &use_f);
+                let mut line = 0.0f32;
+                for k in 0..5 {
+                    if !sh[k] {
+                        continue;
+                    }
+                    let ry = top + 4.0 + line * 40.0;
+                    let cur = if r.cur[k].trim().is_empty() { "-" } else { r.cur[k].trim() };
+                    let mark = if r.weak && line == 0.0 { "? " } else { "" };
+                    let g = art_line(ui, &format!("{mark}{}: {cur}", TF_NAMES[k]), egui::FontId::proportional(13.0), MUTED, ow);
+                    ui.painter().galley(egui::pos2(area.left() + 32.0, ry + 16.0 - g.size().y / 2.0), g, egui::Color32::WHITE);
+                    let fr = egui::Rect::from_min_size(egui::pos2(area.left() + 32.0 + ow + 8.0, ry), egui::vec2((w - 32.0 - ow - 8.0).max(60.0), 32.0));
+                    let before = r.new[k].clone();
+                    art_field(ui, fr, &format!("tf_f{i}_{k}"), &mut r.new[k], "");
+                    if r.new[k] != before {
+                        *touched = true;
+                    }
+                    line += 1.0;
+                }
+                ui.painter().hline(area.left()..=area.right(), top + h - 2.0, egui::Stroke::new(1.0, LYP_LINE));
+                y += h;
+            }
+        });
 }
