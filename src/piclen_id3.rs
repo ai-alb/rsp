@@ -35,20 +35,10 @@ fn id3(r: &mut Reader, res: &mut Tags) -> Result<(), Fail> {
         if fs == 0 || ds + fs > r.size {
             break;
         }
-        let slot = match id.as_slice() {
-            b"TIT2" | b"TT2" => Some(&mut res.title),
-            b"TPE1" | b"TP1" => Some(&mut res.artist),
-            b"TALB" | b"TAL" => Some(&mut res.album),
-            b"TCON" | b"TCO" => Some(&mut res.genre),
-            other => {
-                if (other == b"APIC" || other == b"PIC") && !odd && res.pic.is_none() && fs > 16 {
-                    res.pic = Some(Ref::new(if ver == 2 { Kind::Pic2 } else { Kind::Apic }, ds, fs));
-                }
-                None
-            }
-        };
-        if let (Some(slot), false) = (slot, odd) {
-            first(slot, || Ok(decode_text(&r.get(ds, fs.min(2048), false)?)))?;
+        // only the picture frame matters (the callers use `pic`; the text frames were decoded here once and never used)
+        if matches!(id.as_slice(), b"APIC" | b"PIC") && !odd && res.pic.is_none() && fs > 16 {
+            res.pic = Some(Ref::new(if ver == 2 { Kind::Pic2 } else { Kind::Apic }, ds, fs));
+            break;
         }
         pos = ds + fs;
     }

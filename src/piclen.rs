@@ -243,21 +243,11 @@ fn trim(s: &str) -> String {
 fn utf8(b: &[u8]) -> String {
     String::from_utf8_lossy(b).into_owned()
 }
-fn latin(b: &[u8]) -> String {
-    b.iter().map(|&c| c as char).collect()
-}
 fn first(slot: &mut String, v: impl FnOnce() -> io::Result<String>) -> io::Result<()> {
     if slot.is_empty() {
         *slot = v()?;
     }
     Ok(())
-}
-
-fn decode_text(d: &[u8]) -> String {
-    // only the structure matters here (the picture length), so UTF-16 text is not decoded
-    let Some((&e, b)) = d.split_first() else { return String::new() };
-    let s = if e == 3 { utf8(b) } else { latin(b) };
-    trim(s.split('\0').next().unwrap_or(""))
 }
 
 pub fn read_tags(path: &Path) -> Result<Tags, Fail> {
