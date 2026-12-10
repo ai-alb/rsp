@@ -198,7 +198,8 @@ impl ArtCache {
             crate::app::rp(ctx);
         }
         let mut m = self.map.borrow_mut();
-        if m.len() > 900 {
+        // R224: every 30th frame only (`Missing` / `Pending` slots stay in the map, so the walk below can find nothing to free)
+        if m.len() > 900 && self.frame.get() % 30 == 0 {
             let now = self.frame.get();
             let mut ready: Vec<(u64, String)> = m.iter().filter(|(_, (s, l))| matches!(s, Slot::Ready(_)) && l.get() + 5 < now).map(|(k, (_, l))| (l.get(), k.clone())).collect();
             ready.sort();
@@ -526,7 +527,8 @@ pub fn cover_bytes(path: &str) -> Option<Vec<u8>> {
 }
 
 fn embedded(path: &str) -> Option<Vec<u8>> {
-    let opts = ParseOptions::new().read_cover_art(true).parsing_mode(ParsingMode::Relaxed);
+    // R226: audio properties are not needed here, skip them (one less read per file in the warm-up)
+    let opts = ParseOptions::new().read_cover_art(true).read_properties(false).parsing_mode(ParsingMode::Relaxed);
     let tf = Probe::open(path).ok()?.options(opts).read().ok()?;
     let tag = tf.primary_tag().or_else(|| tf.first_tag())?;
     let pics = tag.pictures();
@@ -583,6 +585,15 @@ fn embedded_fast(path: &str) -> Option<Vec<u8>> {
 fn decode(bytes: &[u8], side: u32) -> Option<DynamicImage> {
     if bytes.starts_with(&[0xFF, 0xD8]) {
         let mut d = jpeg_decoder::Decoder::new(Cursor::new(bytes));
+        // R223: the decoder sizes its coefficient / plane buffers from the frame header, before any scale-down: check the header first
+        if d.read_info().is_ok() {
+            if let Some(i) = d.info() {
+                let (w, h) = (i.width as u32, i.height as u32);
+                if w > MAX_SIDE || h > MAX_SIDE || w as u64 * h as u64 * i.pixel_format.pixel_bytes() as u64 * 2 > MAX_ALLOC {
+                    return None;
+                }
+            }
+        }
         if let Ok((w, h)) = d.scale(side as u16, side as u16) {
             if let Ok(px) = d.decode() {
                 match d.info().map(|i| i.pixel_format) {
@@ -604,14 +615,18 @@ fn decode(bytes: &[u8], side: u32) -> Option<DynamicImage> {
     decode_limited(bytes).ok()
 }
 
+/// Largest picture side, and most memory a decode may need (bytes), shared by the JPEG fast path and `decode_limited`.
+const MAX_SIDE: u32 = 8000;
+const MAX_ALLOC: u64 = 384 << 20;
+
 /// `image::load_from_memory` with limits: a picture over 8000 px a side, or one that needs over 384 MiB to decode, is refused
 /// (a cover made to eat memory; the crate default is no size limit and 512 MiB).
 pub fn decode_limited(bytes: &[u8]) -> image::ImageResult<DynamicImage> {
     let mut r = image::ImageReader::new(std::io::Cursor::new(bytes)).with_guessed_format()?;
     let mut lim = image::Limits::default();
-    lim.max_image_width = Some(8000);
-    lim.max_image_height = Some(8000);
-    lim.max_alloc = Some(384 << 20);
+    lim.max_image_width = Some(MAX_SIDE);
+    lim.max_image_height = Some(MAX_SIDE);
+    lim.max_alloc = Some(MAX_ALLOC);
     r.limits(lim);
     r.decode()
 }
@@ -666,9 +681,13 @@ fn load(conn: Option<&rusqlite::Connection>, store: &Store<'_>, covers: &mut Has
         let dir = Path::new(&req.path).parent().map(|p| p.to_path_buf()).unwrap_or_default();
         let file = covers.entry(dir).or_insert_with_key(|d| find_cover(d)).clone();
         if let Some(f) = file {
-            match std::fs::read(f) {
-                Ok(b) => bytes = Some(b),
-                Err(_) => read_failed = true,
+            // R225: a folder cover over `MAX_SOURCE` is not read (up to 24 workers could each hold a whole scan): counts as no cover
+            let too_big = std::fs::metadata(&f).is_ok_and(|m| m.len() > crate::artedit::MAX_SOURCE as u64);
+            if !too_big {
+                match std::fs::read(&f) {
+                    Ok(b) => bytes = Some(b),
+                    Err(_) => read_failed = true,
+                }
             }
         }
     }

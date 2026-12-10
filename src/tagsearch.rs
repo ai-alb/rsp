@@ -168,7 +168,7 @@ fn itunes(artist: &str, title: &str) -> Result<Vec<TagCand>, String> {
 fn deezer(artist: &str, title: &str) -> Result<Vec<TagCand>, String> {
     let get = |q: &str| -> Result<Vec<Value>, String> {
         let v = http_json(&format!("https://api.deezer.com/search?q={}&limit={LIMIT}", uenc(q)), None, &[])?;
-        Ok(v["data"].as_array().cloned().unwrap_or_default())
+        crate::artsearch::deezer_rows(&v)
     };
     // exact fields first, then plain words
     let mut rows = Vec::new();

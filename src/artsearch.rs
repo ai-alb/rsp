@@ -8,7 +8,7 @@ use std::sync::mpsc::Sender;
 use std::sync::{Arc, Mutex, OnceLock};
 
 // MusicBrainz asks for a User-Agent in the form `AppName/version ( contact URL or e-mail )`. Plain documented form since v1.4g.
-const UA_MB: &str = "rsmus/5.20 ( https://github.com/ai-alb/rsp )";
+const UA_MB: &str = "rsmus/5.21 ( https://github.com/ai-alb/rsp )";
 const NE: &str = "https://music.163.com/";
 const PER_SOURCE: usize = 8;
 /// A download larger than this is refused.
@@ -284,13 +284,23 @@ fn itunes(artist: &str, album: &str) -> Result<Vec<ArtCand>, String> {
 }
 
 // ------------------------------------------------------------------ Deezer
+/// Rows of a Deezer search answer. Deezer reports an error (quota: 50 requests / 5 s per IP) as HTTP 200 and `{"error":{"code":4,"message":..}}`
+/// with no `data` key: that is an `Err` with Deezer's message, not an empty result (R228).
+pub(crate) fn deezer_rows(v: &Value) -> Result<Vec<Value>, String> {
+    if v["error"].is_object() {
+        let m = text(&v["error"]["message"]);
+        return Err(if m.is_empty() { "error answer".to_string() } else { m });
+    }
+    Ok(v["data"].as_array().cloned().unwrap_or_default())
+}
+
 fn deezer(artist: &str, album: &str) -> Result<Vec<ArtCand>, String> {
     if terms(artist, album).is_empty() {
         return Ok(vec![]);
     }
     let get = |q: &str| -> Result<Vec<Value>, String> {
         let v = http_json(&format!("https://api.deezer.com/search/album?q={}&limit={PER_SOURCE}", uenc(q)), None, &[])?;
-        Ok(v["data"].as_array().cloned().unwrap_or_default())
+        deezer_rows(&v)
     };
     // exact fields first, then plain words
     let strict = {
