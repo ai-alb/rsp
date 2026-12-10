@@ -67,12 +67,15 @@ impl App {
         // while searching, the list shows the matches only (no dragging); the cache is redone when the text or the queue changes
         let filtering = !self.q_search.trim().is_empty();
         if filtering {
-            let sig = self.queue.iter().fold(qn as u64, |h, s| h.wrapping_mul(1099511628211) ^ Arc::as_ptr(s) as u64);
-            if self.q_hits_key.1 != sig || self.q_hits_key.0 != self.q_search {
+            // R296: the key holds the songs themselves, so a replaced song (tag edit, rescan) is never taken for the old one
+            let same = self.q_hits_key.0 == self.q_search && self.q_hits_key.1.len() == qn && self.q_hits_key.1.iter().zip(self.queue.iter()).all(|(a, b)| Arc::ptr_eq(a, b));
+            if !same {
                 self.q_hits = Arc::new(qsort::search(&self.queue, &self.q_search));
-                self.q_hits_key = (self.q_search.clone(), sig);
+                self.q_hits_key = (self.q_search.clone(), self.queue.clone());
             }
             self.q_drag = None;
+        } else if !self.q_hits_key.1.is_empty() {
+            self.q_hits_key = (String::new(), Vec::new()); // search closed: let go of the songs held for the cache
         }
         let hits = filtering.then(|| Arc::clone(&self.q_hits));
         let rows = hits.as_ref().map_or(qn, |h| h.len());

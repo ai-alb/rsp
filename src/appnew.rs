@@ -108,7 +108,7 @@ impl App {
             tab_wheel: TabWheel::default(),
             q_search: String::new(),
             q_hits: Arc::new(vec![]),
-            q_hits_key: (String::new(), 0),
+            q_hits_key: (String::new(), Vec::new()),
             q_sort: None,
             q_sort_desc: false,
             q_prev: None,

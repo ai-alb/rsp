@@ -269,7 +269,7 @@ pub struct App {
     tab_wheel: TabWheel,
     q_search: String,
     q_hits: Arc<Vec<usize>>,   // queue rows that match q_search, best first
-    q_hits_key: (String, u64), // what q_hits was made from
+    q_hits_key: (String, Vec<Arc<Song>>), // what q_hits was made from (the songs are held, so a freed address cannot be reused, R296)
     q_sort: Option<QSort>,     // last chosen queue sort (check mark)
     q_sort_desc: bool,
     q_prev: Option<usize>,
