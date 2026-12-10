@@ -459,17 +459,18 @@ fn same_artist(lib: &str, cand: &str) -> bool {
 }
 
 /// The official English text of a library title / album: the sources of the tag finder in this order, the first answer of a
-/// source counts when its text is English, not the original, and its artist is the library artist (`same_artist`). Pauses keep the sources' rate limits (iTunes about 20 / minute,
+/// source counts when its text is English, not the original, and its artist is the library artist (`same_artist`). Gaps (`pace`) keep the sources' rate limits (iTunes about 20 / minute,
 /// MusicBrainz 1 / second). `None` = nothing found (or the switch went off).
 fn official_lookup(text: &str) -> Option<String> {
     let lib = sh().ctx.read().ok()?.get(text).cloned()?;
     let (artist, album) = (lib.artist.clone(), lib.album);
-    for (src, pause) in [("iTunes", Duration::from_millis(3000)), ("MusicBrainz", Duration::from_millis(1100)), ("NetEase", GAP), ("Deezer", GAP)] {
+    // MusicBrainz keeps its own 1.1 s spacing inside `artsearch::mb_get`, so it gets no gap here
+    for (i, (src, gap)) in [("iTunes", Duration::from_millis(3000)), ("MusicBrainz", Duration::ZERO), ("NetEase", GAP), ("Deezer", GAP)].into_iter().enumerate() {
         if !official_tags_on() {
             return None;
         }
+        pace(i, gap);
         let found = crate::tagsearch::search(src, &artist, text);
-        std::thread::sleep(pause);
         if let Ok(c) = found {
             // strict (user decision 2026-12-09): best answer by `confidence` (more tags equal = more sure), at least `MIN_CONF`
             let mut best: Option<(u32, &str)> = None;
@@ -489,6 +490,19 @@ fn official_lookup(text: &str) -> Option<String> {
         }
     }
     None
+}
+
+/// Waits until `gap` has passed since the last request to source number `src` of `official_lookup`, then marks the request. The
+/// pause comes only before a request that follows another one too soon: no sleep after the last request, none after an answer (R52).
+fn pace(src: usize, gap: Duration) {
+    static LAST: [Mutex<Option<Instant>>; 4] = [Mutex::new(None), Mutex::new(None), Mutex::new(None), Mutex::new(None)];
+    let mut last = LAST[src % 4].lock().unwrap_or_else(|e| e.into_inner());
+    if let Some(t) = *last {
+        if t.elapsed() < gap {
+            std::thread::sleep(gap - t.elapsed());
+        }
+    }
+    *last = Some(Instant::now());
 }
 
 fn store(done: Vec<(String, String)>) {
