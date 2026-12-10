@@ -568,6 +568,15 @@ pub fn decode_limited(bytes: &[u8]) -> image::ImageResult<DynamicImage> {
     r.decode()
 }
 
+/// EXIF orientation of a picture (JPEG, WebP), `NoTransforms` when there is none or it cannot be read. Reads the header only (R185).
+pub fn orientation_of(bytes: &[u8]) -> image::metadata::Orientation {
+    use image::ImageDecoder;
+    let none = image::metadata::Orientation::NoTransforms;
+    let Ok(r) = image::ImageReader::new(std::io::Cursor::new(bytes)).with_guessed_format() else { return none };
+    let Ok(mut d) = r.into_decoder() else { return none };
+    d.orientation().unwrap_or(none)
+}
+
 fn square(img: DynamicImage) -> DynamicImage {
     let (w, h) = img.dimensions();
     let side = w.min(h);

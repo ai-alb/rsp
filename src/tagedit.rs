@@ -232,7 +232,16 @@ pub fn write(path: &Path, edit: &Edit) -> Result<(), String> {
     let other = others(&tf, &set);
     let tag_type = tf.primary_tag_type();
     if tf.primary_tag().is_none() {
-        tf.insert_tag(Tag::new(tag_type));
+        // R188: an mp3 with ID3v1 only has no primary (ID3v2) tag. The new ID3v2 tag starts with the ID3v1 items, else the
+        // read-back check sees the other items gone and the song cannot be edited. Legacy-charset text is repaired as in R187.
+        let mut seed = Tag::new(tag_type);
+        if let Some(old) = tf.first_tag() {
+            for it in old.items() {
+                seed.push(it.clone());
+            }
+        }
+        apply_repairs(&mut seed, &rep)?;
+        tf.insert_tag(seed);
     }
     {
         let tag = tf.primary_tag_mut().ok_or("this file type has no tag that can be written")?;

@@ -28,12 +28,18 @@ pub fn prepare(src: &[u8]) -> Result<Prepared, String> {
     if src.len() > MAX_SOURCE {
         return Err("the picture is too large (over 40 MB)".into());
     }
-    let img = crate::art::decode_limited(src).map_err(|e| format!("not a picture the player can read ({e})"))?;
+    let mut img = crate::art::decode_limited(src).map_err(|e| format!("not a picture the player can read ({e})"))?;
+    // phone photos carry the turn in EXIF; the re-encoded copy has no EXIF, so turn the pixels now (R185)
+    let turn = crate::art::orientation_of(src);
+    let turned = turn != image::metadata::Orientation::NoTransforms;
+    if turned {
+        img.apply_orientation(turn);
+    }
     let (w, h) = (img.width(), img.height());
     if w == 0 || h == 0 {
         return Err("the picture is empty".into());
     }
-    if src.starts_with(&[0xFF, 0xD8, 0xFF]) && w.max(h) <= MAX_SIDE {
+    if !turned && src.starts_with(&[0xFF, 0xD8, 0xFF]) && w.max(h) <= MAX_SIDE {
         return Ok(Prepared { bytes: src.to_vec(), mime: MimeType::Jpeg });
     }
     let img = if w.max(h) > MAX_SIDE {
