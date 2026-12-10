@@ -15,7 +15,6 @@ pub struct TagCand {
     pub title: String,
     pub year: String,
     pub track: String,
-    pub secs: u32, // length in seconds, 0 = the source does not tell
 }
 
 fn text(v: &Value) -> String {
@@ -87,11 +86,10 @@ fn musicbrainz(artist: &str, title: &str) -> Result<Vec<TagCand>, String> {
             who.push_str(c["joinphrase"].as_str().unwrap_or(""));
         }
         let rels = r["releases"].as_array().cloned().unwrap_or_default();
-        let secs = r["length"].as_u64().map_or(0, |m| (m / 1000) as u32);
         let mut add = |album: String, year: String, track: String| {
             let key = format!("{title}\u{1}{who}\u{1}{album}\u{1}{year}");
             if seen.insert(key) {
-                out.push(TagCand { artist: who.clone(), album, title: title.clone(), year, track, secs });
+                out.push(TagCand { artist: who.clone(), album, title: title.clone(), year, track });
             }
         };
         if rels.is_empty() {
@@ -140,8 +138,7 @@ fn netease(artist: &str, title: &str) -> Result<Vec<TagCand>, String> {
         let al = if s["al"].is_object() { &s["al"] } else { &s["album"] };
         let ms = s["publishTime"].as_i64().filter(|m| *m > 0).or_else(|| al["publishTime"].as_i64().filter(|m| *m > 0));
         let year = ms.map(|m| (1970 + m / 31_556_952_000).to_string()).unwrap_or_default();
-        let secs = s["dt"].as_u64().or_else(|| s["duration"].as_u64()).map_or(0, |m| (m / 1000) as u32);
-        out.push(TagCand { artist: who.join("; "), album: text(&al["name"]), title, year, track: num(&s["no"]), secs });
+        out.push(TagCand { artist: who.join("; "), album: text(&al["name"]), title, year, track: num(&s["no"]) });
     }
     Ok(out)
 }
@@ -162,7 +159,6 @@ fn itunes(artist: &str, title: &str) -> Result<Vec<TagCand>, String> {
             title,
             year: year4(&text(&r["releaseDate"])),
             track: num(&r["trackNumber"]),
-            secs: r["trackTimeMillis"].as_u64().map_or(0, |m| (m / 1000) as u32),
         });
     }
     Ok(out)
@@ -188,7 +184,7 @@ fn deezer(artist: &str, title: &str) -> Result<Vec<TagCand>, String> {
         if title.is_empty() {
             continue;
         }
-        out.push(TagCand { artist: text(&r["artist"]["name"]), album: text(&r["album"]["title"]), title, year: String::new(), track: String::new(), secs: r["duration"].as_u64().map_or(0, |s| s as u32) });
+        out.push(TagCand { artist: text(&r["artist"]["name"]), album: text(&r["album"]["title"]), title, year: String::new(), track: String::new() });
     }
     Ok(out)
 }
