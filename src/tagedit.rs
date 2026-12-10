@@ -170,6 +170,33 @@ fn others(tf: &TaggedFile, set: &[(ItemKey, Vec<String>)]) -> usize {
     }
 }
 
+/// R187: an MP3 whose title / artist / album / genre sit in a legacy charset (GBK, Shift-JIS ... in ID3 encoding 0) is read repaired
+/// by `tagread::repairs`, but lofty hands the Latin-1 reading to the writer, which would store that mojibake as UTF-8 and make it
+/// permanent. Before a save the repaired text goes into every such item, so a file written by an edit of one field keeps its other
+/// names. Items that do not match a repair (already UTF-8 or UTF-16 text) stay as they are.
+pub(crate) fn apply_repairs(tag: &mut Tag, rep: &[(String, String)]) -> Result<(), String> {
+    if rep.is_empty() {
+        return Ok(());
+    }
+    for key in [ItemKey::TrackTitle, ItemKey::TrackArtist, ItemKey::AlbumTitle, ItemKey::Genre] {
+        if tag.get_items(key).any(|i| !matches!(i.value(), ItemValue::Text(_))) {
+            continue;
+        }
+        let old: Vec<String> = tag.get_items(key).filter_map(|i| i.value().text().map(|s| s.to_string())).collect();
+        let new: Vec<String> = old.iter().map(|t| crate::tagread::fixed(rep, t)).collect();
+        if new == old {
+            continue;
+        }
+        tag.remove_key(key);
+        for v in new {
+            if !tag.push(TagItem::new(key, ItemValue::Text(v))) {
+                return Err(format!("this file type cannot hold {}", label(key)));
+            }
+        }
+    }
+    Ok(())
+}
+
 fn apply(tag: &mut Tag, set: &[(ItemKey, Vec<String>)]) -> Result<(), String> {
     for (key, vals) in set {
         if tag.get_items(*key).any(|i| matches!(i.value(), ItemValue::Binary(_))) {
@@ -195,8 +222,10 @@ pub fn write(path: &Path, edit: &Edit) -> Result<(), String> {
     }
     let _lock = crate::artedit::lock_path(path)?; // R28
     let mut tf = open(path)?;
+    let rep = crate::tagread::repairs(&path.to_string_lossy());
     if let Some(tag) = tf.primary_tag_mut() {
         crate::artedit::merge_duplicates(tag)?;
+        apply_repairs(tag, &rep)?; // R187
     }
     let before = fingerprint(&tf);
     let pics = pictures_of(&tf);

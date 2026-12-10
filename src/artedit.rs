@@ -357,8 +357,10 @@ fn embed_direct(path: &Path, cover: &Prepared) -> Result<bool, String> {
 
 fn embed_lofty(path: &Path, cover: &Prepared) -> Result<(), String> {
     let mut tf = open(path)?;
+    let rep = crate::tagread::repairs(&path.to_string_lossy());
     if let Some(tag) = tf.primary_tag_mut() {
         merge_duplicates(tag)?;
+        crate::tagedit::apply_repairs(tag, &rep)?; // R187
     }
     let before = fingerprint(&tf);
     let tag_type = tf.primary_tag_type();
