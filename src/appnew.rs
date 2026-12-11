@@ -218,6 +218,7 @@ impl App {
             mv_open: false,
             mvb_rect: egui::Rect::NOTHING,
             th_btn: egui::Rect::NOTHING,
+            low_cpu: false,
             viz: crate::viz::Viz::new(),
             eq: crate::eq::Eq::new(),
             sqw: crate::seekwave::SeekWave::new(),
@@ -236,6 +237,8 @@ impl App {
         app.ly = crate::lyrics::State::new(db::get_setting(&app.db, "pane").as_deref() == Some("lyrics"), style);
         app.ly.tl_on = db::get_setting(&app.db, "lytr").as_deref() != Some("0");
         app.ly.gl_on = db::get_setting(&app.db, "lygl").as_deref() != Some("0");
+        app.low_cpu = db::get_setting(&app.db, "lowcpu").as_deref() == Some("1");
+        LOW_CPU.store(app.low_cpu, std::sync::atomic::Ordering::Relaxed);
         app.reload_songs();
         app.restore_queue();
         if app.engine.is_none() && app.engine_lost.is_none() {

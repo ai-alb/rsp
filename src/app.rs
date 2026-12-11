@@ -378,6 +378,7 @@ pub struct App {
     mv_open: bool,  // phone volume pop-up (#mvp)
     mvb_rect: egui::Rect,
     th_btn: egui::Rect,
+    low_cpu: bool, // low CPU mode (menu, setting `lowcpu`): no viz, straight seek bar, no row equaliser, 2 fps playback timers
     viz: crate::viz::Viz,
     eq: crate::eq::Eq,              // playing-row bars (HTML eqFrame)
     sqw: crate::seekwave::SeekWave, // wavy seek bar (HTML sqDraw)
@@ -559,7 +560,7 @@ impl eframe::App for App {
             if self.fail_run > 0 && self.engine.as_ref().is_some_and(|e| e.position() > 1.0) {
                 self.fail_run = 0;
             }
-            rp_after(&ctx, PLAY_FRAME);
+            rp_after(&ctx, play_frame());
             if self.pos_saved.elapsed() > Duration::from_secs(5) {
                 self.pos_saved = Instant::now();
                 self.save_pos();
@@ -653,8 +654,10 @@ impl eframe::App for App {
         // playing-row equaliser: ~30 fps while playing, ease-down after pause
         {
             let pl = self.engine.as_ref().is_some_and(|e| e.is_playing());
-            if self.eq.update(now * 1000.0, pl, self.engine.as_ref()) {
-                rp_after(&ctx, PLAY_FRAME);
+            if self.low_cpu {
+                self.eq.halt();
+            } else if self.eq.update(now * 1000.0, pl, self.engine.as_ref()) {
+                rp_after(&ctx, play_frame());
             }
         }
         let th = self.th.clone();

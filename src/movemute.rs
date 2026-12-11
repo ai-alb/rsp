@@ -1,4 +1,4 @@
-use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering::Relaxed};
 
 // Window move without frames (user 2026-12-09, 144 Hz choppy move). While the system moves the window the Windows move loop
 // waits for every frame we draw; with a slow DWM present path the window then steps. So no frame is asked for during a move:
@@ -52,6 +52,28 @@ const MIN_WAKE: Duration = Duration::from_millis(100);
 /// Input events repaint at once. Frames that egui or the app ask for themselves (animations, glides, timers) are capped at
 /// 33 ms too, by the patched `eframe` (`ANIM_FRAME`).
 const PLAY_FRAME: Duration = Duration::from_millis(33);
+
+/// Low CPU mode (user 2026-12-11, setting `lowcpu`): the playback timers tick this often instead of every `PLAY_FRAME`: about 2 fps,
+/// enough for the time text and the seek handle. Viz, wavy seek bar and playing-row equaliser are off then.
+const LOW_FRAME: Duration = Duration::from_millis(500);
+
+/// Mirror of `App::low_cpu` for the free repaint helpers.
+static LOW_CPU: AtomicBool = AtomicBool::new(false);
+
+/// Interval of the playback timers: `PLAY_FRAME`, or `LOW_FRAME` in low CPU mode.
+fn play_frame() -> Duration {
+    if LOW_CPU.load(Relaxed) { LOW_FRAME } else { PLAY_FRAME }
+}
+
+impl App {
+    /// Menu switch: low CPU mode on / off. Takes effect at the next frame (the click itself makes one).
+    fn low_cpu_toggle(&mut self) {
+        self.low_cpu = !self.low_cpu;
+        LOW_CPU.store(self.low_cpu, Relaxed);
+        self.put("lowcpu", if self.low_cpu { "1" } else { "0" });
+        self.say(if self.low_cpu { "Low CPU mode on: no visualiser, straight seek bar, time updates twice a second" } else { "Low CPU mode off" });
+    }
+}
 
 fn minimized(ctx: &egui::Context) -> bool {
     ctx.input(|i| i.viewport().minimized) == Some(true)

@@ -10,6 +10,11 @@ pub struct SeekWave {
 }
 
 impl SeekWave {
+    /// Low CPU mode: the wave is flat at once (no ease-down frames).
+    pub fn calm(&mut self) {
+        self.amp = 0.0;
+    }
+
     pub fn new() -> SeekWave {
         SeekWave { amp: 0.0, ph: 0.0, last: None }
     }

@@ -15,9 +15,12 @@ impl App {
     fn bar_seek(&mut self, ui: &mut egui::Ui, ctx: &egui::Context, sr: egui::Rect, shown: f64, dur: f64, playing: bool, now: f64, ac: egui::Color32) {
         let frac = if dur > 0.0 { (shown / dur) as f32 } else { 0.0 };
         self.seek_rect = sr;
-        let (nv, done, wavy) = self.sqw.ui(ui, sr, frac, dur > 0.0, playing, self.seeking.is_some(), now * 1000.0, ac);
+        if self.low_cpu {
+            self.sqw.calm(); // low CPU mode: straight bar
+        }
+        let (nv, done, wavy) = self.sqw.ui(ui, sr, frac, dur > 0.0, playing && !self.low_cpu, self.seeking.is_some(), now * 1000.0, ac);
         if wavy {
-            rp_after(ctx, PLAY_FRAME); // the wave phase is time-based: 30 fps is enough, an immediate repaint ran at display rate (R338)
+            rp_after(ctx, play_frame()); // the wave phase is time-based: 30 fps is enough, an immediate repaint ran at display rate (R338)
         }
         if let Some(v) = nv {
             self.seeking = Some(v as f64 * dur);

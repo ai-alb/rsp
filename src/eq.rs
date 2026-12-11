@@ -115,6 +115,11 @@ impl Eq {
         true
     }
 
+    /// Low CPU mode: no equaliser, no ease-down frames. Same state as after a finished fade.
+    pub fn halt(&mut self) {
+        self.stop();
+    }
+
     fn stop(&mut self) {
         self.live = false;
         self.last = None;

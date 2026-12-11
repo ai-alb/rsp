@@ -211,6 +211,10 @@ impl App {
 
     /// Visualiser under the title: draws the oscilloscope into `cr` and keeps repainting while it moves.
     fn np_viz(&mut self, ui: &mut egui::Ui, ctx: &egui::Context, cr: egui::Rect, ac: egui::Color32) {
+        if self.low_cpu {
+            self.viz.flat(ui, cr, ac); // low CPU mode: flat line, no wave read, the 2 fps playback timer is enough
+            return;
+        }
         let playing_now = self.engine.as_ref().is_some_and(|e| e.is_playing());
         let mut wbuf = [0.0f32; crate::viz::WAVE_LEN];
         if let (true, Some(e)) = (playing_now, &self.engine) {
@@ -219,7 +223,7 @@ impl App {
         let now_ms = ui.input(|i| i.time) * 1000.0; // frame time: Viz steps its state only every >= 20 ms like the HTML
         let active = self.viz.draw(ui, cr, playing_now, if playing_now { Some(&wbuf[..]) } else { None }, now_ms, ac);
         if playing_now || active {
-            rp_after(ctx, PLAY_FRAME); // about 30 fps like the other playback timers; an immediate repaint ran at display rate (R338)
+            rp_after(ctx, play_frame()); // about 30 fps like the other playback timers; an immediate repaint ran at display rate (R338)
         }
     }
 }
