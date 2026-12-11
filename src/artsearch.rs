@@ -8,7 +8,7 @@ use std::sync::mpsc::Sender;
 use std::sync::{Arc, Mutex, OnceLock};
 
 // MusicBrainz asks for a User-Agent in the form `AppName/version ( contact URL or e-mail )`. Plain documented form since v1.4g.
-const UA_MB: &str = "rsmus/5.44 ( https://github.com/ai-alb/rsp )";
+const UA_MB: &str = "rsmus/5.45 ( https://github.com/ai-alb/rsp )";
 const NE: &str = "https://music.163.com/";
 const PER_SOURCE: usize = 8;
 /// A download larger than this is refused.
@@ -216,10 +216,10 @@ fn musicbrainz(artist: &str, album: &str) -> Result<Vec<ArtCand>, String> {
                 .map(|c| {
                     sc.spawn(move || {
                         let alt = c.thumb.replace("/front-250", "/front-500");
-                        match fetch(&c.thumb) {
-                            Ok(_) => Ok(c.thumb.clone()),
-                            Err(_) => match fetch(&alt) {
-                                Ok(_) => Ok(alt),
+                        match check_image(&c.thumb) {
+                            Ok(()) => Ok(c.thumb.clone()),
+                            Err(_) => match check_image(&alt) {
+                                Ok(()) => Ok(alt),
                                 Err(e) => Err(e),
                             },
                         }
@@ -466,6 +466,23 @@ pub fn fetch(url: &str) -> Result<Vec<u8>, String> {
     Ok(b)
 }
 
+/// Checks that the address answers with a picture: reads only the first bytes and drops the rest (the card thread downloads
+/// the picture itself).
+fn check_image(url: &str) -> Result<(), String> {
+    use std::io::Read;
+    let mut resp = get_checked(url)?;
+    let st = resp.status().as_u16();
+    if !(200..300).contains(&st) {
+        return Err(format!("HTTP {st}"));
+    }
+    let mut head: Vec<u8> = Vec::new();
+    resp.body_mut().as_reader().take(16).read_to_end(&mut head).map_err(|e| format!("download failed ({e})"))?;
+    if !looks_like_image(&head) {
+        return Err("the answer is not a picture".into());
+    }
+    Ok(())
+}
+
 /// Tries the urls in order, returns the first picture that downloads.
 pub fn fetch_first(urls: &[String]) -> Result<Vec<u8>, String> {
     let mut last = "no address".to_string();
@@ -478,22 +495,30 @@ pub fn fetch_first(urls: &[String]) -> Result<Vec<u8>, String> {
     Err(last)
 }
 
-/// Pixel size of the picture that `fetch_first(urls)` would download: reads only the first 256 KB of the first working address
-/// (the size is in the header); when the header is not in there, the whole picture is downloaded and decoded.
+/// Pixel size of the picture that `fetch_first(urls)` would download: reads the first 32 KB of the first working address
+/// (the size is in the header), then up to 256 KB when the header is longer (EXIF / ICC segments); when it is still not in
+/// there, the whole picture is downloaded and decoded.
 pub fn probe_size(urls: &[String]) -> Option<(u32, u32)> {
     use std::io::Read;
+    let dims = |b: &[u8]| image::ImageReader::new(std::io::Cursor::new(b)).with_guessed_format().ok().and_then(|r| r.into_dimensions().ok());
     for u in urls {
         let Ok(mut resp) = get_checked(u) else { continue };
         if !(200..300).contains(&resp.status().as_u16()) {
             continue;
         }
         let mut buf: Vec<u8> = Vec::new();
-        let _ = resp.body_mut().as_reader().take(262_144).read_to_end(&mut buf);
-        drop(resp);
-        if !looks_like_image(&buf) {
-            continue;
+        {
+            let mut rd = resp.body_mut().as_reader();
+            let _ = (&mut rd).take(32_768).read_to_end(&mut buf);
+            if !looks_like_image(&buf) {
+                continue;
+            }
+            if let Some(d) = dims(&buf) {
+                return Some(d);
+            }
+            let _ = (&mut rd).take(262_144 - 32_768).read_to_end(&mut buf);
         }
-        let dims = |b: &[u8]| image::ImageReader::new(std::io::Cursor::new(b)).with_guessed_format().ok().and_then(|r| r.into_dimensions().ok());
+        drop(resp);
         if let Some(d) = dims(&buf) {
             return Some(d);
         }
