@@ -29,6 +29,15 @@ jobs:
           echo "Crates compiled: $(grep -c '^ *Compiling' build.log)" >> "$GITHUB_STEP_SUMMARY"
           grep '^ *Compiling' build.log | head -40 >> "$GITHUB_STEP_SUMMARY" || true
           exit $rc
+      - name: Size report (one-off)
+        if: success()
+        continue-on-error: true
+        shell: bash
+        run: |
+          # exe size and the biggest crates in it, appended to build.log (read by the session that asked for it)
+          { echo; echo "== SIZE REPORT =="; ls -l target/release/rsmus.exe; } >> build.log
+          cargo install cargo-bloat --version 0.12.1 --locked 2>&1 | tail -2 >> build.log
+          cargo bloat --release --locked --crates -n 60 2>&1 | tail -70 >> build.log || true
       - name: Publish build log (branch buildlog)
         if: always()
         shell: bash

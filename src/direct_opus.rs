@@ -13,7 +13,7 @@ const PIC_KEY: &[u8] = b"METADATA_BLOCK_PICTURE";
 /// Longest tag packet read into RAM by the direct Opus write (R191).
 const TAG_PACKET_MAX: usize = 64 << 20;
 
-fn b64_encode(data: &[u8]) -> String {
+pub(crate) fn b64_encode(data: &[u8]) -> String {
     let mut s = String::with_capacity((data.len() + 2) / 3 * 4);
     for ch in data.chunks(3) {
         let b0 = ch[0] as u32;

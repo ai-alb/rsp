@@ -325,7 +325,7 @@ pub fn lyerr(e: &str) -> String {
     format!("Could not reach lrclib.net ({})", if l.contains("timeout") || l.contains("timed out") { "timed out" } else { "check your connection" })
 }
 
-// ------------------------------------------------------------- Musixmatch (crate musixmatch-inofficial, see mxm2.rs)
+// ------------------------------------------------------------- Musixmatch (Android app API, see mxm2.rs)
 static MXM_SRC: Mutex<&'static str> = Mutex::new("automatic session");
 fn mxm_src() -> &'static str {
     *MXM_SRC.lock().unwrap_or_else(|e| e.into_inner())
