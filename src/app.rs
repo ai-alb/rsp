@@ -334,6 +334,7 @@ pub struct App {
     q_rc: Option<QRc>,                        // right-button drag in progress
     q_rc_until: f64,                          // no context menu until this time (right after a right-button drag)
     pos_saved: Instant,
+    pos_last: f64, // position last written to the database while paused (R322)
     tint: theme::TintAnim,
     th: theme::Theme,
     th_open: bool,
@@ -541,6 +542,17 @@ impl eframe::App for App {
             if self.pos_saved.elapsed() > Duration::from_secs(5) {
                 self.pos_saved = Instant::now();
                 self.save_pos();
+            }
+        } else if let (Some(e), Some(_)) = (&self.engine, self.cur) {
+            // R322: paused (or a seek while paused): the new spot is written once it differs from the last one written
+            let p = e.position();
+            if (p - self.pos_last).abs() > 0.5 {
+                self.pos_last = p;
+                self.save_pos();
+            }
+            // a seek just made: look again soon, the decoder needs a moment to reach the new spot
+            if self.seek_to.is_some_and(|(_, at)| at.elapsed() < Duration::from_millis(1500)) {
+                ctx.request_repaint_after(Duration::from_millis(300));
             }
         }
         self.stats_tick();

@@ -8,7 +8,7 @@ use std::sync::mpsc::Sender;
 use std::sync::{Arc, Mutex, OnceLock};
 
 // MusicBrainz asks for a User-Agent in the form `AppName/version ( contact URL or e-mail )`. Plain documented form since v1.4g.
-const UA_MB: &str = "rsmus/5.52 ( https://github.com/ai-alb/rsp )";
+const UA_MB: &str = "rsmus/5.53 ( https://github.com/ai-alb/rsp )";
 const NE: &str = "https://music.163.com/";
 const PER_SOURCE: usize = 8;
 /// A download larger than this is refused.
@@ -258,7 +258,14 @@ fn musicbrainz(artist: &str, album: &str) -> Result<Vec<ArtCand>, String> {
         let list: Vec<String> = why.iter().map(|(w, n)| format!("{n}x {w}")).collect();
         return Err(format!("{NO_COVER}: {checked} releases checked, {}", list.join(", ")));
     }
-    mb_cache().lock().unwrap_or_else(|e| e.into_inner()).insert(url, out.clone());
+    {
+        // R323: the map is dropped when it grows past 200 searches
+        let mut cache = mb_cache().lock().unwrap_or_else(|e| e.into_inner());
+        if cache.len() >= 200 {
+            cache.clear();
+        }
+        cache.insert(url, out.clone());
+    }
     Ok(out)
 }
 

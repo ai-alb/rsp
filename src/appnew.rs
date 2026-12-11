@@ -174,6 +174,7 @@ impl App {
             q_rc: None,
             q_rc_until: 0.0,
             pos_saved: Instant::now(),
+            pos_last: 0.0,
             tint: theme::TintAnim::new(),
             th,
             th_open: false,
