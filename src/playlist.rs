@@ -507,7 +507,10 @@ impl App {
         match act {
             None => {
                 self.pl_pop = Some(pop);
-                ctx.request_repaint();
+                // R289: one more frame after the popup opens (it settles its size); after that input wakes the app, an open menu does not burn CPU
+                if fresh {
+                    ctx.request_repaint();
+                }
             }
             Some(PlAct::Close) => {}
             Some(PlAct::Add(id)) => {
