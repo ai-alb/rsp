@@ -53,7 +53,7 @@ fn tag_line(ui: &egui::Ui, id: &str, song: &Song, pos: egui::Pos2, font: egui::F
                 if r.clicked() {
                     out = Some((t, name.clone()));
                 }
-                let _ = r.tip(format!("{}: {}", if t == Tab::Artists { "Artist" } else { "Album" }, name));
+                let _ = r.tip_with(|| format!("{}: {}", if t == Tab::Artists { "Artist" } else { "Album" }, name));
             }
         }
         let g = if cut { lay_ell(&p, &text, &font, col, clip.right() - x) } else { p.layout_no_wrap(text, font.clone(), col) };
@@ -120,14 +120,19 @@ fn tag_flow(p: &egui::Painter, song: &Song, font: &egui::FontId, w: f32) -> (Vec
                     continue;
                 }
                 if tw > w + 0.5 && word.chars().count() > 1 {
-                    // longer than a whole line: cut at the last character that fits
-                    let chars: Vec<char> = word.chars().collect();
-                    let mut k = chars.len() - 1;
-                    while k > 1 && meas(&chars[..k].iter().collect::<String>()) > w {
-                        k -= 1;
+                    // longer than a whole line: cut after the last character that fits (binary search, at least one)
+                    let ends: Vec<usize> = word.char_indices().map(|(i, _)| i).collect(); // ends[k] = bytes of the first k chars
+                    let (mut k, mut hi) = (1, ends.len() - 1);
+                    while k < hi {
+                        let mid = (k + hi + 1) / 2;
+                        if meas(&word[..ends[mid]]) <= w {
+                            k = mid;
+                        } else {
+                            hi = mid - 1;
+                        }
                     }
-                    let head: String = chars[..k].iter().collect();
-                    let tail: String = chars[k..].iter().collect();
+                    let head = word[..ends[k]].to_string();
+                    let tail = word[ends[k]..].to_string();
                     let hw = meas(&head);
                     out.push(TagPiece { text: head, seg: si, x, line, w: hw, tw: hw, link: link.clone() });
                     x = 0.0;
@@ -173,7 +178,7 @@ fn tag_flow_draw(ui: &egui::Ui, id: &str, pieces: &[TagPiece], pitch: f32, origi
         if r.clicked() {
             out = Some((*tab, name.clone()));
         }
-        let _ = r.tip(format!("{}: {}", if *tab == Tab::Artists { "Artist" } else { "Album" }, name));
+        let _ = r.tip_with(|| format!("{}: {}", if *tab == Tab::Artists { "Artist" } else { "Album" }, name));
     }
     for (i, t) in pieces.iter().enumerate() {
         let on = hot == Some(t.seg);

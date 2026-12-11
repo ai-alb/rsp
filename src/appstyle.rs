@@ -68,40 +68,49 @@ fn open_image_now(f: &Path, viewer: &str) {
 /// Tooltip with a small soft shadow (the menu shadow 0 16px 32px is meant for big panels and drew a dark band under a one-line tooltip).
 trait TipExt {
     fn tip(self, text: impl Into<egui::WidgetText>) -> Self;
+    /// Like `tip`, but `text` runs only when the tooltip is drawn (for text that has to be built).
+    fn tip_with(self, text: impl FnOnce() -> String) -> Self;
 }
 impl TipExt for egui::Response {
     fn tip(self, text: impl Into<egui::WidgetText>) -> Self {
         let text = text.into();
-        // next to the pointer (right of it, not under the widget: under the play button it covered the song title), 16 px away from the cursor arrow
-        let mut t = egui::Tooltip::for_enabled(&self).at_pointer().gap(16.0);
-        let fr = egui::Frame::popup(&self.ctx.global_style()).shadow(egui::Shadow { offset: [0, 2], blur: 6, spread: 0, color: egui::Color32::from_black_alpha(90) });
-        t.popup = t.popup.align(egui::RectAlign::RIGHT_START).frame(fr);
-        // hides as soon as the pointer moves after it appeared (it stays hidden until the pointer leaves the widget)
-        let id = self.id.with("tip_st");
-        let mut st: (Option<egui::Pos2>, bool) = self.ctx.data(|d| d.get_temp(id)).unwrap_or_default();
-        let st_old = st;
-        if !self.hovered() {
-            st = (None, false);
-        } else if !st.1 && t.popup.is_open() {
-            let pp = self.ctx.input(|i| i.pointer.latest_pos());
-            match (st.0, pp) {
-                (None, p) => st.0 = p,
-                (Some(a), Some(p)) if a.distance(p) > 1.0 => st.1 = true,
-                _ => {}
-            }
-        }
-        if st != st_old {
-            self.ctx.data_mut(|d| d.insert_temp(id, st)); // not every frame: insert_temp boxes the value (R207)
-        }
-        if st.1 {
-            return self;
-        }
-        t.show(|ui| {
-            ui.set_max_width(ui.spacing().tooltip_width);
-            ui.add(egui::Label::new(text));
-        });
-        self
+        tip_lazy(self, move || text)
     }
+    fn tip_with(self, text: impl FnOnce() -> String) -> Self {
+        tip_lazy(self, move || text().into())
+    }
+}
+
+fn tip_lazy(r: egui::Response, text: impl FnOnce() -> egui::WidgetText) -> egui::Response {
+    // next to the pointer (right of it, not under the widget: under the play button it covered the song title), 16 px away from the cursor arrow
+    let mut t = egui::Tooltip::for_enabled(&r).at_pointer().gap(16.0);
+    let fr = egui::Frame::popup(&r.ctx.global_style()).shadow(egui::Shadow { offset: [0, 2], blur: 6, spread: 0, color: egui::Color32::from_black_alpha(90) });
+    t.popup = t.popup.align(egui::RectAlign::RIGHT_START).frame(fr);
+    // hides as soon as the pointer moves after it appeared (it stays hidden until the pointer leaves the widget)
+    let id = r.id.with("tip_st");
+    let mut st: (Option<egui::Pos2>, bool) = r.ctx.data(|d| d.get_temp(id)).unwrap_or_default();
+    let st_old = st;
+    if !r.hovered() {
+        st = (None, false);
+    } else if !st.1 && t.popup.is_open() {
+        let pp = r.ctx.input(|i| i.pointer.latest_pos());
+        match (st.0, pp) {
+            (None, p) => st.0 = p,
+            (Some(a), Some(p)) if a.distance(p) > 1.0 => st.1 = true,
+            _ => {}
+        }
+    }
+    if st != st_old {
+        r.ctx.data_mut(|d| d.insert_temp(id, st)); // not every frame: insert_temp boxes the value (R207)
+    }
+    if st.1 {
+        return r;
+    }
+    t.show(|ui| {
+        ui.set_max_width(ui.spacing().tooltip_width);
+        ui.add(egui::Label::new(text()));
+    });
+    r
 }
 
 fn setup_style(ctx: &egui::Context) {
