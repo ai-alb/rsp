@@ -583,58 +583,99 @@ fn embedded_fast(path: &str) -> Option<Vec<u8>> {
 
 /// Decodes a cover. JPEGs are decoded already shrunk (1/2, 1/4 or 1/8 size, never below `side`), which is several times faster.
 fn decode(bytes: &[u8], side: u32) -> Option<DynamicImage> {
-    if bytes.starts_with(&[0xFF, 0xD8]) {
-        let mut d = jpeg_decoder::Decoder::new(Cursor::new(bytes));
-        // R223: the decoder sizes its coefficient / plane buffers from the frame header, before any scale-down: check the header first
-        if d.read_info().is_ok() {
-            if let Some(i) = d.info() {
-                let (w, h) = (i.width as u32, i.height as u32);
-                if w > MAX_SIDE || h > MAX_SIDE || w as u64 * h as u64 * i.pixel_format.pixel_bytes() as u64 * 2 > MAX_ALLOC {
-                    return None;
-                }
-            }
-        }
-        if let Ok((w, h)) = d.scale(side as u16, side as u16) {
-            if let Ok(px) = d.decode() {
-                match d.info().map(|i| i.pixel_format) {
-                    Some(jpeg_decoder::PixelFormat::RGB24) => {
-                        if let Some(b) = image::RgbImage::from_raw(w as u32, h as u32, px) {
-                            return Some(DynamicImage::ImageRgb8(b));
-                        }
-                    }
-                    Some(jpeg_decoder::PixelFormat::L8) => {
-                        if let Some(b) = image::GrayImage::from_raw(w as u32, h as u32, px) {
-                            return Some(DynamicImage::ImageLuma8(b));
-                        }
-                    }
-                    _ => {}
-                }
-            }
-        }
+    if is_jpeg(bytes) {
+        return jpeg(bytes, Some(side)).ok();
     }
     decode_limited(bytes).ok()
 }
 
-/// Largest picture side, and most memory a decode may need (bytes), shared by the JPEG fast path and `decode_limited`.
+/// Largest picture side, and most memory a decode may need (bytes), shared by `jpeg` and `decode_limited`.
 const MAX_SIDE: u32 = 8000;
 const MAX_ALLOC: u64 = 384 << 20;
 
-/// `image::load_from_memory` with limits: a picture over 8000 px a side, or one that needs over 384 MiB to decode, is refused
-/// (a cover made to eat memory; the crate default is no size limit and 512 MiB).
-pub fn decode_limited(bytes: &[u8]) -> image::ImageResult<DynamicImage> {
-    let mut r = image::ImageReader::new(std::io::Cursor::new(bytes)).with_guessed_format()?;
+fn is_jpeg(bytes: &[u8]) -> bool {
+    bytes.starts_with(&[0xFF, 0xD8])
+}
+
+/// The one JPEG decoder in the exe: `jpeg-decoder`, which can decode at 1/2, 1/4 or 1/8 size (the fast thumbnail path; `zune-jpeg`,
+/// the decoder of `image`, cannot, so `image` is built without JPEG). `side`: decode shrunk, never below `side` px; None = full size.
+/// R223: the decoder sizes its buffers from the frame header, so the header is checked first. 12-bit JPEGs (`L16`) are refused.
+fn jpeg(bytes: &[u8], side: Option<u32>) -> Result<DynamicImage, String> {
+    use jpeg_decoder::PixelFormat;
+    let mut d = jpeg_decoder::Decoder::new(Cursor::new(bytes));
+    d.read_info().map_err(|e| e.to_string())?;
+    let i = d.info().ok_or_else(|| "no JPEG header".to_string())?;
+    let (w, h) = (i.width as u32, i.height as u32);
+    if w > MAX_SIDE || h > MAX_SIDE || w as u64 * h as u64 * i.pixel_format.pixel_bytes() as u64 * 2 > MAX_ALLOC {
+        return Err(format!("picture too large ({w} x {h} px)"));
+    }
+    let (w, h) = match side {
+        Some(s) => {
+            let s = s.min(u16::MAX as u32) as u16;
+            d.scale(s, s).map_err(|e| e.to_string())?
+        }
+        None => (i.width, i.height),
+    };
+    let px = d.decode().map_err(|e| e.to_string())?;
+    let (w, h) = (w as u32, h as u32);
+    let short = || "JPEG pixel data shorter than its size".to_string();
+    match d.info().map(|i| i.pixel_format) {
+        Some(PixelFormat::RGB24) => image::RgbImage::from_raw(w, h, px).map(DynamicImage::ImageRgb8).ok_or_else(short),
+        Some(PixelFormat::L8) => image::GrayImage::from_raw(w, h, px).map(DynamicImage::ImageLuma8).ok_or_else(short),
+        Some(PixelFormat::CMYK32) => image::RgbImage::from_raw(w, h, cmyk_to_rgb(&px)).map(DynamicImage::ImageRgb8).ok_or_else(short),
+        _ => Err("12-bit JPEG is not supported".into()),
+    }
+}
+
+/// CMYK as `jpeg-decoder` gives it (inverted, Adobe style) to RGB: the conversion `image` 0.24 used with this decoder
+/// (image-0.24.9 src/codecs/jpeg/decoder.rs `cmyk_to_rgb`).
+fn cmyk_to_rgb(px: &[u8]) -> Vec<u8> {
+    let mut out = Vec::with_capacity(px.len() / 4 * 3);
+    for p in px.chunks_exact(4) {
+        let k = 255 - p[3] as u16;
+        for c in &p[..3] {
+            out.push(((255 - *c as u16) * k / 255) as u8);
+        }
+    }
+    out
+}
+
+/// A picture of any supported type with limits: over 8000 px a side, or over 384 MiB to decode, is refused
+/// (a cover made to eat memory; the crate default is no size limit and 512 MiB). JPEG goes through `jpeg`.
+pub fn decode_limited(bytes: &[u8]) -> Result<DynamicImage, String> {
+    if is_jpeg(bytes) {
+        return jpeg(bytes, None);
+    }
+    let mut r = image::ImageReader::new(std::io::Cursor::new(bytes)).with_guessed_format().map_err(|e| e.to_string())?;
     let mut lim = image::Limits::default();
     lim.max_image_width = Some(MAX_SIDE);
     lim.max_image_height = Some(MAX_SIDE);
     lim.max_alloc = Some(MAX_ALLOC);
     r.limits(lim);
-    r.decode()
+    r.decode().map_err(|e| e.to_string())
+}
+
+/// Pixel size from the picture header (JPEG, PNG, WebP); no pixels are decoded.
+pub fn dims(bytes: &[u8]) -> Result<(u32, u32), String> {
+    if is_jpeg(bytes) {
+        let mut d = jpeg_decoder::Decoder::new(Cursor::new(bytes));
+        d.read_info().map_err(|e| e.to_string())?;
+        return d.info().map(|i| (i.width as u32, i.height as u32)).ok_or_else(|| "no JPEG header".into());
+    }
+    image::ImageReader::new(std::io::Cursor::new(bytes)).with_guessed_format().map_err(|e| e.to_string())?.into_dimensions().map_err(|e| e.to_string())
 }
 
 /// EXIF orientation of a picture (JPEG, WebP), `NoTransforms` when there is none or it cannot be read. Reads the header only (R185).
 pub fn orientation_of(bytes: &[u8]) -> image::metadata::Orientation {
     use image::ImageDecoder;
     let none = image::metadata::Orientation::NoTransforms;
+    if is_jpeg(bytes) {
+        let mut d = jpeg_decoder::Decoder::new(Cursor::new(bytes));
+        if d.read_info().is_err() {
+            return none;
+        }
+        return d.exif_data().and_then(image::metadata::Orientation::from_exif_chunk).unwrap_or(none);
+    }
     let Ok(r) = image::ImageReader::new(std::io::Cursor::new(bytes)).with_guessed_format() else { return none };
     let Ok(mut d) = r.into_decoder() else { return none };
     d.orientation().unwrap_or(none)
@@ -662,7 +703,7 @@ fn load(conn: Option<&rusqlite::Connection>, store: &Store<'_>, covers: &mut Has
                 if b.is_empty() {
                     return None; // known: this album has no cover
                 }
-                if let Ok(img) = image::load_from_memory(&b) {
+                if let Ok(img) = decode_limited(&b) {
                     return Some(rgba(&img));
                 }
             }

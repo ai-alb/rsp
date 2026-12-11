@@ -8,7 +8,7 @@ use std::sync::mpsc::Sender;
 use std::sync::{Arc, Mutex, OnceLock};
 
 // MusicBrainz asks for a User-Agent in the form `AppName/version ( contact URL or e-mail )`. Plain documented form since v1.4g.
-const UA_MB: &str = "rsmus/5.75 ( https://github.com/ai-alb/rsp )";
+const UA_MB: &str = "rsmus/5.76 ( https://github.com/ai-alb/rsp )";
 const NE: &str = "https://music.163.com/";
 const PER_SOURCE: usize = 8;
 /// A download larger than this is refused.
@@ -506,7 +506,7 @@ pub fn fetch_first(urls: &[String]) -> Result<Vec<u8>, String> {
 /// there, the whole picture is downloaded and decoded.
 pub fn probe_size(urls: &[String]) -> Option<(u32, u32)> {
     use std::io::Read;
-    let dims = |b: &[u8]| image::ImageReader::new(std::io::Cursor::new(b)).with_guessed_format().ok().and_then(|r| r.into_dimensions().ok());
+    let dims = |b: &[u8]| crate::art::dims(b).ok();
     for u in urls {
         let Ok(mut resp) = get_checked(u) else { continue };
         if !(200..300).contains(&resp.status().as_u16()) {

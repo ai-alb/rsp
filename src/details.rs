@@ -137,7 +137,7 @@ fn det_size(b: u64) -> String {
 fn det_img_info(data: &[u8]) -> (String, String) {
     let rd = image::ImageReader::new(std::io::Cursor::new(data)).with_guessed_format().ok();
     let kind = rd.as_ref().and_then(|r| r.format()).map(|f| format!("{f:?}").to_uppercase());
-    let dim = rd.and_then(|r| r.into_dimensions().ok());
+    let dim = crate::art::dims(data).ok(); // JPEG header via jpeg-decoder (image has no JPEG decoder)
     (dim.map_or("?".to_string(), |(w, h)| format!("{w} x {h} px")), kind.unwrap_or_else(|| "?".into()))
 }
 

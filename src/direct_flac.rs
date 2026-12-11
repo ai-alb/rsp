@@ -21,11 +21,7 @@ fn picture_block(cover: &Prepared) -> Result<Vec<u8>, String> {
         MimeType::Jpeg => b"image/jpeg",
         _ => return Err("the cover is neither JPEG nor PNG".into()),
     };
-    let (iw, ih) = image::ImageReader::new(std::io::Cursor::new(&cover.bytes[..]))
-        .with_guessed_format()
-        .map_err(|e| e.to_string())
-        .and_then(|r| r.into_dimensions().map_err(|e| e.to_string()))
-        .map_err(|e| format!("cannot read the cover size ({e})"))?;
+    let (iw, ih) = crate::art::dims(&cover.bytes).map_err(|e| format!("cannot read the cover size ({e})"))?;
     let mut b = Vec::with_capacity(cover.bytes.len() + 64);
     b.extend_from_slice(&3u32.to_be_bytes()); // picture type: front cover
     b.extend_from_slice(&(mime.len() as u32).to_be_bytes());

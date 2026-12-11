@@ -38,7 +38,7 @@ fn art_spawn_thumb(pool: &Arc<ArtPool>, tx: std::sync::mpsc::Sender<ArtThumb>, c
             }
         };
         let mut gone = false;
-        let img = crate::artsearch::fetch(&url).ok().and_then(|b| image::load_from_memory(&b).ok());
+        let img = crate::artsearch::fetch(&url).ok().and_then(|b| crate::art::decode_limited(&b).ok());
         let (w, h, px) = match img {
             Some(img) => {
                 let (w, h, px) = art_rgba(&img);
@@ -292,7 +292,7 @@ fn art_choose_file(ctx: &egui::Context, e: &mut ArtEd) {
             if bytes.len() > crate::artedit::MAX_SOURCE {
                 return Err("That picture is too large (over 40 MB).".into());
             }
-            let Ok(img) = image::load_from_memory(&bytes) else {
+            let Ok(img) = crate::art::decode_limited(&bytes) else {
                 return Err("That file is not a picture the player can read (jpg, png, webp).".into());
             };
             let (w, h) = (img.width(), img.height());

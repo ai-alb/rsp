@@ -92,7 +92,7 @@ impl App {
         let (ctx2, file) = (ctx.clone(), path.to_string());
         let (ctx_tx, crx) = channel::<ArtCur>();
         std::thread::spawn(move || {
-            let cur = crate::art::cover_bytes(&file).and_then(|b| image::load_from_memory(&b).ok()).map(|img| {
+            let cur = crate::art::cover_bytes(&file).and_then(|b| crate::art::decode_limited(&b).ok()).map(|img| {
                 let (tw, th, px) = art_rgba(&img);
                 (img.width(), img.height(), tw, th, px)
             });

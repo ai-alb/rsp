@@ -18,7 +18,7 @@ rtrb = "0.3"
 symphonia = { version = "0.6.1", default-features = false, features = ["opt-simd", "all-meta", "mp3", "flac", "ogg", "vorbis", "isomp4", "aac", "wav", "pcm"] } # default set adds mkv + adpcm (never played here)
 symphonia-opus = "0.1"
 lofty = "0.25"
-image = { version = "0.25", default-features = false, features = ["jpeg", "png", "webp"] }
+image = { version = "0.25", default-features = false, features = ["png", "webp"] } # no `jpeg` (zune-jpeg): every JPEG goes through jpeg-decoder (art.rs `jpeg`)
 jpeg-decoder = { version = "0.3", default-features = false }
 rusqlite = { version = "0.43", features = ["bundled"] }
 fast_image_resize = "6"
