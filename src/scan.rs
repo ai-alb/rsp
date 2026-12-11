@@ -338,7 +338,9 @@ pub fn run(folders: Vec<String>, force: bool, tx: Sender<Msg>) {
             if let Some(t) = th {
                 abuf.push(t);
                 if abuf.len() >= 100 {
-                    db::art_put_many(&mut c, &abuf);
+                    if let Err(e) = db::art_put_many(&mut c, &abuf) {
+                        errs.push(format!("could not store {} thumbnails: {e}", abuf.len()));
+                    }
                     abuf.clear();
                 }
             }
@@ -355,7 +357,9 @@ pub fn run(folders: Vec<String>, force: bool, tx: Sender<Msg>) {
             flush(&mut c, &mut buf, &mut added, &mut errs);
         }
         if !abuf.is_empty() {
-            db::art_put_many(&mut c, &abuf);
+            if let Err(e) = db::art_put_many(&mut c, &abuf) {
+                errs.push(format!("could not store {} thumbnails: {e}", abuf.len()));
+            }
             abuf.clear();
         }
     });

@@ -407,7 +407,7 @@ fn writer(rx: Receiver<ThumbJob>) {
             next = if batch.len() < 64 { rx.try_recv().ok() } else { None };
         }
         if !batch.is_empty() {
-            db::art_put_many(&mut conn, &batch);
+            let _ = db::art_put_many(&mut conn, &batch); // warm-up: the covers come again next time
         }
         if let Some(key) = del {
             db::art_del(&conn, &key);

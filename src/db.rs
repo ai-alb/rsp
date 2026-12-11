@@ -206,16 +206,20 @@ pub fn art_get(c: &Connection, key: &str) -> Option<Vec<u8>> {
     c.query_row("SELECT data FROM art WHERE key=?1", params![key], |r| r.get(0)).ok()
 }
 
-/// Stores several thumbnails in one transaction.
-pub fn art_put_many(c: &mut Connection, items: &[(String, Vec<u8>)]) {
-    let Ok(tx) = c.transaction() else { return };
+/// Stores several thumbnails in one transaction. A row that fails does not stop the others; the first error is returned (R310).
+pub fn art_put_many(c: &mut Connection, items: &[(String, Vec<u8>)]) -> rusqlite::Result<()> {
+    let tx = c.transaction()?;
+    let mut first: Option<rusqlite::Error> = None;
     {
-        let Ok(mut st) = tx.prepare_cached("INSERT OR REPLACE INTO art(key,data) VALUES(?1,?2)") else { return };
+        let mut st = tx.prepare_cached("INSERT OR REPLACE INTO art(key,data) VALUES(?1,?2)")?;
         for (k, v) in items {
-            let _ = st.execute(params![k, v]);
+            if let Err(e) = st.execute(params![k, v]) {
+                first.get_or_insert(e);
+            }
         }
     }
-    let _ = tx.commit();
+    tx.commit()?;
+    first.map_or(Ok(()), Err)
 }
 
 /// Keys of every album that already has a stored thumbnail (or a stored "no cover").
