@@ -3,6 +3,22 @@ use rusqlite::{params, Connection};
 use std::collections::HashMap;
 use std::path::PathBuf;
 
+static WRITE_FAILED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+static WRITE_WARNED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Remembers a failed small write (R325). The setters keep returning nothing: they run on the UI thread and on the queue-save thread.
+fn note_write(r: rusqlite::Result<usize>) {
+    if r.is_err() {
+        WRITE_FAILED.store(true, std::sync::atomic::Ordering::Relaxed);
+    }
+}
+
+/// True once per run, after a small write failed: the UI says so one time (R325).
+pub fn write_failed_once() -> bool {
+    use std::sync::atomic::Ordering::Relaxed;
+    WRITE_FAILED.load(Relaxed) && !WRITE_WARNED.swap(true, Relaxed)
+}
+
 #[derive(Clone, Debug, Default)]
 pub struct Song {
     pub path: String,
@@ -105,14 +121,14 @@ pub fn folders(c: &Connection) -> Vec<String> {
 }
 
 pub fn add_folder(c: &Connection, p: &str) {
-    let _ = c.execute("INSERT OR IGNORE INTO folders(path) VALUES(?1)", params![p]);
+    note_write(c.execute("INSERT OR IGNORE INTO folders(path) VALUES(?1)", params![p]));
 }
 
 /// Removes the folder and every song stored under it.
 pub fn remove_folder(c: &Connection, p: &str) {
-    let _ = c.execute("DELETE FROM folders WHERE path=?1", params![p]);
+    note_write(c.execute("DELETE FROM folders WHERE path=?1", params![p]));
     let like = format!("{}%", escape_like(&with_sep(p)));
-    let _ = c.execute("DELETE FROM songs WHERE path LIKE ?1 ESCAPE '\\'", params![like]);
+    note_write(c.execute("DELETE FROM songs WHERE path LIKE ?1 ESCAPE '\\'", params![like]));
     // the quality verdict is only a cache; favourites, play counts and dates added stay on purpose (the songs may come back)
     let _ = c.execute("DELETE FROM quality WHERE path LIKE ?1 ESCAPE '\\'", params![like]);
 }
@@ -246,7 +262,7 @@ pub fn get_setting(c: &Connection, k: &str) -> Option<String> {
 }
 
 pub fn set_setting(c: &Connection, k: &str, v: &str) {
-    let _ = c.execute("INSERT OR REPLACE INTO settings(k,v) VALUES(?1,?2)", params![k, v]);
+    note_write(c.execute("INSERT OR REPLACE INTO settings(k,v) VALUES(?1,?2)", params![k, v]));
 }
 
 /// Pins ("t:<song path>", "d:<folder path>") and favourites (song paths).
@@ -256,7 +272,7 @@ pub fn load_pins(c: &Connection) -> std::collections::HashSet<String> {
 }
 
 pub fn set_pin(c: &Connection, k: &str, on: bool) {
-    let _ = if on { c.execute("INSERT OR IGNORE INTO pins(k) VALUES(?1)", params![k]) } else { c.execute("DELETE FROM pins WHERE k=?1", params![k]) };
+    note_write(if on { c.execute("INSERT OR IGNORE INTO pins(k) VALUES(?1)", params![k]) } else { c.execute("DELETE FROM pins WHERE k=?1", params![k]) });
 }
 
 pub fn load_favs(c: &Connection) -> std::collections::HashSet<String> {
@@ -265,7 +281,7 @@ pub fn load_favs(c: &Connection) -> std::collections::HashSet<String> {
 }
 
 pub fn set_fav(c: &Connection, path: &str, on: bool) {
-    let _ = if on { c.execute("INSERT OR IGNORE INTO favs(path) VALUES(?1)", params![path]) } else { c.execute("DELETE FROM favs WHERE path=?1", params![path]) };
+    note_write(if on { c.execute("INSERT OR IGNORE INTO favs(path) VALUES(?1)", params![path]) } else { c.execute("DELETE FROM favs WHERE path=?1", params![path]) });
 }
 
 /// path -> (play count, last played in ms since 1970).
@@ -292,7 +308,7 @@ pub fn load_stats(c: &Connection) -> HashMap<String, (u32, i64)> {
 }
 
 pub fn put_stat(c: &Connection, path: &str, n: u32, last: i64) {
-    let _ = c.execute("INSERT OR REPLACE INTO stats(path,n,last) VALUES(?1,?2,?3)", params![path, n as i64, last]);
+    note_write(c.execute("INSERT OR REPLACE INTO stats(path,n,last) VALUES(?1,?2,?3)", params![path, n as i64, last]));
 }
 
 /// Playlists: (id, name, song paths in order). Songs that are not in the library right now stay in the list (HTML keeps them as "missing").
@@ -316,7 +332,7 @@ pub fn new_playlist(c: &Connection, name: &str) -> Option<i64> {
 }
 
 pub fn rename_playlist(c: &Connection, id: i64, name: &str) {
-    let _ = c.execute("UPDATE playlists SET name=?2 WHERE id=?1", params![id, name]);
+    note_write(c.execute("UPDATE playlists SET name=?2 WHERE id=?1", params![id, name]));
 }
 
 /// One transaction: both deletes or none (R237). False when it failed.

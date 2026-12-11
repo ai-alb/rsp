@@ -454,6 +454,9 @@ impl eframe::App for App {
     }
 
     fn logic(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+        if db::write_failed_once() {
+            self.say("Could not save a change to the database (busy or full). It may be lost after a restart.");
+        }
         self.move_tick(ctx);
         self.art.poll(ctx);
         if self.art.warm_left() > 0 {

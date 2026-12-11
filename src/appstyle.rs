@@ -230,25 +230,36 @@ fn bold(sz: f32) -> egui::FontId {
     egui::FontId::new(sz, FAM.get_or_init(|| egui::FontFamily::Name("bold".into())).clone())
 }
 
-static PRE_GEN: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
-
 /// Reads the next song once, 1.5 s after the current one started and only if no newer request came: the system file cache keeps it,
 /// so the real read at the song change takes a few milliseconds (only files up to `RAM_MAX`: bigger ones stream from disk, R210) (a cold read from the music drive took 80-390 ms, once 2.6 s).
+/// One long-lived worker (R326): holding Next sends many requests, none starts a thread; the newest path wins.
 fn prefetch_file(path: String) {
-    use std::sync::atomic::Ordering::SeqCst;
-    let g = PRE_GEN.fetch_add(1, SeqCst) + 1;
-    std::thread::spawn(move || {
-        std::thread::sleep(Duration::from_millis(1500));
-        if PRE_GEN.load(SeqCst) != g {
-            return;
-        }
-        crate::prio::set(crate::prio::Prio::Low);
-        if let Ok(mut f) = std::fs::File::open(&path) {
-            if f.metadata().map(|m| m.len() <= crate::audio::RAM_MAX).unwrap_or(false) {
-                let _ = std::io::copy(&mut f, &mut std::io::sink());
+    use std::sync::mpsc::RecvTimeoutError;
+    static TX: std::sync::OnceLock<Option<std::sync::mpsc::Sender<String>>> = std::sync::OnceLock::new();
+    let tx = TX.get_or_init(|| {
+        let (tx, rx) = std::sync::mpsc::channel::<String>();
+        let run = move || {
+            crate::prio::set(crate::prio::Prio::Low);
+            while let Ok(mut path) = rx.recv() {
+                loop {
+                    match rx.recv_timeout(Duration::from_millis(1500)) {
+                        Ok(newer) => path = newer,
+                        Err(RecvTimeoutError::Timeout) => break,
+                        Err(RecvTimeoutError::Disconnected) => return,
+                    }
+                }
+                if let Ok(mut f) = std::fs::File::open(&path) {
+                    if f.metadata().map(|m| m.len() <= crate::audio::RAM_MAX).unwrap_or(false) {
+                        let _ = std::io::copy(&mut f, &mut std::io::sink());
+                    }
+                }
             }
-        }
+        };
+        std::thread::Builder::new().name("prefetch".into()).spawn(run).ok().map(|_| tx)
     });
+    if let Some(tx) = tx {
+        let _ = tx.send(path);
+    }
 }
 
 fn semibold(sz: f32) -> egui::FontId {
