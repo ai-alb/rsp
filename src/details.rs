@@ -80,10 +80,34 @@ fn det_spec_image(rep: &crate::analyse::Report) -> egui::ColorImage {
     egui::ColorImage::from_rgba_unmultiplied([rep.cols, crate::analyse::ROWS], &px)
 }
 
-/// "YYYY-MM-DD HH:MM" (UTC) from milliseconds since 1970; "-" for 0.
+/// `ms` since 1970 as "YYYY-MM-DD HH:MM" in the Windows time zone (daylight saving of that date). None when Windows refuses the value.
+#[cfg(windows)]
+fn det_date_local(ms: i64) -> Option<String> {
+    use windows_sys::Win32::Foundation::{FILETIME, SYSTEMTIME};
+    use windows_sys::Win32::System::Time::{FileTimeToSystemTime, SystemTimeToTzSpecificLocalTime};
+    // FILETIME counts 100 ns steps since 1601-01-01
+    let t = u64::try_from(ms).ok()?.checked_add(11_644_473_600_000)?.checked_mul(10_000)?;
+    let ft = FILETIME { dwLowDateTime: t as u32, dwHighDateTime: (t >> 32) as u32 };
+    // SAFETY: SYSTEMTIME is plain integers (zero is valid); all pointers are live locals; a null zone is the current system zone
+    let (ok, l) = unsafe {
+        let mut utc: SYSTEMTIME = std::mem::zeroed();
+        let mut loc: SYSTEMTIME = std::mem::zeroed();
+        let ok = FileTimeToSystemTime(&ft, &mut utc) != 0 && SystemTimeToTzSpecificLocalTime(std::ptr::null(), &utc, &mut loc) != 0;
+        (ok, loc)
+    };
+    ok.then(|| format!("{:04}-{:02}-{:02} {:02}:{:02}", l.wYear, l.wMonth, l.wDay, l.wHour, l.wMinute))
+}
+
+/// "YYYY-MM-DD HH:MM" local time from milliseconds since 1970; "-" for 0. Marked "UTC" when no local time is available.
 fn det_date(ms: i64) -> String {
     if ms <= 0 {
         return "-".into();
+    }
+    #[cfg(windows)]
+    {
+        if let Some(s) = det_date_local(ms) {
+            return s;
+        }
     }
     let secs = ms / 1000;
     let days = secs.div_euclid(86400);
@@ -98,7 +122,7 @@ fn det_date(ms: i64) -> String {
     let d = doy - (153 * mp + 2) / 5 + 1;
     let m = if mp < 10 { mp + 3 } else { mp - 9 };
     let y = if m <= 2 { y + 1 } else { y };
-    format!("{y:04}-{m:02}-{d:02} {:02}:{:02}", rem / 3600, rem % 3600 / 60)
+    format!("{y:04}-{m:02}-{d:02} {:02}:{:02} UTC", rem / 3600, rem % 3600 / 60)
 }
 
 fn det_size(b: u64) -> String {

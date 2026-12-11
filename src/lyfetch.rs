@@ -36,6 +36,7 @@ enum LyAsk {
     Many(Vec<Arc<Song>>),
     FindMany(Vec<String>, String), // `Find online` for many songs: paths, source name (R87)
     RemoveFolder(String), // Add music menu: the X of a library folder (R144)
+    RemoveTl(String), // settings menu: drop the translation and word list of the showing song (R279)
 }
 
 fn ly_now_ms() -> i64 {
@@ -245,6 +246,7 @@ impl App {
             LyAsk::Many(t) => format!("Look up synced lyrics for {} songs on lrclib.net?\n\nIt runs in the background. Use the + menu item \u{201c}Stop fetching lyrics\u{201d} to stop it.", t.len()),
             LyAsk::FindMany(p, src) => format!("Look up {} songs on {src}?\n\nThe artist and title of every song are sent to that site, one request after another. It can take a while.", p.len()),
             LyAsk::RemoveFolder(f) => format!("Remove this folder from the library?\n\n{f}\n\nIts songs leave the library. The music files stay on disk. Adding the folder again reads it all once more."),
+            LyAsk::RemoveTl(p) => format!("Remove the translation of this song?\n\n{}\n\nThe English lines and the word list are deleted. The lyrics stay.", std::path::Path::new(p).file_name().map_or_else(|| p.clone(), |n| n.to_string_lossy().into_owned())),
         };
         let screen = ctx.content_rect();
         let mut res: Option<bool> = None;
@@ -293,6 +295,12 @@ impl App {
                 self.ly_start(ctx, t, miss);
             }
             (Some(true), LyAsk::FindMany(p, _)) => self.tf_open_many_go(ctx, p),
+            (Some(true), LyAsk::RemoveTl(p)) => {
+                let tl_gone = self.ly_store_tl(&p, "");
+                let gl_gone = self.ly_store_gl(&p, "");
+                self.ly_refresh(&p);
+                self.say(if tl_gone && gl_gone { "Translation removed" } else { "Could not delete a translation file (read-only folder?)" });
+            }
             (Some(true), LyAsk::RemoveFolder(f)) => {
                 crate::db::remove_folder(&self.db, &f);
                 self.folders = crate::db::folders(&self.db);

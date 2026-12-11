@@ -293,6 +293,12 @@ impl App {
                     if mitem(ui, Some("svg:img"), "Lyrics: word by word", self.ly.gl_on).tip("Show a small word = meaning list under each lyric line when the song has one (LLM copy / LLM paste in the lyrics pane)").clicked() {
                         self.ly_gl_toggle(ctx);
                     }
+                    if (!self.ly.doc.trans.is_empty() || !self.ly.doc.gloss.is_empty()) && mitem(ui, Some(ph::TRASH), "Lyrics: remove translation", false).tip("Delete the English lines and the word list of this song. The lyrics stay.").clicked() {
+                        if let Some(p) = self.ly.path.clone() {
+                            self.ly_ask = Some(LyAsk::RemoveTl(p));
+                        }
+                        ui.close();
+                    }
                     if mitem(ui, Some(ph::TRASH), "Rebuild database", false).tip("Forget all stored tags and covers and read every file again").clicked() && idle {
                         self.start_scan(ctx, true);
                     }

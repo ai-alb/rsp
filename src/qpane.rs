@@ -235,11 +235,19 @@ impl App {
         if let Some(y) = hsb(ui, "queue", q_out.inner_rect, q_out.content_size.y, q_out.state.offset().y, 4.0) {
             self.q_req = Some(y);
         }
-        if filtering && rows == 0 {
-            ui.weak("No songs match your search.");
-        }
-        if qn == 0 {
-            ui.weak("The queue is empty. Double-click a song in the library, or right-click > Add to queue.");
+        // R294: painted into the list area; the `ScrollArea` takes all free height, a label after it falls outside the pane
+        let hint = if qn == 0 {
+            Some("The queue is empty. Double-click a song in the library, or right-click > Add to queue.")
+        } else if filtering && rows == 0 {
+            Some("No songs match your search.")
+        } else {
+            None
+        };
+        if let Some(h) = hint {
+            let r = q_out.inner_rect.shrink(8.0);
+            let col = ui.visuals().weak_text_color();
+            let g = ui.painter().layout(h.to_string(), egui::FontId::proportional(14.0), col, r.width().max(0.0));
+            ui.painter().with_clip_rect(r).galley(r.min, g, col);
         }
         self.q_apply(ctx, acts, kb_q, hov_q);
         });
