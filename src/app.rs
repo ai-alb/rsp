@@ -222,6 +222,7 @@ pub struct App {
     qsave: QueueSaver, // queue, current song and position are written through this one only (order kept)
     engine: Option<Engine>,
     engine_err: String,
+    fail_run: u32, // songs in a row that the engine could not open or read (R349); reset once a song plays for a second
     engine_lost: Option<(f64, bool)>, // output device failed: position and playing state to resume with on the new Engine
     engine_retry: Instant,
     engine_probe: Option<std::sync::mpsc::Receiver<bool>>, // worker asking whether an output device exists (enumeration can block)
@@ -509,6 +510,7 @@ impl eframe::App for App {
         if let Some(e) = &self.engine {
             if let Some(err) = e.take_error() {
                 self.status = err;
+                self.fail_run += 1;
             }
         }
         // output device unplugged or changed: drop the dead Engine, open a new one on the default device, resume the song
@@ -537,12 +539,26 @@ impl eframe::App for App {
             self.advanced(&p.to_string_lossy());
         }
         if self.engine.as_ref().is_some_and(|e| e.take_finished()) {
-            self.next(true);
+            // R349: a song that cannot be opened ends at once and the next one is tried; with Repeat one (the same file again) or a queue
+            // where nothing opens that would go on for ever, so after one round (two tries with Repeat one) playback stops
+            let limit = if self.repeat == Repeat::One { 2 } else { self.queue.len().max(1) as u32 };
+            if self.fail_run > limit {
+                self.fail_run = 0;
+                if let Some(e) = &self.engine {
+                    e.set_playing(false);
+                }
+                self.say("Could not play the songs. Playback stopped");
+            } else {
+                self.next(true);
+            }
         }
         self.preload_tick();
         let hc = self.hov_cand.take();
         self.hover_preload(&ctx, ctx.input(|i| i.time), hc);
         if self.engine.as_ref().is_some_and(|e| e.is_playing()) {
+            if self.fail_run > 0 && self.engine.as_ref().is_some_and(|e| e.position() > 1.0) {
+                self.fail_run = 0;
+            }
             rp_after(&ctx, PLAY_FRAME);
             if self.pos_saved.elapsed() > Duration::from_secs(5) {
                 self.pos_saved = Instant::now();

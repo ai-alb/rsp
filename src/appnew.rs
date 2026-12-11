@@ -64,6 +64,7 @@ impl App {
             qsave: QueueSaver::new(),
             engine,
             engine_err,
+            fail_run: 0,
             engine_lost: None,
             engine_retry: Instant::now(),
             engine_probe: None,
