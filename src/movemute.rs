@@ -48,6 +48,10 @@ const MOVE_WAKE: Duration = Duration::from_millis(130);
 /// (eframe only sleeps 10 ms per frame there, so the whole UI was laid out about 100 times a second for nothing).
 const MIN_WAKE: Duration = Duration::from_millis(100);
 
+/// Frame interval of the playback timers on a visible window (seek wave, viz, playing-row equaliser): about 30 fps (user 2026-12-11, R139).
+/// Input, scrolling and animations of egui ask for their own frames and stay at full rate.
+const PLAY_FRAME: Duration = Duration::from_millis(33);
+
 fn minimized(ctx: &egui::Context) -> bool {
     ctx.input(|i| i.viewport().minimized) == Some(true)
 }

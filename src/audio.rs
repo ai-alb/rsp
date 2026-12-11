@@ -228,7 +228,8 @@ where
                         None => (0.0, 0.0),
                     };
                     for (i, s) in frame.iter_mut().enumerate() {
-                        *s = T::from_sample(if ch == 1 { (l + r) * 0.5 } else if i % 2 == 0 { l } else { r });
+                        // R202: front left / right only; centre, LFE and surround channels of a 5.1 / 7.1 device stay silent
+                        *s = T::from_sample(if ch == 1 { (l + r) * 0.5 } else if i == 0 { l } else if i == 1 { r } else { 0.0 });
                     }
                 }
                 sh.wpos.store(wp, Release);
@@ -444,10 +445,13 @@ fn decoder_thread(rx: Receiver<Cmd>, mut prod: rtrb::Producer<Frame>, sh: Arc<Sh
     let mut ended = false; // `act` reached its end; what follows is decided once `pending` is in the ring
     let mut pushed = 0u64; // frames put into the ring since the last flush
     let mut done = 0u64;
+    let mut stash: Option<Cmd> = None; // a command that arrived while the thread waited for room in the ring (R201)
 
     loop {
         // commands
-        let cmd = if act.is_none() && !ended && pend_i >= pending.len() {
+        let cmd = if let Some(c) = stash.take() {
+            Some(c)
+        } else if act.is_none() && !ended && pend_i >= pending.len() {
             if next_rx.is_some() || held.is_some() {
                 // a preload read is under way: look at it again soon
                 match rx.recv_timeout(Duration::from_millis(20)) {
@@ -599,9 +603,16 @@ fn decoder_thread(rx: Receiver<Cmd>, mut prod: rtrb::Producer<Frame>, sh: Arc<Sh
                                 pushed = 0;
                                 act = Some(a);
                                 if let Some(p) = later {
+                                    // R200: the song after the one seeked into is read on the helper thread, like every preload
+                                    // (inline it held the first audio back for the whole file read on a slow disk or share)
                                     next_rx = None;
                                     held = None;
-                                    next = open(&reg, &p).ok().map(|a| (p, a));
+                                    next = None;
+                                    if reading.load(Acquire) {
+                                        held = Some(p);
+                                    } else {
+                                        next_rx = Some(start_read(p, &reading));
+                                    }
                                 }
                             }
                             Some(Err(e)) => {
@@ -673,7 +684,12 @@ fn decoder_thread(rx: Receiver<Cmd>, mut prod: rtrb::Producer<Frame>, sh: Arc<Sh
                 }
             }
             if pend_i < pending.len() {
-                std::thread::sleep(Duration::from_millis(4));
+                // ring full: wait for room, but wake at once on a command (was `sleep(4 ms)`: 250 wakes a second, command waited for it)
+                match rx.recv_timeout(Duration::from_millis(20)) {
+                    Ok(c) => stash = Some(c),
+                    Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {}
+                    Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => return,
+                }
             } else {
                 pending.clear();
                 pend_i = 0;
