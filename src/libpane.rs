@@ -313,6 +313,17 @@ impl App {
                         self.noto_menu(ctx);
                         ui.close();
                     }
+                    if mitem(ui, Some(ph::FOLDER), "Open data folder", false).tip("%APPDATA%\\rsmus: library database, settings, downloaded Noto fonts").clicked() {
+                        let dir = db::data_dir();
+                        #[cfg(windows)]
+                        {
+                            use std::os::windows::process::CommandExt;
+                            let _ = std::process::Command::new("explorer").raw_arg(format!("\"{}\"", dir.display())).spawn();
+                        }
+                        #[cfg(not(windows))]
+                        let _ = std::process::Command::new("xdg-open").arg(&dir).spawn();
+                        ui.close();
+                    }
                     if mitem(ui, Some(ph::TRASH), "Rebuild database", false).tip("Forget all stored tags and covers and read every file again").clicked() && idle {
                         self.start_scan(ctx, true);
                     }
