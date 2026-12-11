@@ -36,8 +36,11 @@ impl App {
             (side_for(extra_of(&pk)), avail_w, pk) // title block and visualiser width
         } else {
             let w0 = side_for(0.0);
-            let side0 = side_for(extra_of(&packs(w0)));
-            (side0, side0, packs(side0))
+            let pk0 = packs(w0);
+            let side0 = side_for(extra_of(&pk0));
+            // R287: the pieces made at `w0` are reused when the cover side comes out the same
+            let pk = if side0 == w0 { pk0 } else { packs(side0) };
+            (side0, side0, pk)
         };
         let textra = tpack.as_ref().map_or(0.0, |t| t.2);
         let sextra = sub.as_ref().map_or(0.0, |t| t.2);
@@ -162,14 +165,18 @@ impl App {
             self.np_viz(ui, ctx, cr, ac);
             // right-click on the pane: menu of the playing song (HTML #np contextmenu)
             if let Some(s) = cur_song.as_ref() {
-                let pinned = self.pins.contains(&format!("t:{}", s.path));
-                let fav = self.favs.contains(&s.path);
-                let has_art = art_of(&self.art, s, false).is_some();
+                // R287: the pin / favourite / art lookups run only while a menu is open
+                let menu = |ui: &mut egui::Ui| {
+                    let pinned = self.pins.contains(&format!("t:{}", s.path));
+                    let fav = self.favs.contains(&s.path);
+                    let has_art = art_of(&self.art, s, false).is_some();
+                    cur_menu(ui, pinned, fav, has_art)
+                };
                 let mut act: Option<u8> = None;
-                np_bg.context_menu(|ui| act = cur_menu(ui, pinned, fav, has_art));
-                cover_resp.context_menu(|ui| act = cur_menu(ui, pinned, fav, has_art));
+                np_bg.context_menu(|ui| act = menu(ui));
+                cover_resp.context_menu(|ui| act = menu(ui));
                 if let Some(m) = &meta_resp {
-                    m.context_menu(|ui| act = cur_menu(ui, pinned, fav, has_art));
+                    m.context_menu(|ui| act = menu(ui));
                 }
                 if act.is_some() {
                     let path = s.path.clone();
