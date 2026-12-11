@@ -181,11 +181,13 @@ impl App {
     }
 
     fn vol_wheel(&mut self, ui: &egui::Ui, ctx: &egui::Context) {
-        let (events, now_s, hover) = ui.input(|i| (i.events.clone(), i.time, i.pointer.hover_pos()));
+        let (now_s, hover) = ui.input(|i| (i.time, i.pointer.hover_pos()));
         // not while a dialog (shortcuts list, lyrics pick / edit / ask) is open: its wheel belongs to the dialog
         let modal = self.help_open || self.lyp.is_some() || self.lyed.is_some() || self.ly_ask.is_some() || self.details.is_some() || self.arted.is_some() || self.taged.is_some() || self.tlp.is_some() || self.tf.is_some();
         if let Some(pp) = hover.filter(|_| !modal) {
             if (self.bar_rect.contains(pp) && !self.seek_rect.contains(pp)) || self.np_rect.contains(pp) {
+                // the wheel events only, and only over these areas: no copy of every event (a pasted text too) in every frame
+                let events: Vec<egui::Event> = ui.input(|i| i.events.iter().filter(|e| matches!(e, egui::Event::MouseWheel { .. })).cloned().collect());
                 for ev in events {
                     let egui::Event::MouseWheel { unit, delta, modifiers, .. } = ev else { continue };
                     if delta.y == 0.0 {

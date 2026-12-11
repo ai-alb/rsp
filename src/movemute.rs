@@ -49,7 +49,8 @@ const MOVE_WAKE: Duration = Duration::from_millis(130);
 const MIN_WAKE: Duration = Duration::from_millis(100);
 
 /// Frame interval of the playback timers on a visible window (seek wave, viz, playing-row equaliser): about 30 fps (user 2026-12-11, R139).
-/// Input, scrolling and animations of egui ask for their own frames and stay at full rate.
+/// Input events repaint at once. Frames that egui or the app ask for themselves (animations, glides, timers) are capped at
+/// 33 ms too, by the patched `eframe` (`ANIM_FRAME`).
 const PLAY_FRAME: Duration = Duration::from_millis(33);
 
 fn minimized(ctx: &egui::Context) -> bool {

@@ -11,23 +11,19 @@ struct TlRow {
     et: String,   // English title (editable)
     ea: String,   // English album (editable)
     ear: String,  // English artist (editable)
-    ft: bool,     // title field is settled (filled, edited, or nothing to translate)
-    fa: bool,
-    far: bool,
-    st: [u8; 2], // where the English title / album came from: 0 unknown, 1 official (web), 2 machine (ML), 3 typed by hand, 4 LLM
+    typed: [bool; 2], // the title / album text was changed by hand (else it is the LLM's)
     on: bool,
-    llm: bool,       // row made from pasted LLM text: its `show` fields come from the text, whatever the translator says
-    show: [bool; 3], // title, album, artist: which fields are shown and written (set at open, the artist one when its lookup settles)
+    show: [bool; 3], // title, album, artist: which fields are shown and written (set at open)
 }
 
 struct TlPick {
     rows: Vec<TlRow>,
-    save: Option<Receiver<TagDone>>,
+    save: Option<Receiver<(TagDone, Vec<String>)>>, // result, and the paths that were written
     msg: Option<String>,
-    touched: bool, // the user checked, unchecked or typed in the list, or the rows came from pasted LLM text
+    touched: bool, // the rows came from pasted LLM text, or the user checked, unchecked or typed in the list
 }
 
-/// What would be written for one row: only fields that need translation, have an English text and differ from the original.
+/// What would be written for one row: only shown fields that have a new text and differ from the original.
 fn tlp_edit(r: &TlRow) -> Vec<(ItemKey, Vec<String>)> {
     let mut set = Vec::new();
     let sh = tlp_show(r);
@@ -46,8 +42,7 @@ fn tlp_edit(r: &TlRow) -> Vec<(ItemKey, Vec<String>)> {
     set
 }
 
-/// Which fields of a row are shown and written: title, album, artist. Read from the row: the translator and name locks
-/// run once per row (at open, and when the artist lookup settles), not at every use in every frame.
+/// Which fields of a row are shown and written: title, album, artist.
 fn tlp_show(r: &TlRow) -> [bool; 3] {
     r.show
 }
@@ -135,7 +130,7 @@ impl App {
             }
             let p = &paths[n - 1];
             let name = Path::new(p).file_name().map(|x| x.to_string_lossy().into_owned()).unwrap_or_default();
-            rows.push((n, TlRow { path: p.clone(), name, t: ct, a: cb, ar: ca, et, ea, ear, ft: true, fa: true, far: true, st: [4; 2], on: false, llm: true, show: lshow }));
+            rows.push((n, TlRow { path: p.clone(), name, t: ct, a: cb, ar: ca, et, ea, ear, typed: [false; 2], on: false, show: lshow }));
         }
         let skipped = if bad > 0 { format!(", {bad} line{} skipped", if bad == 1 { "" } else { "s" }) } else { String::new() };
         if rows.is_empty() {
@@ -156,15 +151,15 @@ impl App {
         // a write that finished
         let res = p.save.as_ref().map(|rx| rx.try_recv());
         match res {
-            Some(Ok(done)) => {
+            Some(Ok((done, written))) => {
                 p.save = None;
                 if done.ok > 0 {
-                    let paths: Vec<String> = p.rows.iter().filter(|r| r.on && !tlp_edit(r).is_empty()).map(|r| r.path.clone()).collect();
-                    self.taged_saved(ctx, &paths);
+                    self.taged_saved(ctx, &written);
                 }
                 if done.errs.is_empty() {
                     return false;
                 }
+                p.rows.retain(|r| !written.contains(&r.path)); // a second Write must not rewrite them
                 p.msg = Some(format!("Saved {} of {} songs. {} failed, first problem: {}", done.ok, done.total, done.errs.len(), done.errs[0]));
             }
             Some(Err(std::sync::mpsc::TryRecvError::Empty)) => ctx.request_repaint_after(Duration::from_millis(100)),
@@ -214,7 +209,7 @@ impl App {
             if cresp.clicked() {
                 close = true;
             }
-            let head = format!("{} for {n_rows} song{}", if p.rows.first().is_some_and(|r| r.llm) { "Corrected tags" } else { "English tags" }, if n_rows == 1 { "" } else { "s" });
+            let head = format!("Corrected tags for {n_rows} song{}", if n_rows == 1 { "" } else { "s" });
             let tg = art_line(&b, &head, bold(16.8), egui::Color32::WHITE, bw - 18.0 - 8.0 - 32.0 - 8.0);
             b.painter().galley(egui::pos2(fl, bx.top() + 28.0 - tg.size().y / 2.0), tg, egui::Color32::WHITE);
 
@@ -285,7 +280,7 @@ impl App {
     }
 }
 
-/// "English tags" list: one block per song with its check box and the editable text.
+/// "Corrected tags" list: one block per song with its check box and the editable text.
 fn tlp_list(p: &mut TlPick, gb: &mut egui::Ui, heights: &[f32], touched: &mut bool) {
     let total: f32 = heights.iter().sum();
     egui::ScrollArea::vertical().id_salt("tlp_sc").auto_shrink([false, false]).show_viewport(gb, |ui, viewport| {
@@ -308,34 +303,33 @@ fn tlp_list(p: &mut TlPick, gb: &mut egui::Ui, heights: &[f32], touched: &mut bo
             let wants3 = tlp_show(r);
             for field in 0..3 {
                 let (want, orig, id) = match field {
-                    0 => (wants3[0], r.t.clone(), format!("tlp_t{i}")),
-                    1 => (wants3[1], r.a.clone(), format!("tlp_a{i}")),
-                    _ => (wants3[2], r.ar.clone(), format!("tlp_r{i}")),
+                    // ids by path, not by row number: rows leave the list after a partly failed write
+                    0 => (wants3[0], r.t.clone(), format!("tlp_t{}", r.path)),
+                    1 => (wants3[1], r.a.clone(), format!("tlp_a{}", r.path)),
+                    _ => (wants3[2], r.ar.clone(), format!("tlp_r{}", r.path)),
                 };
                 if !want {
                     continue;
                 }
                 let ry = top + 4.0 + line * 40.0;
                 let tag = ["Title", "Album", "Artist"][field];
-                let lab = if field < 2 { ["", "official", "ML", "edited", "LLM"][r.st[field] as usize] } else { "" };
-                let head = if lab.is_empty() { tag.to_string() } else { format!("{tag} ({lab})") };
+                let head = if field < 2 { format!("{tag} ({})", if r.typed[field] { "edited" } else { "LLM" }) } else { tag.to_string() };
                 let g = art_line(ui, &format!("{head}: {orig}"), egui::FontId::proportional(13.0), MUTED, ow);
                 ui.painter().galley(egui::pos2(area.left() + 32.0, ry + 16.0 - g.size().y / 2.0), g, egui::Color32::WHITE);
                 let fr = egui::Rect::from_min_size(egui::pos2(area.left() + 32.0 + ow + 8.0, ry), egui::vec2((w - 32.0 - ow - 8.0).max(60.0), 32.0));
-                let (text, settled) = match field {
-                    0 => (&mut r.et, &mut r.ft),
-                    1 => (&mut r.ea, &mut r.fa),
-                    _ => (&mut r.ear, &mut r.far),
+                let text = match field {
+                    0 => &mut r.et,
+                    1 => &mut r.ea,
+                    _ => &mut r.ear,
                 };
                 let before = text.clone();
-                art_field(ui, fr, &id, text, if *settled { "" } else { "waiting for the translator..." });
+                art_field(ui, fr, &id, text, "");
                 let changed = *text != before;
                 if changed {
-                    *settled = true; // typed by hand: the translation must not overwrite it
                     *touched = true;
                 }
                 if changed && field < 2 {
-                    r.st[field] = 3;
+                    r.typed[field] = true;
                 }
                 line += 1.0;
             }
@@ -355,15 +349,15 @@ fn tlp_start_write(p: &mut TlPick, ctx: &egui::Context) {
         let c2 = ctx.clone();
         std::thread::spawn(move || {
             let total = jobs.len();
-            let mut ok = 0;
+            let mut written = Vec::new();
             let mut errs = Vec::new();
             for (i, (path, edit)) in jobs.iter().enumerate() {
                 match crate::tagedit::write(path, edit) {
-                    Ok(()) => ok += 1,
+                    Ok(()) => written.push(path.to_string_lossy().into_owned()),
                     Err(m) => errs.push(format!("{}: {m}", names.get(i).cloned().unwrap_or_default())),
                 }
             }
-            let _ = tx.send(TagDone { ok, total, errs });
+            let _ = tx.send((TagDone { ok: written.len(), total, errs }, written));
             c2.request_repaint();
         });
         p.save = Some(rx);
