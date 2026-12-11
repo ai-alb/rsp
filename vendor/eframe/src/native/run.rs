@@ -26,6 +26,10 @@ use crate::{
 /// See <https://github.com/emilk/egui/issues/7776>.
 const INVISIBLE_WINDOW_REPAINT_INTERVAL: Duration = Duration::from_millis(100);
 
+/// rsmus patch: shortest time between two frames that egui asks for by itself (animations, fades, timers).
+/// 33 ms = 30 fps. Input events (mouse, keys, wheel, window) are not slowed: they repaint at once.
+const ANIM_FRAME: Duration = Duration::from_millis(33);
+
 /// How long to wait for a requested `RedrawRequested` before running the app logic anyway.
 ///
 /// On Wayland, `RedrawRequested` waits for the compositor's frame callback, and compositors
@@ -92,6 +96,9 @@ struct WinitAppWrapper<T: WinitApp> {
     /// Windows we asked to redraw, and when to give up waiting for their `RedrawRequested`.
     windows_redraw_deadlines: HashMap<WindowId, Instant>,
 
+    /// rsmus patch: when each window was last painted (full pass only), for the `ANIM_FRAME` cap.
+    last_paint: HashMap<WindowId, Instant>,
+
     winit_app: T,
     return_result: Result<(), crate::Error>,
     run_and_return: bool,
@@ -106,11 +113,27 @@ impl<T: WinitApp> WinitAppWrapper<T> {
         Self {
             windows_next_repaint_times: HashMap::default(),
             windows_redraw_deadlines: HashMap::default(),
+            last_paint: HashMap::default(),
             winit_app,
             return_result: Ok(()),
             run_and_return,
             dispatch_timers_before_paint,
         }
+    }
+
+    /// rsmus patch: `run_ui_and_paint` that remembers when a full frame was drawn.
+    fn paint(
+        &mut self,
+        event_loop: &ActiveEventLoop,
+        window_id: WindowId,
+        mode: PassMode,
+    ) -> Result<EventResult> {
+        let full = matches!(mode, PassMode::Full);
+        let result = self.winit_app.run_ui_and_paint(event_loop, window_id, mode);
+        if full {
+            self.last_paint.insert(window_id, Instant::now());
+        }
+        result
     }
 
     fn handle_event_result(
@@ -133,9 +156,7 @@ impl<T: WinitApp> WinitAppWrapper<T> {
                 .insert(window_id, Instant::now());
 
             // Fix flickering on Windows, see https://github.com/emilk/egui/pull/2280
-            event_result = self
-                .winit_app
-                .run_ui_and_paint(event_loop, window_id, PassMode::Full);
+            event_result = self.paint(event_loop, window_id, PassMode::Full);
         }
 
         let combined_result = event_result.map(|event_result| match event_result {
@@ -249,9 +270,7 @@ impl<T: WinitApp> WinitAppWrapper<T> {
         // RedrawRequested events on Windows. This ensures that viewport
         // commands like Visible(true) are still processed.
         for window_id in &invisible_window_ids {
-            let event_result =
-                self.winit_app
-                    .run_ui_and_paint(event_loop, *window_id, PassMode::Full);
+            let event_result = self.paint(event_loop, *window_id, PassMode::Full);
             self.handle_event_result(event_loop, event_result);
         }
 
@@ -385,6 +404,12 @@ impl<T: WinitApp> ApplicationHandler<UserEvent> for WinitAppWrapper<T> {
                             } else {
                                 when
                             };
+                            // rsmus patch: a repaint egui asks for (animation, fade, timer) comes at most every
+                            // `ANIM_FRAME`. A repaint caused by input does not pass here, so input stays at once.
+                            let when = self
+                                .last_paint
+                                .get(&window_id)
+                                .map_or(when, |t| when.max(*t + ANIM_FRAME));
                             Ok(EventResult::RepaintAt(window_id, when))
                         } else {
                             Ok(EventResult::Wait)
@@ -443,8 +468,7 @@ impl<T: WinitApp> ApplicationHandler<UserEvent> for WinitAppWrapper<T> {
                     if let Some(at) = egui_winit::move_skip() {
                         Ok(EventResult::RepaintAt(window_id, at))
                     } else {
-                        self.winit_app
-                            .run_ui_and_paint(event_loop, window_id, PassMode::Full)
+                        self.paint(event_loop, window_id, PassMode::Full)
                     }
                 }
                 _ => self.winit_app.window_event(event_loop, window_id, event),
