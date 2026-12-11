@@ -56,6 +56,9 @@ fn ly_slider(ui: &mut egui::Ui, w: f32, label: &str, shown: &str, v: &mut i32, l
 /// The .lrc read in flight (song path, receiver): the file lives on the music drive, which may be busy with the song itself.
 static LY_RX: std::sync::Mutex<Option<(String, Receiver<(String, String)>)>> = std::sync::Mutex::new(None);
 
+/// Context for the wake of the `.lrc` read worker (R280). Set by `ly_poll`, which runs every frame before `ly_sync` starts a read.
+static LY_CTX: std::sync::OnceLock<egui::Context> = std::sync::OnceLock::new();
+
 impl App {
     fn ly_song(&self) -> Option<String> {
         self.cur.and_then(|i| self.queue.get(i)).map(|s| s.path.clone())
@@ -136,8 +139,12 @@ impl App {
             let tdb = db::get_setting(&self.db, &format!("tlrc:{p}"));
             let (tx, rx) = channel();
             *LY_RX.lock().unwrap() = Some((p.clone(), rx));
+            let wake = LY_CTX.get().cloned();
             std::thread::spawn(move || {
                 let _ = tx.send((crate::lyrics::read_text(&p, None), crate::lyrics::read_tl(&p, tdb)));
+                if let Some(c) = wake {
+                    rp(&c); // the pane shows the lines at once, no timer in `ly_poll` needed
+                }
             });
         } else {
             self.ly.doc = Default::default();
@@ -147,6 +154,7 @@ impl App {
 
     /// Once per frame: apply a finished .lrc read.
     fn ly_poll(&mut self, ctx: &egui::Context) {
+        LY_CTX.get_or_init(|| ctx.clone());
         let Some((p, rx)) = LY_RX.lock().unwrap().take() else { return };
         match rx.try_recv() {
             Ok((text, tl)) => {
@@ -162,7 +170,7 @@ impl App {
             }
             Err(std::sync::mpsc::TryRecvError::Empty) => {
                 *LY_RX.lock().unwrap() = Some((p, rx));
-                ctx.request_repaint_after(Duration::from_millis(10));
+                rp_after(ctx, Duration::from_millis(500)); // safety net only: the worker wakes the UI when the read ends
             }
             Err(_) => {}
         }

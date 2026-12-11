@@ -70,7 +70,7 @@ impl App {
             let Ok(c) = db::open() else { return }; // sender dropped: `lib_poll` reloads on the UI thread
             let b = Self::build_lib(&c, &stats, &added);
             let _ = tx.send(b);
-            ctx2.request_repaint();
+            rp(&ctx2);
         });
         if spawned.is_err() {
             self.reload_songs();
@@ -79,7 +79,7 @@ impl App {
         }
         // a job still waiting is replaced: the new one reads the table after the newer scan
         self.lib_job = Some(LibJob { rx, was, known });
-        ctx.request_repaint_after(Duration::from_millis(200));
+        rp_after(ctx, Duration::from_millis(200));
     }
 
     /// Takes in a finished `reload_songs_bg`. A worker that died without an answer is made up for on the UI thread.
@@ -93,7 +93,7 @@ impl App {
                     self.scan_follow_up(j.was, j.known);
                 }
             }
-            Err(TryRecvError::Empty) => ctx.request_repaint_after(Duration::from_millis(200)),
+            Err(TryRecvError::Empty) => rp_after(ctx, Duration::from_millis(200)),
             Err(TryRecvError::Disconnected) => {
                 if let Some(j) = self.lib_job.take() {
                     self.reload_songs();

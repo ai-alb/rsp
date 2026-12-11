@@ -106,7 +106,7 @@ impl App {
         let has = if self.ly.path.as_deref() == Some(p.path.as_str()) { !self.ly.doc.is_empty() } else { p.has_file };
         let act_line = if same && !p.preview.synced.is_empty() { p.preview.current(pos) } else { None };
         if same && playing {
-            ctx.request_repaint_after(Duration::from_millis(100));
+            rp_after(ctx, Duration::from_millis(100));
         }
 
         let screen = ctx.content_rect();
@@ -223,7 +223,7 @@ impl App {
             if x >= 1.0 {
                 p.glide = None;
             } else {
-                b.ctx().request_repaint();
+                rp(b.ctx());
             }
         }
         let mut pui = b.new_child(egui::UiBuilder::new().max_rect(pv));
@@ -272,7 +272,7 @@ impl App {
             }
         });
         if moving {
-            b.ctx().request_repaint();
+            rp(b.ctx());
         }
         p.off = out.state.offset().y;
         if let (Some(t), Some(e)) = (seek, &self.engine) {
@@ -343,7 +343,7 @@ fn lyp_poll(ctx: &egui::Context, p: &mut LyPick) {
                     Err(e) => p.body = LyBody::Msg(e),
                 }
             }
-            Err(std::sync::mpsc::TryRecvError::Empty) => ctx.request_repaint_after(Duration::from_millis(100)),
+            Err(std::sync::mpsc::TryRecvError::Empty) => rp_after(ctx, Duration::from_millis(100)),
             Err(std::sync::mpsc::TryRecvError::Disconnected) => {
                 p.rx = None;
                 p.body = LyBody::Msg("The search stopped unexpectedly".into());
