@@ -1,0 +1,5 @@
+    Updating crates.io index
+   Compiling rsplayer v0.7.1 (D:\a\rsp\rsp)
+   Compiling egui-winit v0.38.0 (D:\a\rsp\rsp\vendor\egui-winit)
+   Compiling eframe v0.38.0 (D:\a\rsp\rsp\vendor\eframe)
+    Finished `release` profile [optimized] target(s) in 5m 38s
