@@ -250,7 +250,7 @@ impl App {
             ui.set_height(32.0);
             ui.add_space(8.0);
             ui.spacing_mut().item_spacing.x = 10.0;
-            ui.add(icons::image("lib", 24.0, MUTED));
+            icons::show(ui, "lib", 24.0, MUTED);
             ui.label(egui::RichText::new("Your Library").family(egui::FontFamily::Name("bold".into())).size(16.0).color(MUTED));
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 ui.spacing_mut().item_spacing.x = 2.0;

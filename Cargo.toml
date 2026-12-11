@@ -25,7 +25,7 @@ fast_image_resize = "6"
 jpeg-encoder = "0.7"
 rfd = "0.15"
 dirs = "6"
-egui_extras = { version = "0.38", default-features = false, features = ["svg"] }
+tiny-skia = { version = "0.12", default-features = false, features = ["std", "simd"] } # icon rasteriser (icons.rs); no SVG parser crates
 regex = { version = "1", default-features = false, features = ["std", "unicode-perl", "unicode-gencat", "unicode-case"] } # no `perf-*` (matcher speed, no gain for these short strings), only the Unicode tables the patterns use: \s \d \b, \p{L}\p{M}\p{N}, (?i)
 rubato = { version = "5.1", default-features = false } # sample-rate conversion (asynchronous sinc resampler only; the FFT resamplers are not needed)
 serde_json = "1"

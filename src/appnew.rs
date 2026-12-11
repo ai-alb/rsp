@@ -32,7 +32,6 @@ impl App {
         cc.egui_ctx.options_mut(|o| o.zoom_with_keyboard = false); // own Ctrl + / - / 0 (saved, keeps the minimum window size)
         setup_style(&cc.egui_ctx);
         setup_fonts(&cc.egui_ctx);
-        egui_extras::install_image_loaders(&cc.egui_ctx);
         let tab = Tab::Dir; // the app always opens on the Directory tab (user request); the last tab is no longer restored
         let pins = db::load_pins(&db);
         let favs = db::load_favs(&db);

@@ -1,5 +1,7 @@
-//! The HTML's own icons (24x24 SVG, music_player.html `I` table and spk()), rasterised by resvg and tinted at paint time.
+//! The HTML's own icons (24x24 SVG, music_player.html `I` table and spk()), rasterised by tiny-skia and tinted at paint time.
 //! currentColor is replaced by white; the tint colour multiplies it, so every icon takes hover / accent / theme colours exactly.
+//! The SVG strings are read by `Icon::parse` (only what these strings use: path, circle, clipPath polygon, viewBox, translate, stroke
+//! width / cap / join / dasharray), drawn with the same rasteriser resvg used, at the exact pixel size (size x pixels per point, rounded).
 use eframe::egui::{self, Color32, Pos2, Rect};
 
 /// Icon names, used as "svg:<name>" strings by the app (same call sites as before).
@@ -106,55 +108,425 @@ fn svg(name: &str) -> Option<&'static str> {
     })
 }
 
-/// Image URI of icon `name`, built once per name (icon names are a fixed set, so the table stays small).
-fn uri(name: &str) -> &'static str {
+/// One drawable element of an icon.
+struct Elem {
+    path: tiny_skia::Path,
+    fill: bool,
+    stroke: Option<tiny_skia::Stroke>,
+    clip: bool,
+}
+
+/// An icon read from its SVG string: elements in 24 x 24 user units, viewBox origin, clip polygon.
+struct Icon {
+    origin: (f32, f32),
+    size: (f32, f32),
+    elems: Vec<Elem>,
+    clip: Option<tiny_skia::Path>,
+}
+
+/// Attributes of one tag: `name="value"` pairs.
+fn attrs(tag: &str) -> Vec<(&str, &str)> {
+    let mut v = vec![];
+    let mut rest = tag;
+    while let Some(eq) = rest.find("=\"") {
+        let key = rest[..eq].rsplit(|c: char| c.is_whitespace()).next().unwrap_or("");
+        let after = &rest[eq + 2..];
+        let Some(end) = after.find('"') else { break };
+        v.push((key, &after[..end]));
+        rest = &after[end + 1..];
+    }
+    v
+}
+
+/// Numbers of an SVG list (path data, points, viewBox). `flag` positions (arc flags) take one digit only ("011" = 0, 1, 1).
+struct Nums<'a> {
+    s: &'a [u8],
+    i: usize,
+}
+
+impl Nums<'_> {
+    fn skip(&mut self) {
+        while self.i < self.s.len() && (self.s[self.i].is_ascii_whitespace() || self.s[self.i] == b',') {
+            self.i += 1;
+        }
+    }
+    /// True when a number starts here (after separators).
+    fn more(&mut self) -> bool {
+        self.skip();
+        self.i < self.s.len() && matches!(self.s[self.i], b'0'..=b'9' | b'-' | b'+' | b'.')
+    }
+    fn flag(&mut self) -> Option<bool> {
+        self.skip();
+        let c = *self.s.get(self.i)?;
+        self.i += 1;
+        match c {
+            b'0' => Some(false),
+            b'1' => Some(true),
+            _ => None,
+        }
+    }
+    fn num(&mut self) -> Option<f32> {
+        self.skip();
+        let st = self.i;
+        let s = self.s;
+        if self.i < s.len() && matches!(s[self.i], b'-' | b'+') {
+            self.i += 1;
+        }
+        let mut dot = false;
+        while self.i < s.len() && (s[self.i].is_ascii_digit() || (s[self.i] == b'.' && !dot)) {
+            dot |= s[self.i] == b'.';
+            self.i += 1;
+        }
+        if self.i < s.len() && matches!(s[self.i], b'e' | b'E') {
+            self.i += 1;
+            if self.i < s.len() && matches!(s[self.i], b'-' | b'+') {
+                self.i += 1;
+            }
+            while self.i < s.len() && s[self.i].is_ascii_digit() {
+                self.i += 1;
+            }
+        }
+        std::str::from_utf8(&s[st..self.i]).ok()?.parse().ok()
+    }
+}
+
+/// SVG elliptical arc (endpoint form, SVG 1.1 F.6.5 / F.6.6) as cubic Beziers of at most 90 degrees each.
+#[allow(clippy::too_many_arguments)]
+fn arc_to(pb: &mut tiny_skia::PathBuilder, (x1, y1): (f32, f32), rx: f32, ry: f32, rot_deg: f32, large: bool, sweep: bool, (x2, y2): (f32, f32)) {
+    if (x1 - x2).abs() < 1e-6 && (y1 - y2).abs() < 1e-6 {
+        return;
+    }
+    let (mut rx, mut ry) = (rx.abs(), ry.abs());
+    if rx < 1e-6 || ry < 1e-6 {
+        pb.line_to(x2, y2);
+        return;
+    }
+    let (sn, cs) = rot_deg.to_radians().sin_cos();
+    let (dx, dy) = ((x1 - x2) / 2.0, (y1 - y2) / 2.0);
+    let (x1p, y1p) = (cs * dx + sn * dy, -sn * dx + cs * dy);
+    let lam = (x1p * x1p) / (rx * rx) + (y1p * y1p) / (ry * ry);
+    if lam > 1.0 {
+        let k = lam.sqrt();
+        rx *= k;
+        ry *= k;
+    }
+    let num = (rx * rx * ry * ry - rx * rx * y1p * y1p - ry * ry * x1p * x1p).max(0.0);
+    let den = rx * rx * y1p * y1p + ry * ry * x1p * x1p;
+    let mut co = if den > 0.0 { (num / den).sqrt() } else { 0.0 };
+    if large == sweep {
+        co = -co;
+    }
+    let (cxp, cyp) = (co * rx * y1p / ry, -co * ry * x1p / rx);
+    let (cx, cy) = (cs * cxp - sn * cyp + (x1 + x2) / 2.0, sn * cxp + cs * cyp + (y1 + y2) / 2.0);
+    let ang = |ux: f32, uy: f32, vx: f32, vy: f32| (ux * vy - uy * vx).atan2(ux * vx + uy * vy);
+    let (ux, uy) = ((x1p - cxp) / rx, (y1p - cyp) / ry);
+    let (vx, vy) = ((-x1p - cxp) / rx, (-y1p - cyp) / ry);
+    let th1 = ang(1.0, 0.0, ux, uy);
+    let mut dth = ang(ux, uy, vx, vy);
+    if !sweep && dth > 0.0 {
+        dth -= std::f32::consts::TAU;
+    } else if sweep && dth < 0.0 {
+        dth += std::f32::consts::TAU;
+    }
+    let n = (dth.abs() / std::f32::consts::FRAC_PI_2).ceil().max(1.0) as usize;
+    let step = dth / n as f32;
+    let t = 4.0 / 3.0 * (step / 4.0).tan();
+    // point and derivative on the ellipse at angle a, rotated and moved to the centre
+    let pt = |a: f32| {
+        let (s, c) = a.sin_cos();
+        let (ex, ey) = (rx * c, ry * s);
+        let (dx, dy) = (-rx * s, ry * c);
+        ((cs * ex - sn * ey + cx, sn * ex + cs * ey + cy), (cs * dx - sn * dy, sn * dx + cs * dy))
+    };
+    for k in 0..n {
+        let a0 = th1 + step * k as f32;
+        let a1 = a0 + step;
+        let ((p0x, p0y), (d0x, d0y)) = pt(a0);
+        let ((p1x, p1y), (d1x, d1y)) = pt(a1);
+        let (ex, ey) = if k + 1 == n { (x2, y2) } else { (p1x, p1y) };
+        pb.cubic_to(p0x + t * d0x, p0y + t * d0y, p1x - t * d1x, p1y - t * d1y, ex, ey);
+    }
+}
+
+/// SVG path data to a tiny-skia path (M L H V C S Q T A Z, absolute and relative). None on a malformed string.
+fn path_data(d: &str, dx: f32, dy: f32) -> Option<tiny_skia::Path> {
+    let mut pb = tiny_skia::PathBuilder::new();
+    let mut n = Nums { s: d.as_bytes(), i: 0 };
+    let (mut cur, mut start) = ((0.0f32, 0.0f32), (0.0f32, 0.0f32));
+    let mut last_c: Option<(f32, f32)> = None; // last cubic control point (S)
+    let mut last_q: Option<(f32, f32)> = None; // last quadratic control point (T)
+    let mut cmd = b'M';
+    loop {
+        n.skip();
+        if n.i >= n.s.len() {
+            break;
+        }
+        let c = n.s[n.i];
+        if c.is_ascii_alphabetic() {
+            cmd = c;
+            n.i += 1;
+        } else if !n.more() {
+            return None;
+        }
+        let rel = cmd.is_ascii_lowercase();
+        let (ox, oy) = if rel { cur } else { (0.0, 0.0) };
+        let pt = |n: &mut Nums| -> Option<(f32, f32)> { Some((n.num()? + ox, n.num()? + oy)) };
+        match cmd.to_ascii_uppercase() {
+            b'M' => {
+                let p = pt(&mut n)?;
+                pb.move_to(p.0 + dx, p.1 + dy);
+                cur = p;
+                start = p;
+                cmd = if rel { b'l' } else { b'L' }; // further pairs are line-tos
+                last_c = None;
+                last_q = None;
+            }
+            b'L' => {
+                let p = pt(&mut n)?;
+                pb.line_to(p.0 + dx, p.1 + dy);
+                cur = p;
+                last_c = None;
+                last_q = None;
+            }
+            b'H' => {
+                let x = n.num()? + ox;
+                cur.0 = x;
+                pb.line_to(cur.0 + dx, cur.1 + dy);
+                last_c = None;
+                last_q = None;
+            }
+            b'V' => {
+                let y = n.num()? + oy;
+                cur.1 = y;
+                pb.line_to(cur.0 + dx, cur.1 + dy);
+                last_c = None;
+                last_q = None;
+            }
+            b'C' | b'S' => {
+                let c1 = if cmd.to_ascii_uppercase() == b'C' {
+                    pt(&mut n)?
+                } else {
+                    last_c.map_or(cur, |l| (2.0 * cur.0 - l.0, 2.0 * cur.1 - l.1))
+                };
+                let c2 = pt(&mut n)?;
+                let p = pt(&mut n)?;
+                pb.cubic_to(c1.0 + dx, c1.1 + dy, c2.0 + dx, c2.1 + dy, p.0 + dx, p.1 + dy);
+                cur = p;
+                last_c = Some(c2);
+                last_q = None;
+            }
+            b'Q' | b'T' => {
+                let q = if cmd.to_ascii_uppercase() == b'Q' {
+                    pt(&mut n)?
+                } else {
+                    last_q.map_or(cur, |l| (2.0 * cur.0 - l.0, 2.0 * cur.1 - l.1))
+                };
+                let p = pt(&mut n)?;
+                pb.quad_to(q.0 + dx, q.1 + dy, p.0 + dx, p.1 + dy);
+                cur = p;
+                last_q = Some(q);
+                last_c = None;
+            }
+            b'A' => {
+                let (rx, ry, rot) = (n.num()?, n.num()?, n.num()?);
+                let (large, sweep) = (n.flag()?, n.flag()?);
+                let p = pt(&mut n)?;
+                arc_to(&mut pb, (cur.0 + dx, cur.1 + dy), rx, ry, rot, large, sweep, (p.0 + dx, p.1 + dy));
+                cur = p;
+                last_c = None;
+                last_q = None;
+            }
+            b'Z' => {
+                pb.close();
+                cur = start;
+                last_c = None;
+                last_q = None;
+                // a number right after Z would loop forever: only a new command may follow
+                n.skip();
+                if n.i < n.s.len() && !n.s[n.i].is_ascii_alphabetic() {
+                    return None;
+                }
+            }
+            _ => return None,
+        }
+    }
+    pb.finish()
+}
+
+/// Circle as SVG / resvg draw it: starts at the right, clockwise on screen (matters for the dashed "unp" ring).
+fn circle(cx: f32, cy: f32, r: f32) -> Option<tiny_skia::Path> {
+    let mut pb = tiny_skia::PathBuilder::new();
+    pb.move_to(cx + r, cy);
+    arc_to(&mut pb, (cx + r, cy), r, r, 0.0, false, true, (cx, cy + r));
+    arc_to(&mut pb, (cx, cy + r), r, r, 0.0, false, true, (cx - r, cy));
+    arc_to(&mut pb, (cx - r, cy), r, r, 0.0, false, true, (cx, cy - r));
+    arc_to(&mut pb, (cx, cy - r), r, r, 0.0, false, true, (cx + r, cy));
+    pb.close();
+    pb.finish()
+}
+
+impl Icon {
+    /// Reads one icon string of the table above. Presentation attributes of `<svg>` are inherited by its elements.
+    fn parse(src: &str) -> Option<Icon> {
+        let mut ic = Icon { origin: (0.0, 0.0), size: (24.0, 24.0), elems: vec![], clip: None };
+        let mut root: Vec<(&str, &str)> = vec![];
+        let mut in_clip = false;
+        for part in src.split('<').skip(1) {
+            let tag = part.split('>').next()?.trim_end_matches('/');
+            let name = tag.split_whitespace().next()?;
+            let at = attrs(tag);
+            let get = |k: &str| at.iter().rev().find(|(x, _)| *x == k).map(|(_, v)| *v).or_else(|| root.iter().find(|(x, _)| *x == k).map(|(_, v)| *v));
+            match name {
+                "svg" => {
+                    if let Some(vb) = at.iter().find(|(k, _)| *k == "viewBox").map(|(_, v)| *v) {
+                        let mut n = Nums { s: vb.as_bytes(), i: 0 };
+                        ic.origin = (n.num()?, n.num()?);
+                        ic.size = (n.num()?, n.num()?);
+                    }
+                    root = at.into_iter().filter(|(k, _)| *k != "viewBox" && *k != "xmlns").collect();
+                }
+                "clipPath" => in_clip = true,
+                "/clipPath" => in_clip = false,
+                "polygon" if in_clip => {
+                    let mut n = Nums { s: get("points")?.as_bytes(), i: 0 };
+                    let mut pb = tiny_skia::PathBuilder::new();
+                    let mut first = true;
+                    while n.more() {
+                        let (x, y) = (n.num()?, n.num()?);
+                        if first {
+                            pb.move_to(x, y);
+                            first = false;
+                        } else {
+                            pb.line_to(x, y);
+                        }
+                    }
+                    pb.close();
+                    ic.clip = pb.finish();
+                }
+                "path" | "circle" => {
+                    let (mut tx, mut ty) = (0.0, 0.0);
+                    if let Some(t) = at.iter().find(|(k, _)| *k == "transform").map(|(_, v)| *v) {
+                        let inner = t.strip_prefix("translate(")?.strip_suffix(')')?;
+                        let mut n = Nums { s: inner.as_bytes(), i: 0 };
+                        tx = n.num()?;
+                        ty = if n.more() { n.num()? } else { 0.0 };
+                    }
+                    let path = if name == "path" {
+                        path_data(get("d")?, tx, ty)?
+                    } else {
+                        let f = |k: &str| at.iter().find(|(x, _)| *x == k).and_then(|(_, v)| v.parse::<f32>().ok());
+                        circle(f("cx")? + tx, f("cy")? + ty, f("r")?)?
+                    };
+                    let fill = get("fill").is_none_or(|v| v != "none"); // SVG default fill: black (drawn white like every colour)
+                    let stroke = get("stroke").filter(|v| *v != "none").map(|_| {
+                        let mut s = tiny_skia::Stroke { width: get("stroke-width").and_then(|w| w.parse().ok()).unwrap_or(1.0), ..Default::default() };
+                        s.line_cap = match get("stroke-linecap") {
+                            Some("round") => tiny_skia::LineCap::Round,
+                            Some("square") => tiny_skia::LineCap::Square,
+                            _ => tiny_skia::LineCap::Butt,
+                        };
+                        s.line_join = match get("stroke-linejoin") {
+                            Some("round") => tiny_skia::LineJoin::Round,
+                            Some("bevel") => tiny_skia::LineJoin::Bevel,
+                            _ => tiny_skia::LineJoin::Miter,
+                        };
+                        if let Some(d) = get("stroke-dasharray") {
+                            let mut n = Nums { s: d.as_bytes(), i: 0 };
+                            let mut v = vec![];
+                            while n.more() {
+                                if let Some(x) = n.num() {
+                                    v.push(x);
+                                } else {
+                                    break;
+                                }
+                            }
+                            if v.len() % 2 == 1 {
+                                v.extend(v.clone()); // SVG: an odd list is repeated
+                            }
+                            s.dash = tiny_skia::StrokeDash::new(v, 0.0);
+                        }
+                        s
+                    });
+                    ic.elems.push(Elem { path, fill, stroke, clip: get("clip-path").is_some() });
+                }
+                _ => {}
+            }
+        }
+        Some(ic)
+    }
+
+    /// White icon, `px` x `px` pixels, premultiplied RGBA.
+    fn render(&self, px: u32) -> Option<egui::ColorImage> {
+        let mut pm = tiny_skia::Pixmap::new(px, px)?;
+        let (sx, sy) = (px as f32 / self.size.0, px as f32 / self.size.1);
+        let tf = tiny_skia::Transform::from_row(sx, 0.0, 0.0, sy, -self.origin.0 * sx, -self.origin.1 * sy);
+        let mask = self.clip.as_ref().and_then(|c| {
+            let mut m = tiny_skia::Mask::new(px, px)?;
+            m.fill_path(c, tiny_skia::FillRule::Winding, true, tf);
+            Some(m)
+        });
+        let mut paint = tiny_skia::Paint::default();
+        paint.set_color_rgba8(255, 255, 255, 255);
+        paint.anti_alias = true;
+        for e in &self.elems {
+            let m = if e.clip { mask.as_ref() } else { None };
+            if e.fill {
+                pm.fill_path(&e.path, &paint, tiny_skia::FillRule::Winding, tf, m);
+            }
+            if let Some(s) = &e.stroke {
+                pm.stroke_path(&e.path, &paint, s, tf, m);
+            }
+        }
+        Some(egui::ColorImage::from_rgba_premultiplied([px as usize, px as usize], pm.data()))
+    }
+}
+
+/// Texture of icon `name` at `px` pixels, drawn once per (icon, size) and kept (icon names and sizes are a small fixed set;
+/// animated sizes add a few; the table is emptied if it ever passes 512 entries). Keyed by the address of the icon's static
+/// SVG string: no allocation per paint.
+fn tex(ctx: &egui::Context, name: &str, px: u32) -> Option<egui::TextureId> {
     use std::collections::HashMap;
     use std::sync::{Mutex, OnceLock};
-    static URIS: OnceLock<Mutex<HashMap<String, &'static str>>> = OnceLock::new();
-    let mut m = URIS.get_or_init(|| Mutex::new(HashMap::new())).lock().unwrap_or_else(|e| e.into_inner());
-    if let Some(u) = m.get(name) {
-        return u;
+    static TEX: OnceLock<Mutex<HashMap<(usize, u32), Option<egui::TextureHandle>>>> = OnceLock::new();
+    let src = svg(name)?;
+    let key = (src.as_ptr() as usize, px.clamp(1, 1024));
+    let mut m = TEX.get_or_init(|| Mutex::new(HashMap::new())).lock().unwrap_or_else(|e| e.into_inner());
+    if let Some(t) = m.get(&key) {
+        return t.as_ref().map(|t| t.id());
     }
-    let u: &'static str = Box::leak(format!("bytes://ic_{name}.svg").into_boxed_str());
-    m.insert(name.to_string(), u);
-    u
+    if m.len() >= 512 {
+        m.clear();
+    }
+    let t = Icon::parse(src).and_then(|ic| ic.render(key.1)).map(|img| ctx.load_texture(format!("ic_{name}_{}", key.1), img, egui::TextureOptions::LINEAR));
+    let id = t.as_ref().map(|t| t.id());
+    m.insert(key, t);
+    id
+}
+
+/// Pixel size of a `size` point icon on this screen (egui's own rounding for image size hints).
+fn px_of(ctx: &egui::Context, size: f32) -> u32 {
+    (size * ctx.pixels_per_point()).round().max(1.0) as u32
 }
 
 /// Paints icon `name` (without the "svg:" prefix) centred on `c`, `size` px square, tinted `ink`.
 pub fn paint(p: &egui::Painter, c: Pos2, size: f32, name: &str, ink: Color32) {
-    let Some(s) = svg(name) else { return };
     let ppp = p.ctx().pixels_per_point();
+    let Some(t) = tex(p.ctx(), name, px_of(p.ctx(), size)) else { return };
     let rect = Rect::from_center_size(c, egui::vec2(size, size));
     let rect = Rect::from_min_size(egui::pos2((rect.min.x * ppp).round() / ppp, (rect.min.y * ppp).round() / ppp), rect.size());
-    let img = egui::Image::from_bytes(uri(name), s.as_bytes()).fit_to_exact_size(rect.size());
-    match img.load_for_size(p.ctx(), rect.size()) {
-        Ok(egui::load::TexturePoll::Ready { texture }) => {
-            p.image(texture.id, rect, Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0)), ink);
-        }
-        Ok(_) => crate::app::rp(p.ctx()),
-        Err(_) => {}
-    }
+    p.image(t, rect, Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0)), ink);
 }
 
-/// Icon as a widget image (menu buttons etc.).
-pub fn image(name: &str, size: f32, tint: Color32) -> egui::Image<'static> {
-    let s: &'static str = svg(name).unwrap_or("");
-    egui::Image::from_bytes(uri(name), s.as_bytes()).fit_to_exact_size(egui::vec2(size, size)).tint(tint)
+/// Icon as a widget: takes `size` x `size` points of layout space.
+pub fn show(ui: &mut egui::Ui, name: &str, size: f32, tint: Color32) -> egui::Response {
+    let (r, resp) = ui.allocate_exact_size(egui::vec2(size, size), egui::Sense::hover());
+    paint(ui.painter(), r.center(), size, name, tint);
+    resp
 }
 
-/// Texture of icon `name` rendered at `size` px (for meshes that draw it rotated or in pieces).
+/// Texture of icon `name` rendered at `size` points (for meshes that draw it rotated or in pieces).
 pub fn texture(ctx: &egui::Context, name: &str, size: f32) -> Option<egui::TextureId> {
-    let s = svg(name)?;
-    let sz = egui::vec2(size, size);
-    let img = egui::Image::from_bytes(uri(name), s.as_bytes()).fit_to_exact_size(sz);
-    match img.load_for_size(ctx, sz) {
-        Ok(egui::load::TexturePoll::Ready { texture }) => Some(texture.id),
-        Ok(_) => {
-            crate::app::rp(ctx);
-            None
-        }
-        Err(_) => None,
-    }
+    tex(ctx, name, px_of(ctx, size))
 }
 
 /// Like `paint`, rotated by `ang` radians around `c` (the spinning rescan icon).
