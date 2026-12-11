@@ -51,7 +51,7 @@ impl App {
         let free = (ui.available_height() - group_h).max(0.0); // portrait: split above the cover and above the visualiser
         let rad = if portrait { 0.0 } else { 8.0 };
         ui.vertical_centered(|ui| {
-            ui.add_space(if portrait { 0.0 } else { (free / 2.0).max(0.0) }); // portrait: cover at the very top, the spare height goes above and below the visualiser
+            ui.add_space(if portrait && !self.low_cpu { 0.0 } else { (free / 2.0).max(0.0) }); // portrait: cover at the very top, the spare height goes above and below the visualiser; low CPU mode (no visualiser): centred like the wide layout
             let np_bg = ui.interact(self.np_rect, ui.make_persistent_id("np_bg"), egui::Sense::click()); // right-click anywhere on the pane (children on top take their own clicks)
             let (rect, resp) = if portrait {
                 let (r0, _) = ui.allocate_exact_size(egui::vec2(mw, side), egui::Sense::hover());
@@ -160,7 +160,7 @@ impl App {
                 }
             }
             // #cv visualiser canvas (clamp(56, 12vh, 96)): flat accent line at its middle until the oscilloscope is ported
-            ui.add_space(14.0 + if portrait { free / 2.0 } else { 0.0 });
+            ui.add_space(14.0 + if portrait && !self.low_cpu { free / 2.0 } else { 0.0 });
             let (cr, _) = ui.allocate_exact_size(egui::vec2(mw, cvh), egui::Sense::hover());
             self.viz_rect = cr;
             self.np_viz(ui, ctx, cr, ac);
