@@ -115,8 +115,14 @@ pub fn parse(text: &str) -> Doc {
         }
     }
     synced.sort_by(|a, b| a.0.total_cmp(&b.0));
-    let plain = if synced.is_empty() && !text.trim().is_empty() { text.lines().map(str::to_string).collect() } else { vec![] };
+    // R324: header lines (`[ti:..]`, `[ar:..]`, `[offset:..]`) are not lyrics in a file without times either
+    let plain = if synced.is_empty() && !text.trim().is_empty() { text.lines().filter(|l| !is_meta_line(l)).map(str::to_string).collect() } else { vec![] };
     Doc { synced, plain, trans: vec![], gloss: vec![] }
+}
+
+/// A whole line that is one LRC metadata tag, like `[ti:Song]`.
+fn is_meta_line(l: &str) -> bool {
+    l.trim().strip_prefix('[').and_then(|r| r.strip_suffix(']')).is_some_and(is_meta_tag)
 }
 
 /// `ar:`, `ti:`, `offset:` ... : a bracket that holds LRC metadata (known keys only), not lyric text (`[Chorus: x2]` stays).
