@@ -51,7 +51,7 @@ struct TagFind {
     use_f: [bool; 5],
     rows: Vec<TfRow>,
     work: Option<TfWork>,
-    save: Option<Receiver<TagDone>>,
+    save: Option<Receiver<(TagDone, Vec<String>)>>, // result, and the paths that were written
     msg: Option<String>,
     touched: bool, // many songs: the user checked, unchecked or typed in the review list
 }
@@ -262,7 +262,19 @@ impl App {
         }
         // many songs: answers that arrived
         if let Some(w) = p.work.as_mut() {
-            while let Ok((i, r)) = w.rx.try_recv() {
+            loop {
+                let (i, r) = match w.rx.try_recv() {
+                    Ok(a) => a,
+                    Err(std::sync::mpsc::TryRecvError::Empty) => break,
+                    Err(std::sync::mpsc::TryRecvError::Disconnected) => {
+                        // the thread ended early (panic): say so and stop waiting
+                        if w.done < w.total {
+                            w.done = w.total;
+                            p.msg = Some("The search stopped unexpectedly".to_string());
+                        }
+                        break;
+                    }
+                };
                 w.done += 1;
                 match r {
                     Ok(list) => {
@@ -290,7 +302,7 @@ impl App {
         // a write that finished
         let res = p.save.as_ref().map(|rx| rx.try_recv());
         match res {
-            Some(Ok(done)) => {
+            Some(Ok((done, written))) => {
                 p.save = None;
                 let use_f = p.use_f;
                 if done.ok > 0 {
@@ -300,6 +312,7 @@ impl App {
                 if done.errs.is_empty() {
                     return false;
                 }
+                p.rows.retain(|r| !written.contains(&r.path)); // a second Write must not rewrite them
                 p.msg = Some(format!("Saved {} of {} songs. {} failed, first problem: {}", done.ok, done.total, done.errs.len(), done.errs[0]));
             }
             Some(Err(std::sync::mpsc::TryRecvError::Empty)) => ctx.request_repaint_after(Duration::from_millis(100)),
@@ -539,15 +552,15 @@ impl App {
                 let c2 = ctx.clone();
                 std::thread::spawn(move || {
                     let total = jobs.len();
-                    let mut ok = 0;
+                    let mut written = Vec::new();
                     let mut errs = Vec::new();
                     for (i, (path, edit)) in jobs.iter().enumerate() {
                         match crate::tagedit::write(path, edit) {
-                            Ok(()) => ok += 1,
+                            Ok(()) => written.push(path.to_string_lossy().into_owned()),
                             Err(m) => errs.push(format!("{}: {m}", names.get(i).cloned().unwrap_or_default())),
                         }
                     }
-                    let _ = tx.send(TagDone { ok, total, errs });
+                    let _ = tx.send((TagDone { ok: written.len(), total, errs }, written));
                     c2.request_repaint();
                 });
                 p.save = Some(rx);

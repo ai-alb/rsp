@@ -36,7 +36,17 @@ struct TagDone {
 
 type TagLoad = Result<(crate::tagedit::Info, Vec<(ItemKey, String)>), String>;
 
+/// Raises the flag when dropped: the editor's background reading ends with the editor.
+struct StopOnDrop(Arc<std::sync::atomic::AtomicBool>);
+
+impl Drop for StopOnDrop {
+    fn drop(&mut self) {
+        self.0.store(true, std::sync::atomic::Ordering::Relaxed);
+    }
+}
+
 struct TagEd {
+    stop: StopOnDrop,
     paths: Vec<String>,
     title: String,
     loading: Option<Receiver<TagLoad>>,
@@ -376,6 +386,7 @@ impl App {
             save: None,
             msg: None,
             paste_wait: None,
+            stop: StopOnDrop(Default::default()),
         };
         if single {
             let (tx, rx) = channel();
@@ -392,8 +403,9 @@ impl App {
             let (tx, rx) = channel();
             let c2 = ctx.clone();
             let list: Vec<std::path::PathBuf> = e.paths.iter().map(std::path::PathBuf::from).collect();
+            let stop = e.stop.0.clone();
             std::thread::spawn(move || {
-                let items = crate::tagedit::read_union(&list);
+                let items = crate::tagedit::read_union(&list, &stop);
                 let addable = list.first().and_then(|p| crate::tagedit::addable(p).ok()).unwrap_or_default();
                 let info = crate::tagedit::Info { tag_type: String::new(), items, binary: Vec::new() };
                 let _ = tx.send(Ok((info, addable)));

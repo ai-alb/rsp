@@ -88,10 +88,13 @@ fn open_no_art(path: &Path) -> Result<TaggedFile, String> {
 }
 
 /// Items found in the tags of many songs, the basic fields and binary items left out: one entry per key with the number of songs
-/// that have it. Songs that cannot be read are skipped (they fail later, with a reason, when saving).
-pub fn read_union(paths: &[PathBuf]) -> Vec<Item> {
+/// that have it. Songs that cannot be read are skipped (they fail later, with a reason, when saving). `stop` ends the reading early.
+pub fn read_union(paths: &[PathBuf], stop: &std::sync::atomic::AtomicBool) -> Vec<Item> {
     let mut out: Vec<Item> = Vec::new();
     for p in paths {
+        if stop.load(std::sync::atomic::Ordering::Relaxed) {
+            break; // the editor was closed
+        }
         let Ok(tf) = open_no_art(p) else { continue };
         let Some(tag) = tf.primary_tag().or_else(|| tf.first_tag()) else { continue };
         let mut seen: Vec<ItemKey> = Vec::new();
