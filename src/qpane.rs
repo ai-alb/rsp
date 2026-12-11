@@ -493,7 +493,8 @@ impl App {
                 }
             }
             if let Some(d) = self.q_drag.as_ref() {
-                let v = d.autoscroll(self.q_view.top(), self.q_view.bottom());
+                let dt = ui.input(|i| i.stable_dt).min(0.1);
+                let v = d.autoscroll(self.q_view.top(), self.q_view.bottom(), dt);
                 if v != 0.0 {
                     let max_off = (qn as f32 * row_h - self.q_view.height()).max(0.0);
                     scroll_by = Some((self.q_off + v).clamp(0.0, max_off));

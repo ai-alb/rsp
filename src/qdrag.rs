@@ -8,9 +8,10 @@ const SLIDE: f64 = 0.1;
 const GLIDE: f64 = 0.14;
 /// The queue is changed this long after the release (HTML setTimeout 150).
 const COMMIT: f64 = 0.15;
-/// Autoscroll zone at the top / bottom edge, and its speed (px per frame at the edge).
+/// Autoscroll zone at the top / bottom edge, and its speed (px per second at the edge, 60 Hz feel of the HTML: 24 px x 60).
+/// Per second, not per frame: the same on every screen and at any frame rate (R342).
 const ZONE: f32 = 48.0;
-const SPEED: f32 = 24.0;
+const SPEED: f32 = 1440.0;
 
 #[derive(Clone, Copy)]
 struct Anim {
@@ -101,9 +102,8 @@ impl QueueDrag {
         }
     }
 
-    /// Pixels to scroll this frame (negative = up) while the pointer is near or beyond an edge.
-    /// Per displayed frame, not per second: the HTML steps once per animation frame, so it is faster on 120 / 144 Hz screens.
-    pub fn autoscroll(&self, view_top: f32, view_bottom: f32) -> f32 {
+    /// Pixels to scroll this frame (negative = up) while the pointer is near or beyond an edge. `dt` = seconds since the last frame.
+    pub fn autoscroll(&self, view_top: f32, view_bottom: f32, dt: f32) -> f32 {
         if !self.go || self.settling() {
             return 0.0;
         }
@@ -113,9 +113,9 @@ impl QueueDrag {
             return 0.0;
         }
         if self.y < view_top + zone {
-            -((view_top + zone - self.y) / zone * SPEED).ceil()
+            -((view_top + zone - self.y) / zone * SPEED * dt).ceil()
         } else if self.y > view_bottom - zone {
-            ((self.y - (view_bottom - zone)) / zone * SPEED).ceil()
+            ((self.y - (view_bottom - zone)) / zone * SPEED * dt).ceil()
         } else {
             0.0
         }
