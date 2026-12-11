@@ -6,7 +6,7 @@ use std::path::Path;
 use std::sync::mpsc::Sender;
 use std::time::UNIX_EPOCH;
 
-pub const AUDIO: [&str; 9] = ["mp3", "m4a", "aac", "wav", "ogg", "oga", "opus", "flac", "weba"];
+pub const AUDIO: [&str; 8] = ["mp3", "m4a", "aac", "wav", "ogg", "oga", "opus", "flac"];
 
 pub enum Msg {
     Status(String),
@@ -158,7 +158,7 @@ fn open_head(path: &str) -> Option<(std::fs::File, u64, Vec<u8>)> {
     Some((f, size, head))
 }
 
-/// Fallback for files the own reader cannot parse (wav, aac, weba, unsynchronised ID3, damage): lofty, relaxed, no cover bytes.
+/// Fallback for files the own reader cannot parse (wav, aac, unsynchronised ID3, damage): lofty, relaxed, no cover bytes.
 fn lofty_read(path: &str) -> Option<crate::tagread::Info> {
     use lofty::config::{ParseOptions, ParsingMode};
     use lofty::file::{AudioFile, TaggedFileExt};

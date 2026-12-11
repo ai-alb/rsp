@@ -112,7 +112,7 @@ fn main() -> eframe::Result {
     if let eframe::egui_wgpu::WgpuSetup::CreateNew(c) = &mut wgpu_cfg.wgpu_setup {
         c.instance_descriptor.backends = eframe::wgpu::Backends::DX12;
     }
-    let opts = eframe::NativeOptions { viewport: vb, wgpu_options: wgpu_cfg, ..Default::default() };
+    let opts = eframe::NativeOptions { viewport: vb, wgpu_options: wgpu_cfg, system_font_fallback: false, ..Default::default() };
     let res = eframe::run_native("rsmus", opts, Box::new(|cc| Ok(Box::new(app::App::new(cc)))));
     // no console: without a message the app would just vanish when the window or the graphics device cannot be created
     if let Err(e) = &res {

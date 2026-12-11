@@ -281,8 +281,8 @@ impl App {
                         self.art_hi_t = None;
                     }
                     let zt = format!("Text size: {} %", (self.zoom * 100.0).round());
-                    if mitem(ui, Some("svg:img"), &zt, false).tip("Click: next size, after the largest back to 80 %. Also Ctrl + / Ctrl - and Ctrl 0 (100 %)").clicked() {
-                        let i = ZSTEPS.iter().position(|s| (*s - self.zoom).abs() < 0.001).unwrap_or(2);
+                    if mitem(ui, Some("svg:img"), &zt, false).tip("Click: next size, after the largest back to 100 %. Also Ctrl + / Ctrl - and Ctrl 0 (100 %)").clicked() {
+                        let i = ZSTEPS.iter().position(|s| (*s - self.zoom).abs() < 0.001).unwrap_or(0);
                         self.zoom_set(ctx, ZSTEPS[(i + 1) % ZSTEPS.len()]);
                     }
                     let vn = Path::new(&self.viewer).file_stem().map(|n| n.to_string_lossy().into_owned()).filter(|_| !self.viewer.is_empty());

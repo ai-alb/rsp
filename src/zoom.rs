@@ -2,7 +2,7 @@
 // The window keeps its pixel size when the zoom changes, but grows (not maximised) when the new minimum (MIN_W x MIN_H points = x zoom px)
 // is larger; the minimum is re-sent so the layout never gets smaller than the phone layout needs. The saved window size is stored in logical pixels (points x zoom), see `win`.
 
-const ZSTEPS: [f32; 5] = [0.8, 0.9, 1.0, 1.1, 1.25];
+const ZSTEPS: [f32; 3] = [1.0, 1.1, 1.25]; // index 0 = 100 %
 
 /// The saved zoom, snapped to a step.
 fn zoom_load(db: &rusqlite::Connection) -> f32 {
@@ -31,8 +31,8 @@ impl App {
 
     /// dir > 0 larger, dir < 0 smaller, 0 = 100 %.
     fn zoom_step(&mut self, ctx: &egui::Context, dir: i32) {
-        let i = ZSTEPS.iter().position(|s| (*s - self.zoom).abs() < 0.001).unwrap_or(2) as i32;
-        let n = if dir == 0 { 2 } else { (i + dir.signum()).clamp(0, ZSTEPS.len() as i32 - 1) };
+        let i = ZSTEPS.iter().position(|s| (*s - self.zoom).abs() < 0.001).unwrap_or(0) as i32;
+        let n = if dir == 0 { 0 } else { (i + dir.signum()).clamp(0, ZSTEPS.len() as i32 - 1) };
         let z = ZSTEPS[n as usize];
         if (z - self.zoom).abs() > 0.001 {
             self.zoom_set(ctx, z);

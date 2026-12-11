@@ -10,12 +10,12 @@ path = "src/main.rs"
 
 [dependencies]
 # patched copy in vendor/ (see [patch.crates-io]). Default features minus `wgpu` (= `egui-wgpu/default`, all wgpu backends), `winit/default` (Linux only), `accesskit` (screen reader tree), `links` (webbrowser + url + idna + icu; no code opens a link), `web_screen_reader`, `wayland`, `x11`
-eframe = { version = "0.38", default-features = false, features = ["wgpu_no_default_features", "clipboard", "default_fonts", "system_fonts"] }
+eframe = { version = "0.38", default-features = false, features = ["wgpu_no_default_features", "clipboard"] } # no `default_fonts` / `system_fonts`: Windows fonts are loaded by file name (appstyle.rs `setup_fonts`)
 wgpu = { version = "30", default-features = false, features = ["dx12", "parking_lot"] } # DX12 backend only (main.rs); egui-wgpu adds `std` + `wgsl`
 egui-winit = { version = "0.38", default-features = false } # patched copy in vendor/ (raw mouse motion draws no frame while the system moves the window)
 cpal = "0.18"
 rtrb = "0.3"
-symphonia = { version = "0.6.1", features = ["mp3", "flac", "ogg", "vorbis", "isomp4", "aac", "wav", "mkv"] }
+symphonia = { version = "0.6.1", default-features = false, features = ["opt-simd", "all-meta", "mp3", "flac", "ogg", "vorbis", "isomp4", "aac", "wav", "pcm"] } # default set adds mkv + adpcm (never played here)
 symphonia-opus = "0.1"
 lofty = "0.25"
 image = { version = "0.25", default-features = false, features = ["jpeg", "png", "webp"] }
@@ -49,3 +49,11 @@ eframe = { path = "vendor/eframe" } # patched copy (no frame is drawn while the 
 lto = true
 codegen-units = 1
 opt-level = 3
+
+# shader compiler and graphics setup run once at start: small code, not fast code (the rest stays at 3)
+[profile.release.package.naga]
+opt-level = "s"
+[profile.release.package.wgpu-core]
+opt-level = "s"
+[profile.release.package.wgpu-hal]
+opt-level = "s"

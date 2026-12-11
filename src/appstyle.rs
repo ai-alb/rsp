@@ -160,18 +160,20 @@ fn setup_style(ctx: &egui::Context) {
     });
 }
 
-/// Windows system fonts: Segoe UI (the HTML's system-ui font) with its semibold / bold, and CJK fallbacks so Chinese / Japanese / Korean titles are not drawn as boxes.
+/// Windows system fonts: Segoe UI (the HTML's system-ui font) with its semibold / bold, and CJK / Indic / symbol / emoji fallbacks so titles are not drawn as boxes.
+/// egui's own fonts are not compiled in (`default_fonts` off), so every family starts empty.
 fn setup_fonts(ctx: &egui::Context) {
     let mut fd = egui::FontDefinitions::default();
     let dir = std::env::var("WINDIR").map(|w| std::path::PathBuf::from(w).join("Fonts")).unwrap_or_else(|_| "C:\\Windows\\Fonts".into());
     // every file is read on its own thread (cold start: the CJK files are 5-20 MB each, read one after another they added up); the result
     // is the same as reading them in turn
     const WEIGHTS: [(&str, &str); 3] = [("segoe", "segoeui.ttf"), ("segoe-semibold", "seguisb.ttf"), ("segoe-bold", "segoeuib.ttf")];
-    const FALLBACKS: [&str; 6] = ["msyh.ttc", "YuGothR.ttc", "malgun.ttf", "msjh.ttc", "simsun.ttc", "seguisym.ttf"];
+    // CJK, Indic (Nirmala UI: .ttc on Windows 11, .ttf on Windows 10), symbols, emoji (black outlines); the first file of each entry that exists
+    const FALLBACKS: [&[&str]; 8] = [&["msyh.ttc"], &["YuGothR.ttc"], &["malgun.ttf"], &["msjh.ttc"], &["simsun.ttc"], &["Nirmala.ttc", "Nirmala.ttf"], &["seguisym.ttf"], &["seguiemj.ttf"]];
     let (w_bytes, f_bytes, face_bytes): (Vec<Option<Vec<u8>>>, Vec<Option<Vec<u8>>>, Vec<Option<Vec<u8>>>) = std::thread::scope(|sc| {
         let dir = &dir;
         let w: Vec<_> = WEIGHTS.iter().map(|(_, file)| sc.spawn(move || std::fs::read(dir.join(file)).ok())).collect();
-        let f: Vec<_> = FALLBACKS.iter().map(|name| sc.spawn(move || std::fs::read(dir.join(name)).ok())).collect();
+        let f: Vec<_> = FALLBACKS.iter().map(|files| sc.spawn(move || files.iter().find_map(|f| std::fs::read(dir.join(f)).ok()))).collect();
         let fc: Vec<_> = crate::lyrics::FACES.iter().map(|(_, files)| sc.spawn(move || files.iter().find_map(|f| std::fs::read(dir.join(f)).ok()))).collect();
         let join = |v: Vec<std::thread::ScopedJoinHandle<Option<Vec<u8>>>>| -> Vec<Option<Vec<u8>>> { v.into_iter().map(|h| h.join().ok().flatten()).collect() };
         (join(w), join(f), join(fc))
@@ -218,6 +220,12 @@ fn setup_fonts(ctx: &egui::Context) {
         if let Some(bytes) = bytes {
             fd.font_data.insert(fam.to_string(), Arc::new(egui::FontData::from_owned(bytes)));
             v.push(fam.to_string());
+            // egui's bundled fonts are not compiled in: Consolas (already read for the lyrics face) is the monospace font
+            if fam == "ly-mono" {
+                if let Some(m) = fd.families.get_mut(&egui::FontFamily::Monospace) {
+                    m.insert(0, fam.to_string());
+                }
+            }
         }
         v.extend(base.iter().cloned());
         fd.families.insert(egui::FontFamily::Name(fam.into()), v);

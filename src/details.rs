@@ -1,4 +1,4 @@
-// Song details dialog (Now Playing menu "Song details"): tags (read with lofty, so wav / aac / weba show their real tags), file, audio, extras.
+// Song details dialog (Now Playing menu "Song details"): tags (read with lofty, so wav / aac show their real tags), file, audio, extras.
 // Included in app.rs. Quality section (slice 2): background analysis (analyse.rs), spectrogram, verdict; only the verdict is cached (db `quality`).
 
 struct Details {
