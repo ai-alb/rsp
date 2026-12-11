@@ -136,6 +136,7 @@ fn tf_start_many(p: &mut TagFind, ctx: &egui::Context) {
             if s2.load(std::sync::atomic::Ordering::Relaxed) {
                 break;
             }
+            let asked = !a.trim().is_empty() || !t.trim().is_empty(); // `search` makes no request for two empty boxes (R336)
             let r = crate::tagsearch::search(src, &a, &t);
             if tx.send((i, r)).is_err() {
                 break;
@@ -147,7 +148,7 @@ fn tf_start_many(p: &mut TagFind, ctx: &egui::Context) {
                 "iTunes" => 3100,
                 _ => 250,
             };
-            if pause > 0 {
+            if pause > 0 && asked {
                 std::thread::sleep(Duration::from_millis(pause));
             }
         }
