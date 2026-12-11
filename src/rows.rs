@@ -224,12 +224,12 @@ fn artist_of(s: &Song) -> String {
 
 /// Cover texture of a song (None while loading or when it has none).
 fn art_of(cache: &ArtCache, s: &Song, full: bool) -> Option<egui::TextureHandle> {
-    let dir = Path::new(&s.path).parent().map(|p| p.to_string_lossy().into_owned()).unwrap_or_default();
+    let dir = Path::new(&s.path).parent().map(|p| p.to_string_lossy()).unwrap_or_default(); // R306: borrowed, no String per row per frame
     cache.get(&s.path, &dir, &s.album, s.piclen, full)
 }
 
 /// The 1200 px cover of a song; `ask` false = only the texture that is already there (never starts a load).
 fn art_hi_of(cache: &ArtCache, s: &Song, ask: bool) -> Option<egui::TextureHandle> {
-    let dir = Path::new(&s.path).parent().map(|p| p.to_string_lossy().into_owned()).unwrap_or_default();
+    let dir = Path::new(&s.path).parent().map(|p| p.to_string_lossy()).unwrap_or_default(); // R306: borrowed, no String per row per frame
     cache.get_hi(&s.path, &dir, &s.album, s.piclen, ask)
 }
