@@ -75,7 +75,7 @@ fn ly_file_write(path: &str, text: &str) -> bool {
 }
 
 /// A lyrics file write for the writer thread (R327): the flush to disk never runs on the UI thread.
-enum LyJob {
+enum LyWriteJob {
     /// `<song>.lrc`; `kind` is the word for the status line.
     Lrc { path: String, text: String, kind: String },
     /// `<song>.<ext>` (translation or word list) and the database key `<key>:<path>`.
@@ -83,21 +83,21 @@ enum LyJob {
 }
 
 struct LyDone {
-    job: LyJob,
+    job: LyWriteJob,
     filed: bool,
 }
 
-fn ly_run_job(job: LyJob) -> LyDone {
+fn ly_run_job(job: LyWriteJob) -> LyDone {
     let filed = match &job {
-        LyJob::Lrc { path, text, .. } => ly_file_write(path, text),
-        LyJob::Side { path, ext, text, .. } => write_synced(&std::path::Path::new(path).with_extension(ext.as_str()), text),
+        LyWriteJob::Lrc { path, text, .. } => ly_file_write(path, text),
+        LyWriteJob::Side { path, ext, text, .. } => write_synced(&std::path::Path::new(path).with_extension(ext.as_str()), text),
     };
     LyDone { job, filed }
 }
 
 /// One thread that writes lyrics files in the order they were asked for. The app waits for it at exit (`Drop`).
 struct LyWriter {
-    tx: Option<std::sync::mpsc::Sender<LyJob>>,
+    tx: Option<std::sync::mpsc::Sender<LyWriteJob>>,
     rx: Receiver<LyDone>,
     thread: Option<std::thread::JoinHandle<()>>,
     pending: usize, // jobs sent whose answer has not been taken yet
@@ -106,7 +106,7 @@ struct LyWriter {
 impl LyWriter {
     /// Without the thread (it did not start) `ly_submit` writes on the caller's thread as before.
     fn new() -> Self {
-        let (jtx, jrx) = channel::<LyJob>();
+        let (jtx, jrx) = channel::<LyWriteJob>();
         let (dtx, drx) = channel::<LyDone>();
         let run = move || {
             while let Ok(job) = jrx.recv() {
@@ -161,7 +161,7 @@ impl App {
     }
 
     /// Sends a file write to the writer thread; its answer is applied by `ly_write_poll`.
-    fn ly_submit(&mut self, job: LyJob) {
+    fn ly_submit(&mut self, job: LyWriteJob) {
         let back = match self.lyw.tx.as_ref() {
             Some(tx) => tx.send(job).err().map(|e| e.0),
             None => Some(job),
@@ -204,7 +204,7 @@ impl App {
     /// A file write is done: database, flags, pane and the status line.
     fn ly_finish(&mut self, d: LyDone) {
         match d.job {
-            LyJob::Lrc { path, text, kind } => {
+            LyWriteJob::Lrc { path, text, kind } => {
                 self.ly_write_done(&path, &text, d.filed);
                 let file = std::path::Path::new(&path).with_extension("lrc");
                 let msg = if d.filed {
@@ -214,7 +214,7 @@ impl App {
                 };
                 self.say(&msg);
             }
-            LyJob::Side { path, key, text, .. } => {
+            LyWriteJob::Side { path, key, text, .. } => {
                 self.put(&format!("{key}:{path}"), if d.filed { "" } else { text.as_str() });
                 if self.ly.path.as_deref() == Some(path.as_str()) {
                     self.ly_reload(); // the pane may have read the old file before the write ended
@@ -236,7 +236,7 @@ impl App {
 
     /// Writes `<song>.lrc` on the writer thread (the app database when the folder is read-only); the status line comes when it ends.
     fn ly_store(&mut self, path: &str, text: &str, kind: &str) {
-        self.ly_submit(LyJob::Lrc { path: path.to_string(), text: text.to_string(), kind: kind.to_string() });
+        self.ly_submit(LyWriteJob::Lrc { path: path.to_string(), text: text.to_string(), kind: kind.to_string() });
     }
 
     /// Writes `<song>.tl.lrc` (the app database when the folder is read-only). Empty text removes the translation.
@@ -260,7 +260,7 @@ impl App {
             return gone;
         }
         // temp + flush + rename (R259) on the writer thread; the database copy is set when it ends
-        self.ly_submit(LyJob::Side { path: path.to_string(), ext: ext.to_string(), key: key.to_string(), text: tl.to_string() });
+        self.ly_submit(LyWriteJob::Side { path: path.to_string(), ext: ext.to_string(), key: key.to_string(), text: tl.to_string() });
         true
     }
 
