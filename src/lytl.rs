@@ -159,8 +159,10 @@ impl App {
         let mut gl_out = String::new();
         let (mut hit, mut gl_hit) = (0, 0);
         let mut same = 0;
+        let mut found = 0; // R341: lines the answer numbers, also those left empty on purpose (sounds, names, English lines)
         for (n, (i, orig)) in lines.iter().enumerate() {
             let Some((t, g)) = by.get(&(n + 1)) else { continue };
+            found += 1;
             let stamp = ly_tl_stamp(self.ly.doc.synced[*i].0);
             if !t.is_empty() {
                 if *t == orig.replace(['\r', '\n', '|'], " ").trim() {
@@ -174,19 +176,24 @@ impl App {
                 gl_hit += 1;
             }
         }
-        if hit * 2 < lines.len() {
-            return Err(format!("Only {hit} of {} lines found. Copy the whole answer of the LLM, with the line numbers", lines.len()));
+        if found * 2 < lines.len() {
+            return Err(format!("Only {found} of {} lines found. Copy the whole answer of the LLM, with the line numbers", lines.len()));
+        }
+        if hit == 0 && gl_hit == 0 {
+            return Err("The answer has no English lines and no word lists".to_string());
         }
         // R277: the clipboard still holds the lyrics copied for the LLM, not its answer
         if hit >= 3 && same * 10 >= hit * 9 {
             return Err("The pasted text is the lyrics themselves, not a translation. Copy the answer of the LLM first".to_string());
         }
-        self.ly_store_tl(&path, &out);
+        if hit > 0 {
+            self.ly_store_tl(&path, &out); // no English line at all (an English song): the translation that is there stays
+        }
         if gl_hit > 0 {
             self.ly_store_gl(&path, &gl_out);
         }
         self.ly_reload();
-        if !self.ly.tl_on {
+        if hit > 0 && !self.ly.tl_on {
             self.ly.tl_on = true; // the lines would not show otherwise
             self.put("lytr", "1");
         }
@@ -201,6 +208,7 @@ impl App {
     fn ly_tl_report(&mut self, r: Result<(usize, usize), String>) {
         match r {
             Ok((n, 0)) => self.say(&format!("Translation saved: {n} lines")),
+            Ok((0, w)) => self.say(&format!("Word lists saved: {w} lines. The answer has no English lines")),
             Ok((n, w)) => self.say(&format!("Translation saved: {n} lines, word lists: {w} lines")),
             Err(m) => self.say(&m),
         }

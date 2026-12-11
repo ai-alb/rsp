@@ -136,7 +136,9 @@ impl App {
             }
             let n = self.q_rows();
             if n > 0 {
-                let i = self.cur.unwrap_or(0).min(n - 1);
+                // R340: while the queue is searched the rows are the hits, so the playing song's row is its place among them
+                let row = if self.q_search.trim().is_empty() { self.cur } else { self.cur.and_then(|c| self.q_hits.iter().position(|h| *h == c)) };
+                let i = row.unwrap_or(0).min(n - 1);
                 self.kb_focus(KB_QUEUE, i);
             } else {
                 self.kb = Some((KB_QUEUE, 0, None));
