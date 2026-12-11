@@ -22,7 +22,8 @@ impl App {
         // HTML: column centred, gap 14: cover (--aw = min(560, max(300, 50vh))), title block 51 (title 29 + 2 + sub 20), visualiser clamp(56, 12vh, 96)
         let vh = ctx.content_rect().height();
         let aw = 560.0f32.min(300.0f32.max(vh * 0.5));
-        let cvh = if portrait { (vh * 0.11).clamp(52.0, 96.0) } else { (vh * 0.12).clamp(56.0, 96.0) }; // kept free for the visualiser, so the cover sits where the HTML has it
+        // kept free for the visualiser, so the cover sits where the HTML has it; low CPU mode hides it and gives the height to the cover
+        let cvh = if self.low_cpu { 0.0 } else if portrait { (vh * 0.11).clamp(52.0, 96.0) } else { (vh * 0.12).clamp(56.0, 96.0) };
         // a long title wraps like the HTML (#title overflow-wrap:anywhere) and the block under it grows by the extra lines
         let (avail_w, avail_h) = (ui.available_width(), ui.available_height());
         // portrait: full-width cover, but never taller than what leaves room for the (wrapped) title and the whole visualiser above the bar
@@ -212,7 +213,7 @@ impl App {
     /// Visualiser under the title: draws the oscilloscope into `cr` and keeps repainting while it moves.
     fn np_viz(&mut self, ui: &mut egui::Ui, ctx: &egui::Context, cr: egui::Rect, ac: egui::Color32) {
         if self.low_cpu {
-            self.viz.flat(ui, cr, ac); // low CPU mode: flat line, no wave read, the 2 fps playback timer is enough
+            self.viz.reset(); // low CPU mode: visualiser hidden (zero height), no wave read, no repaint
             return;
         }
         let playing_now = self.engine.as_ref().is_some_and(|e| e.is_playing());

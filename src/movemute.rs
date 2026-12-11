@@ -71,7 +71,7 @@ impl App {
         self.low_cpu = !self.low_cpu;
         LOW_CPU.store(self.low_cpu, Relaxed);
         self.put("lowcpu", if self.low_cpu { "1" } else { "0" });
-        self.say(if self.low_cpu { "Low CPU mode on: no visualiser, straight seek bar, time updates twice a second" } else { "Low CPU mode off" });
+        self.say(if self.low_cpu { "Low CPU mode on: visualiser hidden, straight seek bar, time updates twice a second" } else { "Low CPU mode off" });
     }
 }
 

@@ -70,15 +70,11 @@ impl Viz {
     /// Like the HTML `viz()`, the state only advances when >= 20 ms have passed since the last step (about 33 ms at 60 Hz, dt = the elapsed time, max 80);
     /// frames in between repaint the same state. This matters for the swing: the main trace eases toward a jumpy target, so more and smaller steps
     /// (a 144 Hz screen) would average it out and make the wave much flatter than in the HTML.
-    /// Low CPU mode: the resting picture of `draw` (faint line, accent line on top) with no state steps and no repaint.
-    pub fn flat(&mut self, ui: &egui::Ui, rect: Rect, ac: Color32) {
-        let p = ui.painter_at(rect);
-        let my = rect.center().y;
+    /// Low CPU mode: the visualiser is hidden; its trace is cleared so it starts from rest when the mode is turned off.
+    pub fn reset(&mut self) {
         self.pts = [0.0; NP];
         self.pts2 = [0.0; NP];
         self.last_v = None;
-        p.line_segment([Pos2::new(rect.left(), my), Pos2::new(rect.right(), my)], Stroke::new(1.0, Color32::from_white_alpha(31)));
-        p.line_segment([Pos2::new(rect.left(), my), Pos2::new(rect.right(), my)], Stroke::new(2.0, ac));
     }
 
     pub fn draw(&mut self, ui: &egui::Ui, rect: Rect, playing: bool, wave: Option<&[f32]>, now_ms: f64, ac: Color32) -> bool {

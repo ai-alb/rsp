@@ -299,7 +299,7 @@ impl App {
                     if mitem(ui, Some("svg:img"), "Lyrics: word by word", self.ly.gl_on).tip("Show a small word = meaning list under each lyric line when the song has one (LLM copy / LLM paste in the lyrics pane)").clicked() {
                         self.ly_gl_toggle(ctx);
                     }
-                    if mitem(ui, Some("svg:img"), "Low CPU mode", self.low_cpu).tip("Flat visualiser line, straight seek bar, no equaliser on the playing row, time and seek handle update twice a second. Saves CPU while playing.").clicked() {
+                    if mitem(ui, Some("svg:img"), "Low CPU mode", self.low_cpu).tip("Hides the visualiser (the cover gets its space), straight seek bar, no equaliser on the playing row, time and seek handle update twice a second. Saves CPU while playing.").clicked() {
                         self.low_cpu_toggle();
                     }
                     if (!self.ly.doc.trans.is_empty() || !self.ly.doc.gloss.is_empty()) && mitem(ui, Some(ph::TRASH), "Lyrics: remove translation", false).tip("Delete the English lines and the word list of this song. The lyrics stay.").clicked() {
