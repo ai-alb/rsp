@@ -49,13 +49,12 @@ fn mhead(ui: &mut egui::Ui, text: &str) {
     let w = ui.available_width();
     let (rect, _) = ui.allocate_exact_size(egui::vec2(w, 26.0), egui::Sense::hover());
     let font = egui::FontId::new(11.5, egui::FontFamily::Name("semibold".into()));
-    let mut x = rect.left() + 12.0;
-    for ch in text.to_uppercase().chars() {
-        let g = ui.painter().layout_no_wrap(ch.to_string(), font.clone(), MUTED);
-        let (gw, gh) = (g.size().x, g.size().y);
-        ui.painter().galley(egui::pos2(x, rect.bottom() - 4.0 - gh), g, MUTED);
-        x += gw + 0.8;
-    }
+    // R285: one galley for the whole header (letter spacing .8), not one per letter every frame
+    let mut job = egui::text::LayoutJob::default();
+    job.append(&text.to_uppercase(), 0.0, egui::TextFormat { font_id: font, color: MUTED, extra_letter_spacing: 0.8, ..Default::default() });
+    let g = ui.painter().layout_job(job);
+    let gh = g.size().y;
+    ui.painter().galley(egui::pos2(rect.left() + 12.0, rect.bottom() - 4.0 - gh), g, MUTED);
 }
 
 /// Divider: 1 px #3e3e3e with 4 px above and below.
