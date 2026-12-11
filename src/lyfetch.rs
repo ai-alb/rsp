@@ -37,6 +37,8 @@ enum LyAsk {
     FindMany(Vec<String>, String), // `Find online` for many songs: paths, source name (R87)
     RemoveFolder(String), // Add music menu: the X of a library folder (R144)
     RemoveTl(String), // settings menu: drop the translation and word list of the showing song (R279)
+    NotoGet(Vec<usize>), // offer to download the Noto fonts `noto::FACES[i]` (`notoui.rs`)
+    NotoDone(String), // fonts saved in this folder: open it, the user installs them
 }
 
 fn ly_now_ms() -> i64 {
@@ -246,6 +248,8 @@ impl App {
             LyAsk::Many(t) => format!("Look up synced lyrics for {} songs on lrclib.net?\n\nIt runs in the background. Use the + menu item \u{201c}Stop fetching lyrics\u{201d} to stop it.", t.len()),
             LyAsk::FindMany(p, src) => format!("Look up {} songs on {src}?\n\nThe artist and title of every song are sent to that site, one request after another. It can take a while.", p.len()),
             LyAsk::RemoveFolder(f) => format!("Remove this folder from the library?\n\n{f}\n\nIts songs leave the library. The music files stay on disk. Adding the folder again reads it all once more."),
+            LyAsk::NotoGet(i) => format!("Download Noto fonts ({:.0} MB)?\n\nA song here has text in an Indian script. Windows draws some of these scripts badly (Malayalam). Noto Sans draws them right.\n\nIt downloads {} font files for Indian scripts, Chinese, Japanese and Korean from raw.githubusercontent.com (GitHub) and saves them in a folder. The app installs nothing. Cancel: never ask again.", crate::noto::mb(i), i.len()),
+            LyAsk::NotoDone(_) => "Noto fonts saved.\n\nThe folder opens now. Select all files, right-click, choose Install. Then restart rsmus.".to_string(),
             LyAsk::RemoveTl(p) => format!("Remove the translation of this song?\n\n{}\n\nThe English lines and the word list are deleted. The lyrics stay.", std::path::Path::new(p).file_name().map_or_else(|| p.clone(), |n| n.to_string_lossy().into_owned())),
         };
         let screen = ctx.content_rect();
@@ -285,7 +289,18 @@ impl App {
         }
         match (res, ask) {
             (None, ask) => self.ly_ask = Some(ask),
+            (Some(false), LyAsk::NotoGet(_)) => self.put("notoNo", "1"),
             (Some(false), _) => {}
+            (Some(true), LyAsk::NotoGet(i)) => self.noto_start(ctx, i),
+            (Some(true), LyAsk::NotoDone(p)) => {
+                #[cfg(windows)]
+                {
+                    use std::os::windows::process::CommandExt;
+                    let _ = std::process::Command::new("explorer").raw_arg(format!("\"{p}\"")).spawn();
+                }
+                #[cfg(not(windows))]
+                let _ = std::process::Command::new("xdg-open").arg(&p).spawn();
+            }
             (Some(true), LyAsk::Consent(l)) => {
                 self.put("lrcOkBulk", "1");
                 self.ly_pick_todo(ctx, l);

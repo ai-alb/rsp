@@ -170,13 +170,15 @@ fn setup_fonts(ctx: &egui::Context) {
     const WEIGHTS: [(&str, &str); 3] = [("segoe", "segoeui.ttf"), ("segoe-semibold", "seguisb.ttf"), ("segoe-bold", "segoeuib.ttf")];
     // CJK, Indic (Nirmala UI: .ttc on Windows 11, .ttf on Windows 10), symbols, emoji (black outlines); the first file of each entry that exists
     const FALLBACKS: [&[&str]; 8] = [&["msyh.ttc"], &["YuGothR.ttc"], &["malgun.ttf"], &["msjh.ttc"], &["simsun.ttc"], &["Nirmala.ttc", "Nirmala.ttf"], &["seguisym.ttf"], &["seguiemj.ttf"]];
-    let (w_bytes, f_bytes, face_bytes): (Vec<Option<Vec<u8>>>, Vec<Option<Vec<u8>>>, Vec<Option<Vec<u8>>>) = std::thread::scope(|sc| {
+    let (w_bytes, f_bytes, face_bytes, noto_bytes): (Vec<Option<Vec<u8>>>, Vec<Option<Vec<u8>>>, Vec<Option<Vec<u8>>>, Vec<Option<Vec<u8>>>) = std::thread::scope(|sc| {
         let dir = &dir;
         let w: Vec<_> = WEIGHTS.iter().map(|(_, file)| sc.spawn(move || std::fs::read(dir.join(file)).ok())).collect();
         let f: Vec<_> = FALLBACKS.iter().map(|files| sc.spawn(move || files.iter().find_map(|f| std::fs::read(dir.join(f)).ok()))).collect();
         let fc: Vec<_> = crate::lyrics::FACES.iter().map(|(_, files)| sc.spawn(move || files.iter().find_map(|f| std::fs::read(dir.join(f)).ok()))).collect();
         let join = |v: Vec<std::thread::ScopedJoinHandle<Option<Vec<u8>>>>| -> Vec<Option<Vec<u8>>> { v.into_iter().map(|h| h.join().ok().flatten()).collect() };
-        (join(w), join(f), join(fc))
+        // Noto files the user installed in Windows (`noto.rs`): found ones come before the Windows fallbacks
+        let nt: Vec<_> = crate::noto::FACES.iter().map(|f| sc.spawn(move || crate::noto::read_installed(f.file))).collect();
+        (join(w), join(f), join(fc), join(nt))
     });
     let mut weights: Vec<(&str, &str)> = vec![];
     for ((key, file), bytes) in WEIGHTS.into_iter().zip(w_bytes) {
@@ -192,9 +194,9 @@ fn setup_fonts(ctx: &egui::Context) {
         }
     }
     let mut fallbacks: Vec<String> = vec![];
-    for (i, bytes) in f_bytes.into_iter().enumerate() {
+    let keyed = noto_bytes.into_iter().enumerate().map(|(i, b)| (format!("noto{i}"), b)).chain(f_bytes.into_iter().enumerate().map(|(i, b)| (format!("sys{i}"), b)));
+    for (key, bytes) in keyed {
         if let Some(bytes) = bytes {
-            let key = format!("sys{i}");
             fd.font_data.insert(key.clone(), Arc::new(egui::FontData::from_owned(bytes)));
             for fam in [egui::FontFamily::Proportional, egui::FontFamily::Monospace] {
                 if let Some(v) = fd.families.get_mut(&fam) {

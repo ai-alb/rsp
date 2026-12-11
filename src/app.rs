@@ -328,6 +328,8 @@ pub struct App {
     tf: Option<TagFind>,             // "Find tags online" dialog (tag editor)
     tlp: Option<TlPick>,             // "English tags" list: approve translated titles / albums, then write them
     ly_ask: Option<LyAsk>,           // its consent / confirm box
+    noto_asked: bool,                // the Noto fonts offer was shown in this run (`notoui.rs`)
+    noto_rx: Option<Receiver<Result<std::path::PathBuf, String>>>, // the Noto download running on a worker
     ly_sc: crate::scroll::Scroller,
     ed_sc: crate::scroll::Scroller, // wheel engine of the lyrics editor box (HTML wheelHandler(edt))
     q_sel_mode: bool,                         // queue select mode (HTML qSelMode)
@@ -421,6 +423,7 @@ include!("lypick.rs");
 include!("lyedit.rs");
 include!("lyfetch.rs");
 include!("lytl.rs");
+include!("notoui.rs");
 include!("dialogs.rs");
 include!("libload.rs");
 include!("view.rs");
@@ -488,6 +491,7 @@ impl eframe::App for App {
         }
         self.ly_job_poll(ctx);
         self.ly_poll(ctx);
+        self.noto_poll(ctx);
         self.ly_tl_watch(ctx);
         self.queue_drop_poll(ctx);
         self.dialog_poll(ctx);

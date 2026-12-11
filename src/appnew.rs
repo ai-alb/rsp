@@ -167,6 +167,8 @@ impl App {
             tf: None,
             tlp: None,
             ly_ask: None,
+            noto_asked: false,
+            noto_rx: None,
             ly_sc: crate::scroll::Scroller::new(),
             ed_sc: crate::scroll::Scroller::new(),
             q_sel_mode: false,

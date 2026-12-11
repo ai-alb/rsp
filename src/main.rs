@@ -3,6 +3,7 @@
 #![allow(deprecated)]
 
 mod lyrics;
+mod noto;
 mod lysearch;
 mod mxm2;
 mod prio;

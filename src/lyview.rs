@@ -69,6 +69,9 @@ impl App {
         let path = self.ly_song();
         if path != self.ly.path.as_deref() {
             self.ly.path = path.map(str::to_string);
+            if self.cur.and_then(|i| self.queue.get(i)).is_some_and(|s| crate::noto::needed([s.title.as_str(), s.artist.as_str(), s.album.as_str()])) {
+                self.noto_ask(); // the song's own tags are in an Indian script
+            }
             self.ly.over = None; // a choice made in auto-hide mode is for one song
             self.ly.doc = Default::default();
             self.ly_fade_reset();
@@ -136,6 +139,7 @@ impl App {
                 crate::lyrics::attach_gl(&mut d, &gl);
             }
             self.ly.doc = d;
+            self.noto_doc();
             self.ly_fade_reset();
         } else if let Some(p) = self.ly.path.clone() {
             // a translation the song's folder could not take is kept in the app database (`ly_store_tl`)
@@ -171,6 +175,7 @@ impl App {
                         crate::lyrics::attach_gl(&mut d, &gl);
                     }
                     self.ly.doc = d;
+                    self.noto_doc();
                     self.ly_fade_reset();
                     ctx.request_repaint();
                 }
