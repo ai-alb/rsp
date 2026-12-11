@@ -619,6 +619,15 @@ impl eframe::App for App {
             if Keymap::is(pk, Act::Names) {
                 self.toggle_name_mode();
             }
+            if Keymap::is(pk, Act::LowCpu) {
+                self.low_cpu_toggle();
+            }
+            if Keymap::is(pk, Act::LyrTl) {
+                self.ly_tl_toggle(ctx);
+            }
+            if Keymap::is(pk, Act::LyrGl) {
+                self.ly_gl_toggle(ctx);
+            }
         }
     }
 

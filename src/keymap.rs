@@ -93,7 +93,7 @@ pub fn reserved(k: Key) -> bool {
     matches!(k, Key::Escape | Key::Enter | Key::Slash | Key::Tab)
 }
 
-pub const N: usize = 23;
+pub const N: usize = 26;
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Act {
@@ -120,6 +120,9 @@ pub enum Act {
     Compact,
     Rescan,
     Close,
+    LowCpu,
+    LyrTl,
+    LyrGl,
 }
 
 pub const ALL: [Act; N] = [
@@ -146,6 +149,9 @@ pub const ALL: [Act; N] = [
     Act::Compact,
     Act::Rescan,
     Act::Close,
+    Act::LowCpu,
+    Act::LyrTl,
+    Act::LyrGl,
 ];
 
 impl Act {
@@ -174,6 +180,9 @@ impl Act {
             Act::Compact => "compact",
             Act::Rescan => "rescan",
             Act::Close => "close",
+            Act::LowCpu => "lowcpu",
+            Act::LyrTl => "lyrtl",
+            Act::LyrGl => "lyrgl",
         }
     }
 
@@ -202,6 +211,9 @@ impl Act {
             Act::Compact => "Compact mode (symbols)",
             Act::Rescan => "Quick rescan of the library",
             Act::Close => "Close / drop the selection",
+            Act::LowCpu => "Low CPU mode on / off",
+            Act::LyrTl => "Lyrics: English translation on / off",
+            Act::LyrGl => "Lyrics: word by word on / off",
         }
     }
 
@@ -231,6 +243,7 @@ impl Act {
             Act::Compact => one(Bind::k(Key::C)),
             Act::Rescan => one(Bind::k(Key::U)),
             Act::Close => one(Bind::k(Key::Q)),
+            Act::LowCpu | Act::LyrTl | Act::LyrGl => [None, None], // no default key (user 2026-12-11): set one in the `?` list
         }
     }
 }

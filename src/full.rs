@@ -212,7 +212,7 @@ impl App {
         }
         type Sec = (&'static str, &'static [It]);
         const LEFT: [Sec; 2] = [
-            ("Playback", &[It::A(Act::Play), It::A(Act::Next), It::A(Act::Prev), It::F("Wheel over player", "Volume in 1 % steps"), It::F("Ctrl + wheel", "Volume in 5 % steps"), It::A(Act::LyrPrev), It::A(Act::LyrNext)]),
+            ("Playback", &[It::A(Act::Play), It::A(Act::Next), It::A(Act::Prev), It::F("Wheel over player", "Volume in 1 % steps"), It::F("Ctrl + wheel", "Volume in 5 % steps"), It::A(Act::LyrPrev), It::A(Act::LyrNext), It::A(Act::LyrTl), It::A(Act::LyrGl)]),
             ("Queue pane", &[It::A(Act::Pane), It::F("Drag grip", "Rearrange a song"), It::A(Act::Remove), It::F("Right-click", "Song menu")]),
         ];
         const RIGHT: [Sec; 2] = [
@@ -239,7 +239,7 @@ impl App {
                     It::A(Act::Rescan),
                 ],
             ),
-            ("General", &[It::A(Act::Close), It::F("Esc", "Close / drop the selection"), It::F("?", "This list"), It::F("Ctrl  + / -", "Text size"), It::F("Ctrl  0", "Text size 100 %")]),
+            ("General", &[It::A(Act::Close), It::A(Act::LowCpu), It::F("Esc", "Close / drop the selection"), It::F("?", "This list"), It::F("Ctrl  + / -", "Text size"), It::F("Ctrl  0", "Text size 100 %")]),
         ];
         let sr = ctx.content_rect();
         egui::Area::new(egui::Id::new("kbh_back")).order(egui::Order::Foreground).fixed_pos(sr.min).show(ctx, |ui| {
