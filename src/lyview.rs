@@ -54,7 +54,7 @@ fn ly_slider(ui: &mut egui::Ui, w: f32, label: &str, shown: &str, v: &mut i32, l
 }
 
 /// The .lrc read in flight (song path, receiver): the file lives on the music drive, which may be busy with the song itself.
-static LY_RX: std::sync::Mutex<Option<(String, Receiver<(String, String)>)>> = std::sync::Mutex::new(None);
+static LY_RX: std::sync::Mutex<Option<(String, Receiver<(String, String, String)>)>> = std::sync::Mutex::new(None);
 
 /// Context for the wake of the `.lrc` read worker (R280). Set by `ly_poll`, which runs every frame before `ly_sync` starts a read.
 static LY_CTX: std::sync::OnceLock<egui::Context> = std::sync::OnceLock::new();
@@ -132,16 +132,20 @@ impl App {
             if let Some(tl) = self.ly.path.as_deref().and_then(|p| db::get_setting(&self.db, &format!("tlrc:{p}"))).filter(|t| !t.is_empty()) {
                 crate::lyrics::attach(&mut d, &tl);
             }
+            if let Some(gl) = self.ly.path.as_deref().and_then(|p| db::get_setting(&self.db, &format!("glrc:{p}"))).filter(|t| !t.is_empty()) {
+                crate::lyrics::attach_gl(&mut d, &gl);
+            }
             self.ly.doc = d;
             self.ly_fade_reset();
         } else if let Some(p) = self.ly.path.clone() {
             // a translation the song's folder could not take is kept in the app database (`ly_store_tl`)
             let tdb = db::get_setting(&self.db, &format!("tlrc:{p}"));
+            let gdb = db::get_setting(&self.db, &format!("glrc:{p}"));
             let (tx, rx) = channel();
             *LY_RX.lock().unwrap() = Some((p.clone(), rx));
             let wake = LY_CTX.get().cloned();
             std::thread::spawn(move || {
-                let _ = tx.send((crate::lyrics::read_text(&p, None), crate::lyrics::read_tl(&p, tdb)));
+                let _ = tx.send((crate::lyrics::read_text(&p, None), crate::lyrics::read_tl(&p, tdb), crate::lyrics::read_gl(&p, gdb)));
                 if let Some(c) = wake {
                     rp(&c); // the pane shows the lines at once, no timer in `ly_poll` needed
                 }
@@ -157,11 +161,14 @@ impl App {
         LY_CTX.get_or_init(|| ctx.clone());
         let Some((p, rx)) = LY_RX.lock().unwrap().take() else { return };
         match rx.try_recv() {
-            Ok((text, tl)) => {
+            Ok((text, tl, gl)) => {
                 if self.ly.path.as_deref() == Some(p.as_str()) {
                     let mut d = crate::lyrics::parse(&text);
                     if !tl.is_empty() {
                         crate::lyrics::attach(&mut d, &tl);
+                    }
+                    if !gl.is_empty() {
+                        crate::lyrics::attach_gl(&mut d, &gl);
                     }
                     self.ly.doc = d;
                     self.ly_fade_reset();
@@ -310,6 +317,17 @@ impl App {
             job.append(text, 0.0, egui::TextFormat { font_id: tfont.clone(), color: egui::Color32::WHITE, line_height: Some(tsize * st.spacing as f32 / 100.0), valign: egui::Align::Center, ..Default::default() });
             ui.painter().layout_job(job)
         };
+        // word list under the translation (smaller, same switch rules with `gl_on` / `doc.gloss`)
+        let gsize = size * 0.5;
+        let gfont = egui::FontId::new(gsize, egui::FontFamily::Name(st.family().into()));
+        let gline = |text: &str| {
+            let mut job = egui::text::LayoutJob::default();
+            job.wrap.max_width = wrap;
+            job.halign = halign;
+            job.append(text, 0.0, egui::TextFormat { font_id: gfont.clone(), color: egui::Color32::WHITE, line_height: Some(gsize * st.spacing as f32 / 100.0), valign: egui::Align::Center, ..Default::default() });
+            ui.painter().layout_job(job)
+        };
+        let mut ggal: Vec<Option<std::sync::Arc<egui::Galley>>> = vec![];
         let mut tgal: Vec<Option<std::sync::Arc<egui::Galley>>> = vec![];
         let mut y = pad;
         let rows: Vec<_> = texts
@@ -323,7 +341,12 @@ impl App {
                 if let Some(tg) = &tg {
                     h += tg.size().y + 0.1 * size;
                 }
+                let gg = if self.ly.gl_on && synced { self.ly.doc.gloss.get(i).filter(|s| !s.is_empty()).map(|s| gline(s)) } else { None };
+                if let Some(gg) = &gg {
+                    h += gg.size().y + 0.1 * size;
+                }
                 tgal.push(tg);
+                ggal.push(gg);
                 y += h;
                 (g, top, h)
             })
@@ -408,8 +431,13 @@ impl App {
                         if seen {
                             moving |= m;
                             ui.painter().galley_with_override_text_color(egui::pos2(anchor_x, r.top() + 0.35 * size), g.clone(), egui::Color32::from_white_alpha((o * 255.0).round() as u8));
+                            let mut gy = r.top() + 0.35 * size + g.size().y + 0.1 * size;
                             if let Some(Some(tg)) = tgal.get(i) {
-                                ui.painter().galley_with_override_text_color(egui::pos2(anchor_x, r.top() + 0.35 * size + g.size().y + 0.1 * size), tg.clone(), egui::Color32::from_white_alpha((o * 190.0).round() as u8));
+                                ui.painter().galley_with_override_text_color(egui::pos2(anchor_x, gy), tg.clone(), egui::Color32::from_white_alpha((o * 190.0).round() as u8));
+                                gy += tg.size().y + 0.1 * size;
+                            }
+                            if let Some(Some(gg)) = ggal.get(i) {
+                                ui.painter().galley_with_override_text_color(egui::pos2(anchor_x, gy), gg.clone(), egui::Color32::from_white_alpha((o * 150.0).round() as u8));
                             }
                         }
                     }
@@ -504,16 +532,16 @@ impl App {
             self.ly.set_open = !self.ly.set_open;
         }
         self.ly.aa_btn = r;
-        // left of Aa: LLM translation. Copy puts the lyrics with a prompt on the clipboard, Paste saves the answer as `<song>.tl.lrc` (Ctrl+V does the same)
+        // left of Aa: LLM translation + word list. Copy puts the lyrics with a prompt on the clipboard, Paste saves the answer as `<song>.tl.lrc` and `<song>.gl.lrc` (Ctrl+V does the same)
         if has_song && !self.ly.doc.synced.is_empty() {
             let (ct, pt) = ("LLM copy", "LLM paste");
             let (cw, pw) = if compact { (34.0, 34.0) } else { (ly_word_w(&host, ct), ly_word_w(&host, pt)) };
             let pr = egui::Rect::from_min_size(egui::pos2(aa_right - d - 8.0 - pw, top), egui::vec2(pw, d));
             let cr = egui::Rect::from_min_size(egui::pos2(aa_right - d - 8.0 - pw - 8.0 - cw, top), egui::vec2(cw, d));
-            if ly_pill(host, "lcopy", cr, compact.then_some("copy"), (!compact).then_some(ct), egui::Color32::from_black_alpha(89), egui::Color32::WHITE, "LLM copy: the lyrics with a prompt for an LLM. Paste them into the LLM, copy its answer, then click LLM paste (or press Ctrl+V)").clicked() {
+            if ly_pill(host, "lcopy", cr, compact.then_some("copy"), (!compact).then_some(ct), egui::Color32::from_black_alpha(89), egui::Color32::WHITE, "LLM copy: the lyrics with a prompt for an LLM (English line and word = meaning list for every lyric line). Paste them into the LLM, copy its answer, then click LLM paste (or press Ctrl+V)").clicked() {
                 self.ly_tl_copy(&ctx);
             }
-            if ly_pill(host, "lpaste", pr, compact.then_some("paste"), (!compact).then_some(pt), egui::Color32::from_black_alpha(89), egui::Color32::WHITE, "LLM paste: save the answer of the LLM from the clipboard as the English line under each lyric line").clicked() {
+            if ly_pill(host, "lpaste", pr, compact.then_some("paste"), (!compact).then_some(pt), egui::Color32::from_black_alpha(89), egui::Color32::WHITE, "LLM paste: save the answer of the LLM from the clipboard as the English line and the word list under each lyric line").clicked() {
                 self.ly_tl_paste_ask(&ctx);
             }
         }

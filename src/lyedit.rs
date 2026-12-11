@@ -126,8 +126,18 @@ impl App {
     /// Writes `<song>.tl.lrc` (the app database when the folder is read-only). Empty text removes the translation.
     /// Returns false when the file of a translation to remove could not be deleted (it comes back on the next load).
     fn ly_store_tl(&mut self, path: &str, tl: &str) -> bool {
-        let file = std::path::Path::new(path).with_extension("tl.lrc");
-        let key = format!("tlrc:{path}");
+        self.ly_store_side(path, "tl.lrc", "tlrc", tl)
+    }
+
+    /// Writes `<song>.gl.lrc` (the app database when the folder is read-only). Empty text removes the word list.
+    fn ly_store_gl(&mut self, path: &str, gl: &str) -> bool {
+        self.ly_store_side(path, "gl.lrc", "glrc", gl)
+    }
+
+    /// `ly_store_tl` / `ly_store_gl`: the side file `<song>.<ext>` and its database copy `<key>:<path>`.
+    fn ly_store_side(&mut self, path: &str, ext: &str, key: &str, tl: &str) -> bool {
+        let file = std::path::Path::new(path).with_extension(ext);
+        let key = format!("{key}:{path}");
         if tl.is_empty() {
             let gone = !file.exists() || std::fs::remove_file(&file).is_ok();
             self.put(&key, "");
@@ -141,6 +151,7 @@ impl App {
     /// Blank text in the editor = no lyrics any more (HTML saveEd): the .lrc file and the database copy go.
     fn ly_remove(&mut self, path: &str) {
         let tl_gone = self.ly_store_tl(path, "");
+        let gl_gone = self.ly_store_gl(path, "");
         let file = std::path::Path::new(path).with_extension("lrc");
         let gone = !file.exists() || std::fs::remove_file(&file).is_ok();
         self.put(&format!("lrc:{path}"), "");
@@ -149,7 +160,7 @@ impl App {
             self.ly_flag(path, false);
         }
         self.ly_refresh(path);
-        self.say(if gone && tl_gone { "Lyrics removed" } else { "Could not delete a lyrics file (read-only folder?)" });
+        self.say(if gone && tl_gone && gl_gone { "Lyrics removed" } else { "Could not delete a lyrics file (read-only folder?)" });
     }
 
     /// The song's lyrics flag (library rows, " \u{b7} lyrics" in the second line) in the database and in memory.

@@ -290,6 +290,9 @@ impl App {
                     if mitem(ui, Some("svg:img"), "Lyrics: English translation", self.ly.tl_on).tip("Show a small English line under each lyric line when the song has a translation (LLM copy / LLM paste in the lyrics pane)").clicked() {
                         self.ly_tl_toggle(ctx);
                     }
+                    if mitem(ui, Some("svg:img"), "Lyrics: word by word", self.ly.gl_on).tip("Show a small word = meaning list under each lyric line when the song has one (LLM copy / LLM paste in the lyrics pane)").clicked() {
+                        self.ly_gl_toggle(ctx);
+                    }
                     if mitem(ui, Some(ph::TRASH), "Rebuild database", false).tip("Forget all stored tags and covers and read every file again").clicked() && idle {
                         self.start_scan(ctx, true);
                     }

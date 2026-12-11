@@ -26,8 +26,9 @@ impl App {
             let (a, pth) = (synced.clone(), s.path.clone());
             let dbv = self.ly_db_copy(&s.path); // a newer `.lrc` file beats the database copy
             let (t, tdb) = (has_tl.clone(), db::get_setting(&self.db, &format!("tlrc:{}", s.path)));
+            let gdb = db::get_setting(&self.db, &format!("glrc:{}", s.path));
             std::thread::spawn(move || {
-                t.store(!crate::lyrics::read_tl(&pth, tdb).is_empty(), std::sync::atomic::Ordering::Relaxed);
+                t.store(!crate::lyrics::read_tl(&pth, tdb).is_empty() || !crate::lyrics::read_gl(&pth, gdb).is_empty(), std::sync::atomic::Ordering::Relaxed);
                 let has = !crate::lyrics::parse(&crate::lyrics::read_text(&pth, dbv)).synced.is_empty();
                 a.store(if has { 2 } else { 1 }, std::sync::atomic::Ordering::Relaxed);
             });
@@ -93,6 +94,7 @@ impl App {
         let kind = if syn.is_empty() { "Lyrics (not synced)" } else { "Synced lyrics" };
         // the old translation belongs to the old lyrics (its lines would not match): removed before `ly_store` refreshes the pane
         self.ly_store_tl(&p.path, "");
+        self.ly_store_gl(&p.path, "");
         self.ly_store(&p.path, &text, kind);
         true
     }
@@ -500,7 +502,7 @@ fn lyp_foot(b: &mut egui::Ui, bx: egui::Rect, foot_top: f32, p: &LyPick, sel_can
     let mut parts: Vec<String> = vec![];
     if let Some(c) = sel_cand {
         if list && has && c.has_text {
-            let tl = if p.has_tl.load(std::sync::atomic::Ordering::Relaxed) { " and removes their translation" } else { "" };
+            let tl = if p.has_tl.load(std::sync::atomic::Ordering::Relaxed) { " and removes their translation or word list" } else { "" };
             parts.push(format!("This song already has lyrics; saving replaces them{tl}."));
         }
     }

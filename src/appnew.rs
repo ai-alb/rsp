@@ -230,6 +230,7 @@ impl App {
         let style = db::get_setting(&app.db, "lyset").map(|v| crate::lyrics::Style::parse(&v)).unwrap_or_default();
         app.ly = crate::lyrics::State::new(db::get_setting(&app.db, "pane").as_deref() == Some("lyrics"), style);
         app.ly.tl_on = db::get_setting(&app.db, "lytr").as_deref() != Some("0");
+        app.ly.gl_on = db::get_setting(&app.db, "lygl").as_deref() != Some("0");
         app.reload_songs();
         app.restore_queue();
         if app.engine.is_none() && app.engine_lost.is_none() {

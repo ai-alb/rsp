@@ -1,9 +1,10 @@
 // Lyrics translation by an LLM: "LLM copy" puts the lyrics with a prompt on the clipboard, the answer comes back with
-// "LLM paste" or Ctrl+V and is saved as `<song>.tl.lrc` (same times as the lyric lines). Included in app.rs.
+// "LLM paste" or Ctrl+V and is saved as `<song>.tl.lrc` (English lines) and `<song>.gl.lrc` (word = meaning lists), same times
+// as the lyric lines. One answer line: `number | English line || word = meaning ; word = meaning`. Included in app.rs.
 
 /// The prompt that goes before the numbered lyric lines. `n` = number of lines, `song` = "title by artist" or empty.
 fn ly_tl_prompt(n: usize, song: &str) -> String {
-    let mut p = String::from("You translate song lyrics into English for a listener who follows along line by line.\n");
+    let mut p = String::from("You translate song lyrics into English and explain every word, for a listener who follows along line by line and learns the language.\n");
     if !song.is_empty() {
         p.push_str(&format!("Song: {song}\n"));
     }
@@ -11,13 +12,14 @@ fn ly_tl_prompt(n: usize, song: &str) -> String {
         "Below are {n} lyric lines, each as `number | original line`. The language may be Korean, Japanese, Chinese or another one, and may change from line to line.\n\n\
 Rules:\n\
 - Answer with exactly {n} lines, numbered 1 to {n}, same numbers, same order. Never merge, split, skip or reorder lines.\n\
-- Format of every answer line: number | English line\n\
+- Format of every answer line: number | English line || word = meaning ; word = meaning ; word = meaning\n\
 - Translate meaning and feeling, not word by word. Natural English a native speaker would accept as lyrics. Keep tone, slang, imagery. Do not censor or soften.\n\
 - Read all lines first and use the whole song as context: who speaks, to whom, tense, pronouns. A sentence that runs over several lines: each line gets its own part that still reads well alone.\n\
 - A phrase that repeats (chorus) gets the same English every time.\n\
 - Idioms: give the meaning, not the literal words. Names of people and places stay as they are.\n\
-- Leave the text empty (for example `7 |`) for a line that is only sounds (la la, oh, yeah) or only a name, and for a line that is already fully English. A mixed line gets one full English line.\n\
-- No notes, no explanation, no intro, no outro, no romanization. Never use the character | inside the English text.\n\
+- After `||` list the words of the original line, in the order of the line, one `word = meaning` pair for each, separated by ` ; `. Write each word as it stands in the line (original script, no romanization). Particles and endings stay with their word. The meaning is what that word means in this line, in one to three English words, for example `눈물이 = tears` or `食べた = ate`. The same word gets the same meaning every time.\n\
+- Leave the whole text empty (for example `7 |`, no `||`) for a line that is only sounds (la la, oh, yeah) or only a name, and for a line that is already fully English. A mixed line gets one full English line and pairs for its non-English words.\n\
+- No notes, no explanation, no intro, no outro, no romanization. Never use the characters | or ; inside the English text, a word or a meaning (use a comma instead).\n\
 - Put the whole answer in one code block, so it can be copied as is.\n\n"
     ));
     p
@@ -71,7 +73,8 @@ fn ly_tl_marks(l: &str) -> Vec<usize> {
             while k < b.len() && matches!(b[k], b' ' | b'\t' | b'*') {
                 k += 1;
             }
-            if j - i <= 4 && k < b.len() && b[k] == b'|' {
+            // `||` is the divider between the English line and the word list, not the mark of a new answer line
+            if j - i <= 4 && k < b.len() && b[k] == b'|' && b.get(k + 1) != Some(&b'|') {
                 v.push(i);
             }
             i = j;
@@ -131,9 +134,10 @@ impl App {
         ctx.send_viewport_cmd(egui::ViewportCommand::RequestPaste);
     }
 
-    /// Saves pasted LLM text as the translation of the showing song. Returns the number of translated lines. At least half of the
-    /// lines must be found by their numbers, else nothing is written.
-    fn ly_tl_apply(&mut self, text: &str) -> Result<usize, String> {
+    /// Saves pasted LLM text as the translation and the word lists of the showing song. Returns the number of translated lines and of
+    /// lines with a word list. At least half of the lines must be found by their numbers, else nothing is written. A word list that
+    /// is missing leaves the translation as the only result (an answer of an older prompt).
+    fn ly_tl_apply(&mut self, text: &str) -> Result<(usize, usize), String> {
         let Some(path) = self.ly.path.clone() else { return Err("No song".to_string()) };
         let lines = self.ly_tl_lines();
         if lines.is_empty() {
@@ -145,20 +149,29 @@ impl App {
                 return Err("These lyrics are not the ones that were copied. Press LLM copy again for this song".to_string());
             }
         }
-        let mut by: std::collections::HashMap<usize, String> = std::collections::HashMap::new();
+        let mut by: std::collections::HashMap<usize, (String, String)> = std::collections::HashMap::new();
         for (n, t) in ly_tl_parse(text) {
-            by.insert(n, t); // a chat copy holds the question first and the answer after it: the last text of a number wins (R277)
+            // `English line || word = meaning ; ...`; a chat copy holds the question first and the answer after it: the last text of a number wins (R277)
+            let (en, gl) = t.split_once("||").map_or((t.as_str(), ""), |(a, b)| (a, b));
+            by.insert(n, (en.trim().trim_end_matches('|').trim().to_string(), gl.trim().trim_start_matches('|').trim().to_string()));
         }
         let mut out = String::new();
-        let mut hit = 0;
+        let mut gl_out = String::new();
+        let (mut hit, mut gl_hit) = (0, 0);
         let mut same = 0;
         for (n, (i, orig)) in lines.iter().enumerate() {
-            if let Some(t) = by.get(&(n + 1)).filter(|t| !t.is_empty()) {
+            let Some((t, g)) = by.get(&(n + 1)) else { continue };
+            let stamp = ly_tl_stamp(self.ly.doc.synced[*i].0);
+            if !t.is_empty() {
                 if *t == orig.replace(['\r', '\n', '|'], " ").trim() {
                     same += 1;
                 }
-                out.push_str(&format!("[{}]{}\n", ly_tl_stamp(self.ly.doc.synced[*i].0), t));
+                out.push_str(&format!("[{stamp}]{t}\n"));
                 hit += 1;
+            }
+            if g.contains('=') {
+                gl_out.push_str(&format!("[{stamp}]{g}\n"));
+                gl_hit += 1;
             }
         }
         if hit * 2 < lines.len() {
@@ -169,12 +182,28 @@ impl App {
             return Err("The pasted text is the lyrics themselves, not a translation. Copy the answer of the LLM first".to_string());
         }
         self.ly_store_tl(&path, &out);
+        if gl_hit > 0 {
+            self.ly_store_gl(&path, &gl_out);
+        }
         self.ly_reload();
         if !self.ly.tl_on {
             self.ly.tl_on = true; // the lines would not show otherwise
             self.put("lytr", "1");
         }
-        Ok(hit)
+        if gl_hit > 0 && !self.ly.gl_on {
+            self.ly.gl_on = true;
+            self.put("lygl", "1");
+        }
+        Ok((hit, gl_hit))
+    }
+
+    /// The message after `ly_tl_apply`.
+    fn ly_tl_report(&mut self, r: Result<(usize, usize), String>) {
+        match r {
+            Ok((n, 0)) => self.say(&format!("Translation saved: {n} lines")),
+            Ok((n, w)) => self.say(&format!("Translation saved: {n} lines, word lists: {w} lines")),
+            Err(m) => self.say(&m),
+        }
     }
 
     /// Once per frame: the answer asked by `LLM paste`, or a Ctrl+V of an LLM answer while the lyrics show.
@@ -186,10 +215,7 @@ impl App {
                     self.ly.tl_wait = None;
                     ctx.input_mut(|i| i.events.retain(|e| !matches!(e, egui::Event::Paste(_))));
                     let r = self.ly_tl_apply(&text);
-                    match r {
-                        Ok(n) => self.say(&format!("Translation saved: {n} lines")),
-                        Err(m) => self.say(&m),
-                    }
+                    self.ly_tl_report(r);
                 }
                 None if t0.elapsed() > Duration::from_secs(2) => {
                     self.ly.tl_wait = None;
@@ -211,10 +237,16 @@ impl App {
             return;
         }
         ctx.input_mut(|i| i.events.retain(|e| !matches!(e, egui::Event::Paste(_))));
-        match self.ly_tl_apply(&text) {
-            Ok(n) => self.say(&format!("Translation saved: {n} lines")),
-            Err(m) => self.say(&m),
-        }
+        let r = self.ly_tl_apply(&text);
+        self.ly_tl_report(r);
+    }
+
+    /// Menu: the word list under each lyric line on / off.
+    fn ly_gl_toggle(&mut self, ctx: &egui::Context) {
+        self.ly.gl_on = !self.ly.gl_on;
+        self.put("lygl", if self.ly.gl_on { "1" } else { "0" });
+        self.say(if self.ly.gl_on { "Lyrics: word list under each line on" } else { "Lyrics: word list under each line off" });
+        ctx.request_repaint();
     }
 
     /// Menu: the English line under each lyric line on / off.

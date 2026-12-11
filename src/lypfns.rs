@@ -47,7 +47,7 @@ struct LyPick {
     to_sel: bool,
     modal: Option<LyModal>,
     synced: Arc<std::sync::atomic::AtomicU8>, // 0 = not known yet, 1 = no synced lyrics on disk / db, 2 = has; filled by a worker at open
-    has_tl: Arc<std::sync::atomic::AtomicBool>, // a saved translation exists; same worker as `synced`
+    has_tl: Arc<std::sync::atomic::AtomicBool>, // a saved translation or word list exists; same worker as `synced`
     has_file: bool, // song has lyrics (scan flag or database copy), read once at open: no disk call per frame
 }
 

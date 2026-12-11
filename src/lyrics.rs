@@ -9,6 +9,8 @@ pub struct Doc {
     pub plain: Vec<String>,
     /// Translation of each synced line (same index, empty = none). Filled by `attach` from `<song>.tl.lrc`.
     pub trans: Vec<String>,
+    /// Word list of each synced line (same index, empty = none), shown as `word = meaning  ·  word = meaning`. Filled by `attach_gl` from `<song>.gl.lrc`.
+    pub gloss: Vec<String>,
 }
 
 impl Doc {
@@ -114,7 +116,7 @@ pub fn parse(text: &str) -> Doc {
     }
     synced.sort_by(|a, b| a.0.total_cmp(&b.0));
     let plain = if synced.is_empty() && !text.trim().is_empty() { text.lines().map(str::to_string).collect() } else { vec![] };
-    Doc { synced, plain, trans: vec![] }
+    Doc { synced, plain, trans: vec![], gloss: vec![] }
 }
 
 /// `ar:`, `ti:`, `offset:` ... : a bracket that holds LRC metadata (known keys only), not lyric text (`[Chorus: x2]` stays).
@@ -126,11 +128,12 @@ fn is_meta_tag(inner: &str) -> bool {
     }
 }
 
-/// Lines of a translation file (`parse` format) matched to the synced lines of `doc` by time (nearest within 0.6 s).
-pub fn attach(doc: &mut Doc, tl: &str) {
+/// Lines of a side file (translation, word list; `parse` format) matched to the synced lines of `doc` by time (nearest within 0.6 s).
+/// `None` when no line matches.
+fn match_lines(doc: &Doc, tl: &str) -> Option<Vec<String>> {
     let t = parse(tl);
     if doc.synced.is_empty() || t.synced.is_empty() {
-        return;
+        return None;
     }
     let mut out = vec![String::new(); doc.synced.len()];
     let mut any = false;
@@ -145,8 +148,24 @@ pub fn attach(doc: &mut Doc, tl: &str) {
             }
         }
     }
-    if any {
+    any.then_some(out)
+}
+
+/// The translation lines of `tl` (`<song>.tl.lrc`) matched to the synced lines of `doc`.
+pub fn attach(doc: &mut Doc, tl: &str) {
+    if let Some(out) = match_lines(doc, tl) {
         doc.trans = out;
+    }
+}
+
+/// The word lists of `gl` (`<song>.gl.lrc`) matched to the synced lines of `doc`. `word = meaning ; word = meaning` is kept shown as
+/// `word = meaning  ·  word = meaning` (made here once, not in every frame).
+pub fn attach_gl(doc: &mut Doc, gl: &str) {
+    if let Some(mut out) = match_lines(doc, gl) {
+        for s in &mut out {
+            *s = s.split(';').map(str::trim).filter(|p| !p.is_empty()).collect::<Vec<_>>().join("  \u{b7}  ");
+        }
+        doc.gloss = out;
     }
 }
 
@@ -165,6 +184,14 @@ pub fn read_tl(song: &str, db: Option<String>) -> String {
         return t;
     }
     read_file(&Path::new(song).with_extension("tl.lrc"))
+}
+
+/// The word list kept next to the song (`<song>.gl.lrc`), or the copy in the app database.
+pub fn read_gl(song: &str, db: Option<String>) -> String {
+    if let Some(t) = db.filter(|t| !t.is_empty()) {
+        return t;
+    }
+    read_file(&Path::new(song).with_extension("gl.lrc"))
 }
 
 /// Most bytes read from one .lrc file (a real lyrics file is a few KB; a wrong file must not fill memory).
@@ -345,6 +372,7 @@ pub struct State {
     pub tl_on: bool,                  // English line under each lyric line that has one in `doc.trans` (menu, setting `lytr`)
     pub tl_wait: Option<std::time::Instant>, // `LLM paste` asked the clipboard, the answer arrives as a paste event
     pub tl_src: Option<(String, u64)>, // song path + hash of its lines at the last `LLM copy`: a paste for other lyrics is refused (R278)
+    pub gl_on: bool,                  // word list under each lyric line that has one in `doc.gloss` (menu, setting `lygl`)
 }
 
 impl State {
@@ -376,6 +404,7 @@ impl State {
             tl_on: true,
             tl_wait: None,
             tl_src: None,
+            gl_on: true,
         }
     }
 }
