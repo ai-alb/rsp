@@ -267,11 +267,11 @@ impl App {
         let nb = if self.q_sel_mode { 6.0 } else if n > 0 { 2.0 } else { 0.0 }; // header buttons
         let hp = ui.painter().with_clip_rect(egui::Rect::from_min_max(egui::pos2(left_x, row.top()), egui::pos2(right_x - nb * 40.0, row.bottom())));
         let mut sel_on = false;
-        let mut x = left_x;
-        for ch in head.chars() {
-            let g = hp.text(egui::pos2(x, row.center().y), egui::Align2::LEFT_CENTER, ch.to_string(), egui::FontId::proportional(12.0), MUTED);
-            x += g.width() + 12.0 * 0.07;
-        }
+        // one galley for the whole title (letter spacing .07em), not one per letter every frame
+        let mut job = egui::text::LayoutJob::default();
+        job.append(&head, 0.0, egui::TextFormat { font_id: egui::FontId::proportional(12.0), color: MUTED, extra_letter_spacing: 12.0 * 0.07, ..Default::default() });
+        let g = hp.layout_job(job);
+        hp.galley(egui::pos2(left_x, row.center().y - g.size().y / 2.0), g, MUTED);
         if self.q_sel_mode {
             // select mode (HTML paintUh): All / None, Playlist, Remove, Done
             let k = self.q_sel.len();
@@ -338,11 +338,19 @@ impl App {
         if n > 0 && !self.q_sel_mode {
             // lengths that are not known yet count as 0 and add a "+"
             let dur_of = |s: &Arc<Song>| (s.dur as f64).max(0.0);
-            let plus = if self.queue.iter().any(|s| s.dur as f64 <= 0.0) { "+" } else { "" };
-            let total: f64 = self.queue.iter().map(dur_of).sum();
+            // one pass over the queue: total, sum after the playing song, any unknown length
+            let (mut total, mut after, mut unknown) = (0.0f64, 0.0f64, false);
+            for (i, s) in self.queue.iter().enumerate() {
+                let d = dur_of(s);
+                total += d;
+                unknown |= s.dur as f64 <= 0.0;
+                if self.cur.is_some_and(|c| i > c) {
+                    after += d;
+                }
+            }
+            let plus = if unknown { "+" } else { "" };
             let left = match self.cur {
                 Some(c) => {
-                    let after: f64 = self.queue.iter().skip(c + 1).map(dur_of).sum();
                     let played = self.engine.as_ref().map_or(0.0, |e| e.position());
                     after + self.queue.get(c).map_or(0.0, |s| (dur_of(s) - played).max(0.0))
                 }

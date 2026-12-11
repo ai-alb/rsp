@@ -284,9 +284,10 @@ impl App {
                 act = 1;
             }
             x += svw + 8.0;
+            const IDS: [&str; 3] = ["lyed_b0", "lyed_b1", "lyed_b2"];
             for (i, (label, w)) in ["Stamp line", "Download .lrc", "Cancel"].iter().zip(widths).enumerate() {
                 let rr = egui::Rect::from_min_size(egui::pos2(x, top_btn + 0.5), egui::vec2(w, 30.0));
-                let resp = lyp_pill(ui, &format!("lyed_b{i}"), rr, label, false, 12.8, true);
+                let resp = lyp_pill(ui, IDS[i], rr, label, false, 12.8, true);
                 if i == 0 {
                     resp.clone().tip("Ctrl+Enter");
                 }

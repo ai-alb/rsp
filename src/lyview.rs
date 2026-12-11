@@ -296,7 +296,8 @@ impl App {
         let synced = !self.ly.doc.synced.is_empty();
 
         // lay every line out: (galley, top in the content, height)
-        let font = egui::FontId::new(size, egui::FontFamily::Name(st.family().into()));
+        let family = egui::FontFamily::Name(st.family().into()); // built once, shared by the three fonts
+        let font = egui::FontId::new(size, family.clone());
         let line = |text: &str| {
             let mut job = egui::text::LayoutJob::default();
             job.wrap.max_width = wrap;
@@ -311,7 +312,7 @@ impl App {
         };
         // translation under each line (small, when the switch is on and `<song>.tl.lrc` has a line for it)
         let tsize = size * 0.62;
-        let tfont = egui::FontId::new(tsize, egui::FontFamily::Name(st.family().into()));
+        let tfont = egui::FontId::new(tsize, family.clone());
         let tline = |text: &str| {
             let mut job = egui::text::LayoutJob::default();
             job.wrap.max_width = wrap;
@@ -321,7 +322,7 @@ impl App {
         };
         // word list under the translation (smaller, same switch rules with `gl_on` / `doc.gloss`)
         let gsize = size * 0.5;
-        let gfont = egui::FontId::new(gsize, egui::FontFamily::Name(st.family().into()));
+        let gfont = egui::FontId::new(gsize, family);
         let gline = |text: &str| {
             let mut job = egui::text::LayoutJob::default();
             job.wrap.max_width = wrap;

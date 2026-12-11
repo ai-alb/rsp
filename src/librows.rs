@@ -204,13 +204,13 @@ impl App {
         // HTML rbBtn: every folder row (not album / artist / genre groups) has a rescan button, padding-right 78
         let has_rb = !grouped_tab;
         let pad = if has_rb { 78.0 } else { 44.0 };
-        let name = f.name.clone();
-        let sub = f.sub.clone();
+        let name = &f.name;
+        let sub = &f.sub;
         // HTML groupRow: the name and the album's artist are highlighted, the song count is not
         let sub_hl = if grouped_tab && tab_now == Tab::Albums { sub.find(" \u{b7} ").unwrap_or(0) } else { 0 };
         // HTML folder row: "N songs · hl(parent)": the parent folder's name is highlighted too
         let (sub_from, sub_hl) = if !grouped_tab { sub.find(" - ").map_or((0, 0), |i| (i + 3, sub.len())) } else { (0, sub_hl) };
-        row_draw_p(ui, rect, 8.0, 68.0, &name, &sub, on, true, art.as_ref(), pad, &hterms, sub_from, sub_hl);
+        row_draw_p(ui, rect, 8.0, 68.0, name, sub, on, true, art.as_ref(), pad, &hterms, sub_from, sub_hl);
         if hov {
             row_play_overlay(ui, rect, 8.0, on && audio_on);
         }
