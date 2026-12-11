@@ -29,7 +29,7 @@ impl SeekWave {
             self.amp = goal;
         }
         if run {
-            self.ph += dt * 0.007;
+            self.ph = (self.ph + dt * 0.007) % std::f32::consts::TAU; // wrapped: a large f32 steps too coarsely
         }
         let animating = run || self.amp != goal;
         if !animating {

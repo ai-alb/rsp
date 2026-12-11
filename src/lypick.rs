@@ -21,10 +21,13 @@ impl App {
         let q = crate::lysearch::query_of(&title, &s.artist);
         // R152: the song's own lyrics are read on a worker, never on the UI thread at Save
         let synced = Arc::new(std::sync::atomic::AtomicU8::new(0));
+        let has_tl = Arc::new(std::sync::atomic::AtomicBool::new(false));
         {
             let (a, pth) = (synced.clone(), s.path.clone());
             let dbv = db::get_setting(&self.db, &format!("lrc:{}", s.path));
+            let (t, tdb) = (has_tl.clone(), db::get_setting(&self.db, &format!("tlrc:{}", s.path)));
             std::thread::spawn(move || {
+                t.store(!crate::lyrics::read_tl(&pth, tdb).is_empty(), std::sync::atomic::Ordering::Relaxed);
                 let has = !crate::lyrics::parse(&crate::lyrics::read_text(&pth, dbv)).synced.is_empty();
                 a.store(if has { 2 } else { 1 }, std::sync::atomic::Ordering::Relaxed);
             });
@@ -52,6 +55,7 @@ impl App {
             to_sel: false,
             modal: None,
             synced,
+            has_tl,
             has_file: self.ly_has(&s),
         };
         if db::get_setting(&self.db, "lrcOk").as_deref() == Some("1") {
@@ -496,7 +500,8 @@ fn lyp_foot(b: &mut egui::Ui, bx: egui::Rect, foot_top: f32, p: &LyPick, sel_can
     let mut parts: Vec<String> = vec![];
     if let Some(c) = sel_cand {
         if list && has && c.has_text {
-            parts.push("This song already has lyrics; saving replaces them.".into());
+            let tl = if p.has_tl.load(std::sync::atomic::Ordering::Relaxed) { " and removes their translation" } else { "" };
+            parts.push(format!("This song already has lyrics; saving replaces them{tl}."));
         }
     }
     if !p.note.is_empty() {

@@ -11,7 +11,7 @@ struct QActs {
     next: Option<usize>,
     det: Option<String>, // "Song details" menu item: path of the song
     ly: Vec<Arc<Song>>,
-    locs: Vec<(u8, String)>, // 1 = show in Directory tab, 2 = add to queue, 3 = open file location
+    locs: Vec<(u8, String)>, // 1 = show in Directory tab, 3 = open file location
     tog: Vec<(u8, String)>, // 0 = pin, 1 = favourite
     toggle: Option<(usize, bool)>, // select mode: row clicked (index, shift held)
     selhere: Option<usize>,
@@ -574,10 +574,6 @@ impl App {
             a.next = Some(i);
             ui.close();
         }
-        if mitem(ui, Some(ph::QUEUE), "Add to queue", false).clicked() {
-            a.locs.push((2, s.path.clone()));
-            ui.close();
-        }
         if mitem(ui, Some(ph::LIST_PLUS), "Add to playlist\u{2026}", false).clicked() {
             a.pl.push((vec![s.clone()], menu_at(ui), false));
             ui.close();
@@ -649,13 +645,7 @@ impl App {
             self.details_open(&p);
         }
         for (k, p) in q_locs {
-            if k == 2 {
-                if let Some(s) = self.queue.iter().find(|s| s.path == p).cloned() {
-                    self.queue_add_many(vec![s]);
-                }
-            } else {
-                self.loc_action(ctx, k, &p);
-            }
+            self.loc_action(ctx, k, &p);
         }
         if let Some((j, range)) = q_toggle {
             self.q_toggle(j, range);
