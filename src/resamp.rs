@@ -63,7 +63,10 @@ impl Resampler {
                 r.scratch = vec![[0.0; 2]; a.output_frames_max()];
                 r.rs = Some(a);
             }
-            Err(e) => eprintln!("resampler: {e}"), // cannot happen for sane rates; the song then plays unconverted
+            // R304: cannot happen. rubato 5.1 `new_sinc` only fails for a ratio that is not finite or <= 0, a relative ratio < 1 or a
+            // chunk size of 0 (`validate_ratios`); `src` and `dst` are > 0 above, the other two are constants. Pass-through would play
+            // at the output rate (wrong speed), so a new failure reason after a rubato update must be handled, not ignored.
+            Err(e) => eprintln!("resampler: {e}"),
         }
         r
     }

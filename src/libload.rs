@@ -21,9 +21,11 @@ impl App {
         // existing library is seeded with each file's modified time so the order means something.
         let first_run = added.is_empty();
         let now = Self::now_ms();
-        let new_added: Vec<(String, i64)> = songs.iter().filter(|s| !added.contains_key(&s.path)).map(|s| (s.path.clone(), if first_run && s.mtime > 0 { s.mtime } else { now })).collect();
-        if !new_added.is_empty() {
-            db::put_added_many(c, &new_added);
+        let mut new_added: Vec<(String, i64)> = songs.iter().filter(|s| !added.contains_key(&s.path)).map(|s| (s.path.clone(), if first_run && s.mtime > 0 { s.mtime } else { now })).collect();
+        // R251: when the write fails the rows stay out of `self.added` too, so the next build computes and writes them again
+        // (memory and database never disagree; a failed first run is still a first run)
+        if !new_added.is_empty() && db::put_added_many(c, &new_added).is_err() {
+            new_added.clear();
         }
         let mut seen = std::collections::HashSet::new();
         let art_items: Vec<(String, String, i64)> = songs

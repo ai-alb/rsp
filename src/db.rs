@@ -271,12 +271,13 @@ pub fn load_added(c: &Connection) -> HashMap<String, i64> {
     st.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)?))).map(|it| it.flatten().collect()).unwrap_or_default()
 }
 
-pub fn put_added_many(c: &Connection, items: &[(String, i64)]) {
-    let Ok(tx) = c.unchecked_transaction() else { return };
+/// Writes the "first seen" times in one transaction: all rows or none (an error rolls back).
+pub fn put_added_many(c: &Connection, items: &[(String, i64)]) -> rusqlite::Result<()> {
+    let tx = c.unchecked_transaction()?;
     for (p, t) in items {
-        let _ = tx.execute("INSERT OR IGNORE INTO added(path,t) VALUES(?1,?2)", params![p, t]);
+        tx.execute("INSERT OR IGNORE INTO added(path,t) VALUES(?1,?2)", params![p, t])?;
     }
-    let _ = tx.commit();
+    tx.commit()
 }
 
 pub fn load_stats(c: &Connection) -> HashMap<String, (u32, i64)> {
