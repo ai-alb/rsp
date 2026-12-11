@@ -218,6 +218,7 @@ struct LibJob {
 pub struct App {
     art: ArtCache,
     db: Connection,
+    qsave: QueueSaver, // queue, current song and position are written through this one only (order kept)
     engine: Option<Engine>,
     engine_err: String,
     engine_lost: Option<(f64, bool)>, // output device failed: position and playing state to resume with on the new Engine

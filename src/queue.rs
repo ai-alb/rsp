@@ -1,4 +1,56 @@
 // Queue: add, remove, move, sort, save and restore (methods of `App`, moved out of app.rs in v1.9zk, no change).
+/// Writes the queue settings on its own thread, in order, as soon as they come (R302: ~300 KB per write at 3000 songs,
+/// and a WAL checkpoint now and then, off the UI thread). Dropping it (app exit) waits for the writes still queued.
+#[derive(Default)]
+struct QueueSaver {
+    tx: Option<std::sync::mpsc::Sender<(&'static str, String)>>,
+    thread: Option<std::thread::JoinHandle<()>>,
+}
+
+impl QueueSaver {
+    /// Without a second database connection or a thread, `put` writes on the caller's connection as before.
+    fn new() -> Self {
+        let Ok(c) = db::open() else { return Self::default() };
+        let (tx, rx) = channel::<(&'static str, String)>();
+        let run = move || {
+            while let Ok(first) = rx.recv() {
+                // while a write waits (database busy), newer values replace older ones of the same key
+                let mut batch = vec![first];
+                for (k, v) in rx.try_iter() {
+                    batch.retain(|(old, _)| *old != k);
+                    batch.push((k, v));
+                }
+                for (k, v) in batch {
+                    db::set_setting(&c, k, &v);
+                }
+            }
+        };
+        match std::thread::Builder::new().name("queue-save".into()).spawn(run) {
+            Ok(t) => Self { tx: Some(tx), thread: Some(t) },
+            Err(_) => Self::default(),
+        }
+    }
+
+    fn put(&self, fallback: &Connection, k: &'static str, v: String) {
+        let unsent = match &self.tx {
+            Some(tx) => tx.send((k, v)).err().map(|e| e.0),
+            None => Some((k, v)),
+        };
+        if let Some((k, v)) = unsent {
+            db::set_setting(fallback, k, &v);
+        }
+    }
+}
+
+impl Drop for QueueSaver {
+    fn drop(&mut self) {
+        self.tx = None; // ends the thread's loop once the queued writes are done
+        if let Some(t) = self.thread.take() {
+            let _ = t.join();
+        }
+    }
+}
+
 impl App {
     /// HTML playNext: a song is never in the queue twice (copies are lifted and put right after the playing song);
     /// the playing song itself stays where it is; with an empty queue the songs just start playing.
@@ -166,18 +218,18 @@ impl App {
 
     fn save_queue(&self) {
         let paths: Vec<&str> = self.queue.iter().map(|s| s.path.as_str()).collect();
-        self.put("queue", &paths.join("\n"));
+        self.qsave.put(&self.db, "queue", paths.join("\n"));
         self.save_cur();
     }
 
     fn save_cur(&self) {
         let p = self.cur.and_then(|c| self.queue.get(c)).map(|s| s.path.as_str()).unwrap_or("");
-        self.put("queue_cur", p);
+        self.qsave.put(&self.db, "queue_cur", p.to_string());
     }
 
     fn save_pos(&self) {
         if let (Some(e), Some(_)) = (&self.engine, self.cur) {
-            self.put("queue_pos", &e.position().to_string());
+            self.qsave.put(&self.db, "queue_pos", e.position().to_string());
         }
     }
 

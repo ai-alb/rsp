@@ -60,6 +60,7 @@ impl App {
             art: ArtCache::new(&cc.egui_ctx),
             folders: db::folders(&db),
             db,
+            qsave: QueueSaver::new(),
             engine,
             engine_err,
             engine_lost: None,

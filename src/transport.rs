@@ -98,7 +98,7 @@ impl App {
             self.last_set = false;
             self.seeking = None;
             self.save_cur();
-            self.put("queue_pos", "0");
+            self.qsave.put(&self.db, "queue_pos", "0".to_string());
         }
     }
 
