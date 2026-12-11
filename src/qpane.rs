@@ -423,7 +423,11 @@ impl App {
                 q_want = Some((c as f32 * row_h - (self.q_view_h - row_h) / 2.0).clamp(0.0, max_off));
                 self.q_center = false;
             } else if self.q_center {
-                rp(ui.ctx());
+                if self.q_view_h > 0.0 {
+                    rp(ui.ctx()); // a drag is on: next frame decides
+                } else {
+                    rp_after(ui.ctx(), std::time::Duration::from_millis(100)); // pane has no height yet (first frame, tiny window): no frame loop
+                }
             }
         } else if !filtering {
             self.q_prev = None;

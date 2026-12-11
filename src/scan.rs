@@ -363,7 +363,11 @@ pub fn run(folders: Vec<String>, force: bool, tx: Sender<Msg>) {
             abuf.clear();
         }
     });
-    let _ = tx.send(Msg::Status(format!("Read {total} of {total}")));
+    // a reader thread that could not start leaves files unread: say so instead of "read N"
+    if seen < total {
+        errs.push(format!("{} files were not read (reader threads did not start or stopped early)", total - seen));
+    }
+    let _ = tx.send(Msg::Status(format!("Read {seen} of {total}")));
     // a `.lrc` added or removed outside the app does not change the song's date: refresh the flag of every song that was not re-read
     let reread: HashSet<&str> = todo.iter().map(|f| f.path.as_str()).collect();
     let flags = db::lrc_flags(&c);
@@ -383,7 +387,7 @@ pub fn run(folders: Vec<String>, force: bool, tx: Sender<Msg>) {
         errs.push(format!("could not remove {} songs: {e}", gone.len()));
     }
     let nerr = bad.len() + errs.len();
-    let note = format!("listed {}, read {total}{}", found.len(), if nerr > 0 { format!(", {nerr} errors") } else { String::new() });
+    let note = format!("listed {}, read {seen}{}", found.len(), if nerr > 0 { format!(", {nerr} errors") } else { String::new() });
     let _ = tx.send(Msg::Done { added, removed, note });
 }
 

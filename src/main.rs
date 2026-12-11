@@ -115,5 +115,14 @@ fn main() -> eframe::Result {
         }
     }
     let opts = eframe::NativeOptions { viewport: vb, wgpu_options: wgpu_cfg, ..Default::default() };
-    eframe::run_native("rsmus", opts, Box::new(|cc| Ok(Box::new(app::App::new(cc)))))
+    let res = eframe::run_native("rsmus", opts, Box::new(|cc| Ok(Box::new(app::App::new(cc)))));
+    // no console: without a message the app would just vanish when the window or the graphics device cannot be created
+    if let Err(e) = &res {
+        rfd::MessageDialog::new()
+            .set_level(rfd::MessageLevel::Error)
+            .set_title("rsmus")
+            .set_description(format!("The window cannot be opened.\n\n{e}\n\nUpdate the graphics driver, or set WGPU_BACKEND=vulkan and start again."))
+            .show();
+    }
+    res
 }
