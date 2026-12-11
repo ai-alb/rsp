@@ -4,12 +4,12 @@ impl App {
         if let Some(p) = self.back_focus.take() {
             // Back / H: the folder just left gets the focus (the HTML only restores the scroll; user wants the focus on it)
             if let Some(i) = self.rows.iter().position(|r| matches!(r, Row::Folder(f) if f.path == p)) {
-                let top = i as f32 * 64.0;
+                let top = i as f32 * LIST_ROW_H;
                 let off = self.lib_req.unwrap_or(self.lib_off);
                 if top < off {
                     self.lib_req = Some(top);
-                } else if top + 64.0 > off + self.lib_view_h {
-                    self.lib_req = Some(top + 64.0 - self.lib_view_h);
+                } else if top + LIST_ROW_H > off + self.lib_view_h {
+                    self.lib_req = Some(top + LIST_ROW_H - self.lib_view_h);
                 }
                 self.kb = Some((KB_LIB, i, self.kb_key(KB_LIB)));
             }
@@ -32,7 +32,7 @@ impl App {
     fn hl_tick(&mut self, ctx: &egui::Context, now: f64) {
         if let Some(p) = self.show_path.take() {
             if let Some(ri) = self.rows.iter().position(|r| matches!(r, Row::Song(si) if self.songs[*si].path == p)) {
-                self.lib_req = Some((ri as f32 * 64.0 - (self.lib_view_h - 64.0) / 2.0).max(0.0));
+                self.lib_req = Some((ri as f32 * LIST_ROW_H - (self.lib_view_h - LIST_ROW_H) / 2.0).max(0.0));
                 self.hl = Some((p, now));
             }
         }

@@ -58,12 +58,21 @@ struct TagEd {
     addable: Vec<(ItemKey, String)>,
     add_open: bool,
     add_filter: String,
+    pick: Option<TagPick>,
     save: Option<Receiver<TagDone>>,
     msg: Option<String>,
     paste_wait: Option<Instant>,    // many songs: "LLM paste" asked the clipboard, the text arrives as a paste event
 }
 
 include!("tagfns.rs");
+
+/// The rows of the "Add item..." picker, with what they were built from.
+struct TagPick {
+    q: String,
+    listed: Vec<ItemKey>,
+    addable: usize,
+    rows: Vec<(ItemKey, String)>,
+}
 
 /// What was clicked in the tag editor this frame, applied after the draw.
 #[derive(Default)]
@@ -177,22 +186,27 @@ fn taged_picker(b: &mut egui::Ui, e: &mut TagEd, gr: egui::Rect, o: &mut TagOut)
     let mut lb = b.new_child(egui::UiBuilder::new().max_rect(lr));
     lb.set_clip_rect(lr);
     let q = e.add_filter.trim().to_lowercase();
-    let cands: Vec<(ItemKey, String)> = e
-        .addable
-        .iter()
-        .filter(|(k, _)| !crate::tagedit::BASIC.contains(k) && !e.extras.iter().any(|x| x.key == *k))
-        .map(|(k, l)| (*k, tag_nice(l)))
-        .filter(|(_, l)| q.is_empty() || l.to_lowercase().contains(&q))
-        .collect();
+    let fresh = e.pick.as_ref().is_some_and(|p| p.q == q && p.addable == e.addable.len() && p.listed.iter().eq(e.extras.iter().map(|x| &x.key)));
+    if !fresh {
+        let rows = e
+            .addable
+            .iter()
+            .filter(|(k, _)| !crate::tagedit::BASIC.contains(k) && !e.extras.iter().any(|x| x.key == *k))
+            .map(|(k, l)| (*k, tag_nice(l)))
+            .filter(|(_, l)| q.is_empty() || l.to_lowercase().contains(&q))
+            .collect();
+        e.pick = Some(TagPick { q, listed: e.extras.iter().map(|x| x.key).collect(), addable: e.addable.len(), rows });
+    }
+    let Some(p) = &e.pick else { return };
+    let cands = &p.rows;
     egui::ScrollArea::vertical().id_salt("taged_pick_sc").auto_shrink([false, false]).show(&mut lb, |ui| {
         let w = ui.available_width();
         if cands.is_empty() {
             ui.label(egui::RichText::new("No item names match.").color(MUTED).size(12.5));
         }
-        for (i, (k, l)) in cands.iter().enumerate() {
+        for (k, l) in cands {
             let (r, resp) = ui.allocate_exact_size(egui::vec2(w, 28.0), egui::Sense::click());
             let resp = resp.on_hover_cursor(egui::CursorIcon::PointingHand);
-            let _ = i;
             if resp.hovered() {
                 ui.painter().rect_filled(r, 4.0, LYP_HOVER);
             }
@@ -383,6 +397,7 @@ impl App {
             addable: Vec::new(),
             add_open: false,
             add_filter: String::new(),
+            pick: None,
             save: None,
             msg: None,
             paste_wait: None,

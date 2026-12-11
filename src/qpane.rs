@@ -62,7 +62,7 @@ impl App {
         let q_changed = self.q_search_row(ui, n);
         ui.add_space(6.0);
 
-        let row_h = 64.0;
+        let row_h = LIST_ROW_H;
         let qn = self.queue.len();
         // while searching, the list shows the matches only (no dragging); the cache is redone when the text or the queue changes
         let filtering = !self.q_search.trim().is_empty();

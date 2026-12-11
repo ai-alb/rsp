@@ -17,17 +17,14 @@ struct NavState {
 }
 
 impl App {
-    fn kb_key(&self, pane: u8) -> String {
-        if pane == KB_LIB {
-            format!("{}|{}", self.nav_gen, self.search) + self.tab.key()
-        } else {
-            String::new()
-        }
+    fn kb_key(&self, pane: u8) -> Option<KbList> {
+        (pane == KB_LIB).then(|| (self.nav_gen, self.search.clone(), self.tab.key()))
     }
 
     /// The focused row of a pane (None when the list has changed since).
     fn kb_row(&self, pane: u8) -> Option<usize> {
-        self.kb.as_ref().filter(|k| k.0 == pane && (pane != KB_LIB || k.2 == self.kb_key(pane))).map(|k| k.1)
+        let same = |l: &KbList| l.0 == self.nav_gen && l.1 == self.search && l.2 == self.tab.key();
+        self.kb.as_ref().filter(|k| k.0 == pane && (pane != KB_LIB || k.2.as_ref().is_some_and(same))).map(|k| k.1)
     }
 
     fn q_rows(&self) -> usize {
@@ -49,11 +46,11 @@ impl App {
     /// Focus row `i` of the library / queue and scroll it into view.
     fn kb_focus(&mut self, pane: u8, i: usize) {
         let (off, view) = if pane == KB_QUEUE { (self.q_off, self.q_view_h) } else { (self.lib_off, self.lib_view_h) };
-        let top = i as f32 * 64.0;
+        let top = i as f32 * LIST_ROW_H;
         let want = if top < off {
             Some(top)
-        } else if top + 64.0 > off + view {
-            Some(top + 64.0 - view)
+        } else if top + LIST_ROW_H > off + view {
+            Some(top + LIST_ROW_H - view)
         } else {
             None
         };
@@ -103,7 +100,7 @@ impl App {
             }
             None => {
                 let off = if pane == KB_QUEUE { self.q_off } else { self.lib_off };
-                ((off / 64.0).ceil() as usize).min(n - 1) // nothing selected yet: the first row in view
+                ((off / LIST_ROW_H).ceil() as usize).min(n - 1) // nothing selected yet: the first row in view
             }
         };
         // Full search headings are not rows
@@ -130,7 +127,7 @@ impl App {
     /// Focus a pane on a sensible row: the playing song, else the first row in view.
     fn kb_to(&mut self, pane: u8) {
         if pane == KB_NP {
-            self.kb = Some((KB_NP, 0, String::new()));
+            self.kb = Some((KB_NP, 0, None));
             self.pview = 1;
         } else if pane == KB_QUEUE {
             self.pview = 2;
@@ -142,7 +139,7 @@ impl App {
                 let i = self.cur.unwrap_or(0).min(n - 1);
                 self.kb_focus(KB_QUEUE, i);
             } else {
-                self.kb = Some((KB_QUEUE, 0, String::new()));
+                self.kb = Some((KB_QUEUE, 0, None));
             }
         } else {
             self.pview = 0;
@@ -151,7 +148,7 @@ impl App {
                 let cur = self.cur.and_then(|c| self.queue.get(c)).map(|s| s.path.clone());
                 let i = cur
                     .and_then(|p| self.rows.iter().position(|r| matches!(r, Row::Song(si) if self.songs[*si].path == p)))
-                    .unwrap_or_else(|| ((self.lib_off / 64.0).ceil() as usize).min(n - 1));
+                    .unwrap_or_else(|| ((self.lib_off / LIST_ROW_H).ceil() as usize).min(n - 1));
                 self.kb_focus(KB_LIB, i);
             } else {
                 self.kb = Some((KB_LIB, 0, self.kb_key(KB_LIB)));
@@ -195,7 +192,7 @@ impl App {
         }
         let hover = ctx.input(|i| i.pointer.hover_pos()).filter(|p| self.lib_list.contains(*p));
         if let Some(p) = hover {
-            let i = ((p.y - self.lib_list.top() + self.lib_off) / 64.0).floor().max(0.0) as usize;
+            let i = ((p.y - self.lib_list.top() + self.lib_off) / LIST_ROW_H).floor().max(0.0) as usize;
             if self.open_row(i) {
                 return;
             }

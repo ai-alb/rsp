@@ -46,18 +46,19 @@ impl App {
             Some(Row::Folder(f)) => az_fold(&f.name),
             Some(Row::Song(si)) => {
                 let s = &self.songs[*si];
-                let stem = file_stem(&s.path);
-                let t = if self.tab == Tab::Songs {
+                // borrowed: `az_build` asks for every row
+                let stem = || Path::new(&s.path).file_stem().map(|n| n.to_string_lossy()).unwrap_or_default();
+                let t: std::borrow::Cow<str> = if self.tab == Tab::Songs {
                     match self.sorts[0].0 {
-                        QSort::Title => if s.title.is_empty() { stem } else { s.title.clone() },
-                        QSort::Artist => s.artist.clone(),
-                        QSort::Album => s.album.clone(),
-                        QSort::Genre => s.genre.clone(),
-                        QSort::Folder => self.sdir[*si].clone(),
-                        _ => stem,
+                        QSort::Title => if s.title.is_empty() { stem() } else { s.title.as_str().into() },
+                        QSort::Artist => s.artist.as_str().into(),
+                        QSort::Album => s.album.as_str().into(),
+                        QSort::Genre => s.genre.as_str().into(),
+                        QSort::Folder => self.sdir[*si].as_str().into(),
+                        _ => stem(),
                     }
                 } else {
-                    stem
+                    stem()
                 };
                 az_fold(&t)
             }
@@ -102,7 +103,7 @@ impl App {
                 let l = (k..AZ_N).find(|&j| self.az_first[j] >= 0).or_else(|| (0..k).rev().find(|&j| self.az_first[j] >= 0));
                 if let Some(l) = l {
                     self.az_cur = l;
-                    self.lib_req = Some(self.az_first[l] as f32 * 64.0);
+                    self.lib_req = Some(self.az_first[l] as f32 * LIST_ROW_H);
                 }
             }
             self.az_until = now + 0.9;
@@ -114,7 +115,7 @@ impl App {
             }
             if (off - self.az_last_off).abs() > 0.5 && !self.rows.is_empty() {
                 // scrolling: the letter of the first row in view pops up
-                let ri = ((off / 64.0).floor().max(0.0) as usize).min(self.rows.len() - 1);
+                let ri = ((off / LIST_ROW_H).floor().max(0.0) as usize).min(self.rows.len() - 1);
                 self.az_cur = self.az_letter(ri);
                 self.az_until = now + 0.9;
                 self.az_bub_until = now + 0.9;

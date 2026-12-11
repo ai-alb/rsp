@@ -169,6 +169,12 @@ struct FolderRow {
     recursive: bool,
 }
 
+/// Which library list a keyboard focus belongs to: navigation count, search text, tab.
+type KbList = (u32, String, &'static str);
+
+/// Height of one row in the library and queue lists: drawing, keyboard scroll and the A-Z strip all use it.
+const LIST_ROW_H: f32 = 64.0;
+
 fn plural(n: usize) -> String {
     format!("{n} song{}", if n == 1 { "" } else { "s" })
 }
@@ -348,7 +354,7 @@ pub struct App {
     kb_cap: Option<(Act, usize)>,            // ? list: the key chip waiting for a new key
     kb_conf: Option<(Act, usize, Bind, Act)>, // ? list: the new key is used by another action (target, slot, key, current owner)
     kb_msg: String,                          // ? list: note under the title (reserved key)
-    kb: Option<(u8, usize, String)>, // keyboard focus: pane, row, list it belongs to
+    kb: Option<(u8, usize, Option<KbList>)>, // keyboard focus: pane, row, library list it belongs to
     back_focus: Option<String>,
     az_first: [i32; 27],             // A-Z strip: first row of each letter (-1 = none)
     az_on: bool,

@@ -36,7 +36,7 @@ impl App {
         ui.add_space(6.0);
 
         let cur_path = self.cur.and_then(|i| self.queue.get(i)).map(|s| s.path.clone());
-        let row_h = 64.0;
+        let row_h = LIST_ROW_H;
         let n = self.rows.len();
         let in_dir = self.tab == Tab::Dir;
         let lib_file = self.eff_file();

@@ -8,7 +8,7 @@ use std::sync::mpsc::Sender;
 use std::sync::{Arc, Mutex, OnceLock};
 
 // MusicBrainz asks for a User-Agent in the form `AppName/version ( contact URL or e-mail )`. Plain documented form since v1.4g.
-const UA_MB: &str = "rsmus/5.41 ( https://github.com/ai-alb/rsp )";
+const UA_MB: &str = "rsmus/5.42 ( https://github.com/ai-alb/rsp )";
 const NE: &str = "https://music.163.com/";
 const PER_SOURCE: usize = 8;
 /// A download larger than this is refused.
@@ -58,11 +58,15 @@ pub fn search(artist: &str, album: &str, on: &[&'static str], tx: Sender<Msg>, w
     }
 }
 
-/// True when a source found no cover: an empty list, or MusicBrainz's reason for it (text with "no cover" / "no release").
+/// Start of MusicBrainz's two "found nothing" errors: `nothing` tells them from real failures by it.
+const NO_RELEASE: &str = "no release";
+const NO_COVER: &str = "no cover";
+
+/// True when a source found no cover: an empty list, or MusicBrainz's reason for it (`NO_COVER` / `NO_RELEASE`).
 fn nothing(r: &Result<Vec<ArtCand>, String>) -> bool {
     match r {
         Ok(v) => v.is_empty(),
-        Err(e) => e.starts_with("no cover") || e.starts_with("no release"),
+        Err(e) => e.starts_with(NO_COVER) || e.starts_with(NO_RELEASE),
     }
 }
 
@@ -87,11 +91,7 @@ fn text(v: &Value) -> String {
 /// One MusicBrainz request. MusicBrainz allows 1 request per second for the whole app: all calls queue here, 1.1 s apart.
 /// It also sheds load: a share of the requests gets 503 / 429 with `Retry-After: 1` (seen 2026-12, about 2 of 3 failed). Its advice
 /// is to retry, at least 1 s apart, until one gets through. So up to 8 tries, 1.5 to 3 s apart. A timeout or network error is retried once; two in a row stop (site down or offline).
-pub(crate) fn mb_fetch(url: &str) -> Result<(u16, String), String> {
-    mb_get(url)
-}
-
-fn mb_get(url: &str) -> Result<(u16, String), String> {
+pub(crate) fn mb_get(url: &str) -> Result<(u16, String), String> {
     use std::time::{Duration, Instant};
     static LAST: Mutex<Option<Instant>> = Mutex::new(None);
     const WAIT_MS: [u64; 7] = [1500, 1500, 2000, 2000, 2500, 2500, 3000];
@@ -170,7 +170,7 @@ fn musicbrainz(artist: &str, album: &str) -> Result<Vec<ArtCand>, String> {
     let mut cands: Vec<ArtCand> = Vec::new();
     let mut groups: Vec<String> = Vec::new();
     if v["releases"].as_array().map_or(true, |a| a.is_empty()) {
-        return Err("no release matches this artist and album".into());
+        return Err(format!("{NO_RELEASE} matches this artist and album"));
     }
     for r in v["releases"].as_array().cloned().unwrap_or_default() {
         let id = text(&r["id"]);
@@ -256,11 +256,9 @@ fn musicbrainz(artist: &str, album: &str) -> Result<Vec<ArtCand>, String> {
         .collect();
     if out.is_empty() {
         let list: Vec<String> = why.iter().map(|(w, n)| format!("{n}x {w}")).collect();
-        return Err(format!("no cover: {checked} releases checked, {}", list.join(", ")));
+        return Err(format!("{NO_COVER}: {checked} releases checked, {}", list.join(", ")));
     }
-    if !out.is_empty() {
-        mb_cache().lock().unwrap_or_else(|e| e.into_inner()).insert(url, out.clone());
-    }
+    mb_cache().lock().unwrap_or_else(|e| e.into_inner()).insert(url, out.clone());
     Ok(out)
 }
 

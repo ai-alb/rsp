@@ -65,7 +65,7 @@ fn musicbrainz(artist: &str, title: &str) -> Result<Vec<TagCand>, String> {
         parts.push(format!("artist:\"{}\"", lucene(artist)));
     }
     let url = format!("https://musicbrainz.org/ws/2/recording/?query={}&fmt=json&limit=15", uenc(&parts.join(" AND ")));
-    let (st, body) = crate::artsearch::mb_fetch(&url)?;
+    let (st, body) = crate::artsearch::mb_get(&url)?;
     if st == 503 || st == 429 {
         return Err(format!("busy: HTTP {st}, try again in a minute"));
     }
