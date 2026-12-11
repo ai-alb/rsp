@@ -68,10 +68,17 @@ impl App {
             self.lib_rows(ui, range, &cx, &mut o);
             });
         });
+        self.lib_after(ui, ctx, lib_out.inner_rect, lib_out.content_size.y, lib_out.state.offset().y, ac, n, kb_l, full, o, shuf_all, go_back, play_all);
+        });
+    }
+
+    /// After the list: runs what the rows picked (menus, plays, pins, navigation) and updates the list view state.
+    #[allow(clippy::too_many_arguments)]
+    fn lib_after(&mut self, ui: &mut egui::Ui, ctx: &egui::Context, inner: egui::Rect, content_h: f32, off: f32, ac: egui::Color32, n: usize, kb_l: Option<usize>, full: bool, o: LibRowOut, shuf_all: bool, go_back: bool, play_all: bool) {
         let LibRowOut { mut pl_out, pl_adds, pl_ops, play, hov_ri, see, nav, open_group, det_req, ly_req, locs, tog_play, rescans, toggles, acts } = o;
-        self.lib_view_h = lib_out.inner_rect.height();
-        self.lib_off = lib_out.state.offset().y;
-        self.lib_list = lib_out.inner_rect;
+        self.lib_view_h = inner.height();
+        self.lib_off = off;
+        self.lib_list = inner;
         for (k, p) in locs {
             self.loc_action(ctx, k, &p);
         }
@@ -95,12 +102,12 @@ impl App {
         if let Some(d) = rescans.into_iter().next() {
             self.start_scan_of(ctx, vec![d], false);
         }
-        self.lib_sc.post(ui.layer_id(), lib_out.inner_rect, lib_out.content_size.y, lib_out.state.offset().y);
-        self.lib_sc.glow(ui.painter(), lib_out.inner_rect, ac);
-        if let Some(y) = hsb(ui, "lib", lib_out.inner_rect, lib_out.content_size.y, lib_out.state.offset().y, 0.0) {
+        self.lib_sc.post(ui.layer_id(), inner, content_h, off);
+        self.lib_sc.glow(ui.painter(), inner, ac);
+        if let Some(y) = hsb(ui, "lib", inner, content_h, off, 0.0) {
             self.lib_req = Some(y);
         }
-        self.az_ui(ui, lib_out.inner_rect, lib_out.state.offset().y);
+        self.az_ui(ui, inner, off);
         for (k, v) in toggles {
             if k == 0 {
                 self.toggle_pin(&v);
@@ -164,7 +171,6 @@ impl App {
             }
             self.navigate(Some(p));
         }
-        });
     }
 
     /// Folder / group / playlist header above the list: back, cover, name, shuffle, play and playlist menu.
