@@ -67,18 +67,22 @@ fn window_icon() -> eframe::egui::IconData {
 
 fn main() -> eframe::Result {
     // without a console the app would just vanish when the library cannot be opened: say why
-    if let Err(e) = db::open() {
-        rfd::MessageDialog::new()
-            .set_level(rfd::MessageLevel::Error)
-            .set_title("rsmus")
-            .set_description(format!("The library database cannot be opened.\n\n{e}\n\nClose other copies of rsmus and check that %APPDATA%\\rsmus can be written."))
-            .show();
-        return Ok(());
-    }
+    let db0 = match db::open() {
+        Ok(d) => d,
+        Err(e) => {
+            rfd::MessageDialog::new()
+                .set_level(rfd::MessageLevel::Error)
+                .set_title("rsmus")
+                .set_description(format!("The library database cannot be opened.\n\n{e}\n\nClose other copies of rsmus and check that %APPDATA%\\rsmus can be written."))
+                .show();
+            return Ok(());
+        }
+    };
     let mut size = [1100.0, 700.0];
     let mut zoom = 1.0f32;
     let mut maximized = false;
-    if let Some(v) = db::open().ok().and_then(|d| db::get_setting(&d, "win")) {
+    // R284: one connection for both settings reads (it is closed before the window opens)
+    if let Some(v) = db::get_setting(&db0, "win") {
         let p: Vec<&str> = v.split(',').collect();
         if let (Some(w), Some(h)) = (p.first().and_then(|x| x.parse::<f32>().ok()), p.get(1).and_then(|x| x.parse::<f32>().ok())) {
             if w >= 300.0 && h >= 200.0 {
@@ -89,9 +93,10 @@ fn main() -> eframe::Result {
         maximized = p.get(2) == Some(&"1");
     }
     // the saved text size scales the minimum window (points x zoom = logical pixels)
-    if let Some(z) = db::open().ok().and_then(|d| db::get_setting(&d, "zoom")).and_then(|v| v.parse::<f32>().ok()) {
+    if let Some(z) = db::get_setting(&db0, "zoom").and_then(|v| v.parse::<f32>().ok()) {
         zoom = z.clamp(0.8, 1.5);
     }
+    drop(db0);
     size = [size[0].max(MIN_W * zoom), size[1].max(MIN_H * zoom)];
     let vb = eframe::egui::ViewportBuilder::default()
         .with_title("rsmus")

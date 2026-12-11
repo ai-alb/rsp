@@ -278,11 +278,14 @@ impl App {
         if let Some(s) = cur_song.as_ref() {
             let mr = egui::Rect::from_min_max(lr.min, egui::pos2(clip.right(), lr.bottom()));
             let mini = ui.interact(mr, ui.make_persistent_id("mini_ctx"), egui::Sense::click());
-            let pinned = self.pins.contains(&format!("t:{}", s.path));
-            let fav = self.favs.contains(&s.path);
-            let has_art = art_of(&self.art, s, false).is_some();
             let mut act: Option<u8> = None;
-            mini.context_menu(|ui| act = cur_menu(ui, pinned, fav, has_art));
+            // R236: the pin / favourite / art lookups run only while the menu is open
+            mini.context_menu(|ui| {
+                let pinned = self.pins.contains(&format!("t:{}", s.path));
+                let fav = self.favs.contains(&s.path);
+                let has_art = art_of(&self.art, s, false).is_some();
+                act = cur_menu(ui, pinned, fav, has_art);
+            });
             if act.is_some() {
                 let path = s.path.clone();
                 self.cur_menu_act(ctx, act, &path);
