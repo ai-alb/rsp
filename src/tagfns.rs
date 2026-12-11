@@ -128,8 +128,13 @@ fn taged_fill(e: &mut TagEd, info: crate::tagedit::Info, addable: Vec<(ItemKey, 
     e.addable = addable;
 }
 
-/// Takes in the finished read and the finished save.
-fn taged_poll(ctx: &egui::Context, e: &mut TagEd) -> Option<TagDone> {
+/// The typed state of the dialog as one string: changes when any field, clear flag or item changes.
+fn taged_sig(e: &TagEd) -> String {
+    e.basic.iter().map(|f| format!("{}\u{1}{}\u{2}", f.text, f.clear)).chain(e.extras.iter().map(|x| format!("{}\u{1}{}\u{2}", x.vals.join("\u{3}"), x.removed))).collect()
+}
+
+/// Takes in the finished read and the finished save (with the paths the save wrote).
+fn taged_poll(ctx: &egui::Context, e: &mut TagEd) -> Option<(TagDone, Vec<String>)> {
     use std::sync::mpsc::TryRecvError;
     if let Some(rx) = &e.loading {
         match rx.try_recv() {
@@ -153,7 +158,7 @@ fn taged_poll(ctx: &egui::Context, e: &mut TagEd) -> Option<TagDone> {
         match rx.try_recv() {
             Ok(r) => res = Some(r),
             Err(TryRecvError::Empty) => ctx.request_repaint_after(Duration::from_millis(100)),
-            Err(TryRecvError::Disconnected) => res = Some(TagDone { ok: 0, total: e.paths.len(), errs: vec!["the save stopped unexpectedly".into()] }),
+            Err(TryRecvError::Disconnected) => res = Some((TagDone { ok: 0, total: e.paths.len(), errs: vec!["the save stopped unexpectedly".into()] }, Vec::new())),
         }
     }
     if res.is_some() {
@@ -169,23 +174,37 @@ fn taged_save(ctx: &egui::Context, e: &mut TagEd) {
         e.msg = Some("Nothing changed.".into());
         return;
     }
-    let paths: Vec<std::path::PathBuf> = e.paths.iter().map(std::path::PathBuf::from).collect();
+    // R348: after a partly failed save the songs that were written are not written again, while the typed edit is the same
+    let sig = taged_sig(e);
+    if sig != e.done_sig {
+        e.done.clear();
+    }
+    e.done_sig = sig;
+    let paths: Vec<std::path::PathBuf> = e.paths.iter().filter(|p| !e.done.contains(*p)).map(std::path::PathBuf::from).collect();
+    if paths.is_empty() {
+        e.msg = Some("Nothing left to save.".into());
+        return;
+    }
     let (tx, rx) = channel();
     let c2 = ctx.clone();
     std::thread::spawn(move || {
         let total = paths.len();
         let mut ok = 0;
         let mut errs = Vec::new();
+        let mut written: Vec<String> = Vec::new();
         for (p, r) in crate::tagedit::write_many(&paths, &edit) {
             match r {
-                Ok(()) => ok += 1,
+                Ok(()) => {
+                    ok += 1;
+                    written.push(p.to_string_lossy().into_owned());
+                }
                 Err(m) => {
                     let name = p.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
                     errs.push(if total == 1 { m } else { format!("{name}: {m}") });
                 }
             }
         }
-        let _ = tx.send(TagDone { ok, total, errs });
+        let _ = tx.send((TagDone { ok, total, errs }, written));
         c2.request_repaint();
     });
     e.save = Some(rx);

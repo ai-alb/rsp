@@ -59,7 +59,9 @@ struct TagEd {
     add_open: bool,
     add_filter: String,
     pick: Option<TagPick>,
-    save: Option<Receiver<TagDone>>,
+    save: Option<Receiver<(TagDone, Vec<String>)>>, // result + the paths written
+    done: Vec<String>,    // songs already written with the edit of `done_sig` (a retry after a partly failed save skips them)
+    done_sig: String,
     msg: Option<String>,
     paste_wait: Option<Instant>,    // many songs: "LLM paste" asked the clipboard, the text arrives as a paste event
 }
@@ -399,6 +401,8 @@ impl App {
             add_filter: String::new(),
             pick: None,
             save: None,
+            done: Vec::new(),
+            done_sig: String::new(),
             msg: None,
             paste_wait: None,
             stop: StopOnDrop(Default::default()),
@@ -532,8 +536,7 @@ impl App {
             taged_save(ctx, e);
         }
         if o.close && !saving {
-            let sig: String = e.basic.iter().map(|f| format!("{}\u{1}{}\u{2}", f.text, f.clear)).chain(e.extras.iter().map(|x| format!("{}\u{1}{}\u{2}", x.vals.join("\u{3}"), x.removed))).collect();
-            if close_ok(ctx, "taged", taged_any(e), sig) {
+            if close_ok(ctx, "taged", taged_any(e), taged_sig(e)) {
                 return false; // a save in progress cannot be closed away
             }
             self.say("Tags not saved yet. Close again to discard them, or Save tags.");
@@ -543,13 +546,14 @@ impl App {
 
     fn taged_ui(&mut self, ctx: &egui::Context) {
         let Some(mut e) = self.taged.take() else { return };
-        if let Some(done) = taged_poll(ctx, &mut e) {
+        if let Some((done, written)) = taged_poll(ctx, &mut e) {
             if done.ok > 0 {
                 self.taged_saved(ctx, &e.paths.clone());
             }
             if done.errs.is_empty() {
                 return;
             }
+            e.done.extend(written); // R348: the next Save does not rewrite these
             let first = done.errs[0].clone();
             e.msg = Some(if done.total == 1 {
                 format!("Not saved: {first}")
