@@ -326,7 +326,6 @@ pub struct App {
     arted: Option<ArtEd>,            // album art editor dialog
     taged: Option<TagEd>,            // tag editor dialog
     tf: Option<TagFind>,             // "Find tags online" dialog (tag editor)
-    tlp: Option<TlPick>,             // "English tags" list: approve translated titles / albums, then write them
     ly_ask: Option<LyAsk>,           // its consent / confirm box
     noto_asked: bool,                // the Noto fonts offer was shown in this run (`notoui.rs`)
     noto_rx: Option<Receiver<Result<std::path::PathBuf, String>>>, // the Noto download running on a worker
@@ -443,7 +442,7 @@ impl eframe::App for App {
             egui::Event::MouseWheel { unit, delta, modifiers, .. } if !modifiers.ctrl => {
                 let Some(p) = pos else { return true };
                 let top = ctx.layer_id_at(p);
-                if self.lyp.is_some() || self.ly_ask.is_some() || self.details.is_some() || self.arted.is_some() || self.taged.is_some() || self.tlp.is_some() || self.tf.is_some() {
+                if self.lyp.is_some() || self.ly_ask.is_some() || self.details.is_some() || self.arted.is_some() || self.taged.is_some() || self.tf.is_some() {
                     return true;
                 }
                 if self.ed_sc.wheel(p, top, *unit, delta.y) {
@@ -684,7 +683,6 @@ impl eframe::App for App {
         self.arted_ui(&ctx);
         self.tf_ui(&ctx); // before the tag editor: it sits on top of it and takes the Escape key first
         self.taged_ui(&ctx);
-        self.tlp_ui(&ctx);
         window_buttons(&ctx);
         self.help_panel(&ctx);
         window_resize(&ctx);

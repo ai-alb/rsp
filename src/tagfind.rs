@@ -308,7 +308,7 @@ impl App {
                 let use_f = p.use_f;
                 if done.ok > 0 {
                     let paths: Vec<String> = p.rows.iter().filter(|r| r.on && tf_shown(r, &use_f).iter().any(|x| *x)).map(|r| r.path.clone()).collect();
-                    self.taged_saved(ctx, &paths);
+                    self.taged_saved(ctx, &paths, "");
                 }
                 if done.errs.is_empty() {
                     return false;

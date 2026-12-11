@@ -63,7 +63,8 @@ struct TagEd {
     done: Vec<String>,    // songs already written with the edit of `done_sig` (a retry after a partly failed save skips them)
     done_sig: String,
     msg: Option<String>,
-    paste_wait: Option<Instant>,    // many songs: "LLM paste" asked the clipboard, the text arrives as a paste event
+    paste_wait: Option<Instant>,    // "LLM paste" asked the clipboard, the text arrives as a paste event
+    llm_note: String,               // "LLM paste" write: lines of the answer that were skipped ("" = none), told after the write
 }
 
 include!("tagfns.rs");
@@ -405,6 +406,7 @@ impl App {
             done_sig: String::new(),
             msg: None,
             paste_wait: None,
+            llm_note: String::new(),
             stop: StopOnDrop(Default::default()),
         };
         if single {
@@ -436,7 +438,8 @@ impl App {
     }
 
     /// Songs were written: rescan their folders (only changed files are read), so lists, player and queue show the new tags.
-    fn taged_saved(&mut self, ctx: &egui::Context, paths: &[String]) {
+    /// `note` is added to the message (for example lines of an LLM answer that were skipped).
+    fn taged_saved(&mut self, ctx: &egui::Context, paths: &[String], note: &str) {
         let mut dirs: Vec<String> = Vec::new();
         for p in paths {
             if let Some(d) = Path::new(p).parent().map(|d| d.to_string_lossy().into_owned()) {
@@ -446,27 +449,23 @@ impl App {
             }
         }
         if self.rescan_dirs(ctx, dirs) {
-            self.say("Tags saved");
+            self.say(&format!("Tags saved{note}"));
         } else {
-            self.say("Tags saved. They show everywhere after the running scan.");
+            self.say(&format!("Tags saved{note}. They show everywhere after the running scan."));
         }
     }
 
-    /// "LLM paste": the clipboard text arrives as a paste event, then the review list opens. True = the editor closes.
-    fn taged_paste(&mut self, ctx: &egui::Context, e: &mut TagEd) -> bool {
+    /// "LLM paste": the clipboard text arrives as a paste event, then the changed fields are written (`tlp_write_llm`).
+    fn taged_paste(&mut self, ctx: &egui::Context, e: &mut TagEd) {
         if let Some(t0) = e.paste_wait {
             let got = ctx.input(|i| i.events.iter().find_map(|ev| if let egui::Event::Paste(t) = ev { Some(t.clone()) } else { None }));
             if got.is_some() && taged_any(e) {
                 e.paste_wait = None;
-                e.msg = Some("Save or discard the typed tags first, then use LLM paste.".to_string()); // the list replaces this editor (R337)
+                e.msg = Some("Save or discard the typed tags first, then use LLM paste.".to_string()); // the editor closes after the write (R337)
             } else if let Some(text) = got {
-                let paths = e.paths.clone();
-                match self.tlp_open_llm(ctx, &paths, &text) {
-                    Ok(()) => return true, // the tag editor closes, the list opens
-                    Err(m) => {
-                        e.paste_wait = None;
-                        e.msg = Some(m);
-                    }
+                e.paste_wait = None;
+                if let Err(m) = self.tlp_write_llm(ctx, e, &text) {
+                    e.msg = Some(m);
                 }
             } else if t0.elapsed() > Duration::from_secs(2) {
                 e.paste_wait = None;
@@ -475,7 +474,6 @@ impl App {
                 ctx.request_repaint_after(Duration::from_millis(100));
             }
         }
-        false
     }
 
     /// Applies the clicks and keys of this frame. False = the editor is gone.
@@ -547,8 +545,9 @@ impl App {
     fn taged_ui(&mut self, ctx: &egui::Context) {
         let Some(mut e) = self.taged.take() else { return };
         if let Some((done, written)) = taged_poll(ctx, &mut e) {
+            let note = std::mem::take(&mut e.llm_note);
             if done.ok > 0 {
-                self.taged_saved(ctx, &e.paths.clone());
+                self.taged_saved(ctx, &e.paths.clone(), &note);
             }
             if done.errs.is_empty() {
                 return;
@@ -556,14 +555,12 @@ impl App {
             e.done.extend(written); // R348: the next Save does not rewrite these
             let first = done.errs[0].clone();
             e.msg = Some(if done.total == 1 {
-                format!("Not saved: {first}")
+                format!("Not saved: {first}{note}")
             } else {
-                format!("Saved {} of {} songs. {} failed, first problem: {first}", done.ok, done.total, done.errs.len())
+                format!("Saved {} of {} songs. {} failed, first problem: {first}{note}", done.ok, done.total, done.errs.len())
             });
         }
-        if self.taged_paste(ctx, &mut e) {
-            return;
-        }
+        self.taged_paste(ctx, &mut e);
         let screen = ctx.content_rect();
         let bw = (screen.width() - 32.0).min(660.0).max(100.0);
         let bh = (screen.height() - 32.0).min(720.0).max(100.0);

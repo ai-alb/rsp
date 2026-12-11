@@ -165,7 +165,6 @@ impl App {
             arted: None,
             taged: None,
             tf: None,
-            tlp: None,
             ly_ask: None,
             noto_asked: false,
             noto_rx: None,

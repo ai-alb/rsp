@@ -234,7 +234,7 @@ impl App {
             return;
         }
         let Some(text) = paste else { return };
-        let busy = self.help_open || self.lyp.is_some() || self.lyed.is_some() || self.ly_ask.is_some() || self.details.is_some() || self.arted.is_some() || self.taged.is_some() || self.tlp.is_some();
+        let busy = self.help_open || self.lyp.is_some() || self.lyed.is_some() || self.ly_ask.is_some() || self.details.is_some() || self.arted.is_some() || self.taged.is_some();
         if busy || self.ly.doc.synced.is_empty() {
             return;
         }

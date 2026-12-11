@@ -295,7 +295,7 @@ impl App {
     /// A dialog is open: keys and mouse side buttons must not reach the lists behind it (R248, R194). The lyrics editor is not in
     /// this list on purpose: Play / Next / Prev keep working while lines are stamped (`kb_keys` blocks the list keys for it itself).
     fn modal_open(&self) -> bool {
-        self.lyp.is_some() || self.ly_ask.is_some() || self.tf.is_some() || self.details.is_some() || self.arted.is_some() || self.taged.is_some() || self.tlp.is_some()
+        self.lyp.is_some() || self.ly_ask.is_some() || self.tf.is_some() || self.details.is_some() || self.arted.is_some() || self.taged.is_some()
     }
 
     /// Single-key shortcuts of the HTML (not while typing or with a menu open).
