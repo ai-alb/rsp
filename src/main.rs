@@ -108,11 +108,9 @@ fn main() -> eframe::Result {
         .with_min_inner_size([MIN_W * zoom, MIN_H * zoom])
         .with_max_inner_size([MAX_PX, MAX_PX]);
     let mut wgpu_cfg = eframe::egui_wgpu::WgpuConfiguration::default();
-    // DX12 is the default on Windows (the Vulkan swapchain re-creation leaked commit memory while resizing); WGPU_BACKEND still overrides
+    // DX12 only (the Vulkan swapchain re-creation leaked commit memory while resizing); the other wgpu backends are not compiled in (Cargo.toml)
     if let eframe::egui_wgpu::WgpuSetup::CreateNew(c) = &mut wgpu_cfg.wgpu_setup {
-        if eframe::wgpu::Backends::from_env().is_none() {
-            c.instance_descriptor.backends = eframe::wgpu::Backends::DX12;
-        }
+        c.instance_descriptor.backends = eframe::wgpu::Backends::DX12;
     }
     let opts = eframe::NativeOptions { viewport: vb, wgpu_options: wgpu_cfg, ..Default::default() };
     let res = eframe::run_native("rsmus", opts, Box::new(|cc| Ok(Box::new(app::App::new(cc)))));
@@ -121,7 +119,7 @@ fn main() -> eframe::Result {
         rfd::MessageDialog::new()
             .set_level(rfd::MessageLevel::Error)
             .set_title("rsmus")
-            .set_description(format!("The window cannot be opened.\n\n{e}\n\nUpdate the graphics driver, or set WGPU_BACKEND=vulkan and start again."))
+            .set_description(format!("The window cannot be opened.\n\n{e}\n\nUpdate the graphics driver (DirectX 12 is needed) and start again."))
             .show();
     }
     res

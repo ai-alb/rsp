@@ -9,7 +9,9 @@ name = "rsmus"
 path = "src/main.rs"
 
 [dependencies]
-eframe = "0.38" # patched copy in vendor/ (see [patch.crates-io])
+# patched copy in vendor/ (see [patch.crates-io]). Default features minus `wgpu` (= `egui-wgpu/default`, all wgpu backends) and `winit/default` (Linux only)
+eframe = { version = "0.38", default-features = false, features = ["wgpu_no_default_features", "accesskit", "clipboard", "default_fonts", "links", "system_fonts", "wayland", "web_screen_reader", "x11"] }
+wgpu = { version = "30", default-features = false, features = ["dx12", "parking_lot"] } # DX12 backend only (main.rs); egui-wgpu adds `std` + `wgsl`
 egui-winit = { version = "0.38", default-features = false } # patched copy in vendor/ (raw mouse motion draws no frame while the system moves the window)
 cpal = "0.18"
 rtrb = "0.3"
