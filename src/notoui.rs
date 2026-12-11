@@ -20,6 +20,21 @@ impl App {
         }
     }
 
+    /// "Download Noto fonts" in the + menu: downloads every face Windows lacks, no question (also after Cancel in the offer).
+    fn noto_menu(&mut self, ctx: &egui::Context) {
+        if self.noto_rx.is_some() {
+            self.say("Noto fonts are downloading");
+            return;
+        }
+        let miss = crate::noto::missing();
+        if miss.is_empty() {
+            self.say("All Noto fonts are installed in Windows");
+            return;
+        }
+        self.noto_asked = true; // no offer box while this download runs
+        self.noto_start(ctx, miss);
+    }
+
     /// OK in the offer: the download runs on a worker thread, `noto_poll` picks the answer up.
     fn noto_start(&mut self, ctx: &egui::Context, idx: Vec<usize>) {
         let (tx, rx) = channel();

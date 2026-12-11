@@ -308,6 +308,11 @@ impl App {
                         }
                         ui.close();
                     }
+                    let nl = if self.noto_rx.is_some() { "Downloading Noto fonts..." } else { "Download Noto fonts" };
+                    if mitem(ui, Some("svg:img"), nl, false).tip("Noto Sans for Indian scripts, Chinese, Japanese and Korean (about 24 MB, only the ones Windows lacks). Saved in a folder that opens when done: select all, right-click Install, restart rsmus").clicked() {
+                        self.noto_menu(ctx);
+                        ui.close();
+                    }
                     if mitem(ui, Some(ph::TRASH), "Rebuild database", false).tip("Forget all stored tags and covers and read every file again").clicked() && idle {
                         self.start_scan(ctx, true);
                     }
