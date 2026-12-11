@@ -19,6 +19,27 @@ fn id3_artist(d: &[u8]) -> String {
     id3_values(d).join("; ")
 }
 
+/// Name for a `TCON` genre reference, the same first genre lofty reads: `17`, `(17)`, `(17)Rock` -> `Rock`, `(RX)` -> `Remix`,
+/// `((x` -> the literal `(x`. None: plain text, kept as it is.
+fn id3_genre(v: &str) -> Option<String> {
+    // escape only for ASCII: other text stays whole for `fix_legacy`
+    if let Some(rest) = v.strip_prefix("((").filter(|_| v.is_ascii()) {
+        return Some(format!("({rest}"));
+    }
+    let token = match v.strip_prefix('(') {
+        Some(r) => r.split_once(')')?.0,
+        None => v,
+    };
+    match token {
+        "RX" => Some("Remix".to_string()),
+        "CR" => Some("Cover".to_string()),
+        t if t.len() <= 3 && t.bytes().all(|b| b.is_ascii_digit()) => {
+            crate::piclen::GENRES.get(t.parse::<usize>().ok()?).map(|g| g.to_string())
+        }
+        _ => None,
+    }
+}
+
 /// Raw bytes of an ID3v2 text frame in encoding 0 when they are not plain ASCII (candidates for `fix_legacy`).
 fn enc0_raw(d: &[u8], multi: bool) -> Option<Vec<u8>> {
     if d.first() != Some(&0) {
@@ -203,10 +224,19 @@ fn id3v2(r: &mut Rd, ver: u8, flags: u8, end: u64, info: &mut Info, legacy: &mut
     }
     let hl: u64 = if ver == 2 { 6 } else { 10 };
     let (mut tdrc, mut tyer) = (String::new(), String::new());
-    for _ in 0..400 {
+    let mut frames = 0;
+    loop {
         if pos + hl > end {
             break;
         }
+        if frames == 400 {
+            // names may follow the cap: let lofty read the whole tag
+            if info.title.is_empty() || info.artist.is_empty() {
+                return None;
+            }
+            break;
+        }
+        frames += 1;
         let h = r.get(pos, hl as usize)?;
         if h[0] == 0 {
             break;
@@ -219,8 +249,12 @@ fn id3v2(r: &mut Rd, ver: u8, flags: u8, end: u64, info: &mut Info, legacy: &mut
             _ => syncsafe(&h[4..8]),
         };
         let ds = pos + hl;
-        if fs == 0 || ds + fs > r.size {
+        if ds + fs > r.size {
             break;
+        }
+        if fs == 0 {
+            pos = ds; // empty frame left by a buggy tagger: more frames follow
+            continue;
         }
         let fl = if ver == 2 { 0 } else { h[9] };
         let odd = (ver == 3 && fl & 0xC0 != 0) || (ver == 4 && fl & 0x0F != 0);
@@ -247,7 +281,8 @@ fn id3v2(r: &mut Rd, ver: u8, flags: u8, end: u64, info: &mut Info, legacy: &mut
                 4 => info.genre.is_empty(),
                 _ => false,
             };
-            if unset {
+            let genre = if which == 4 { id3_genre(&txt) } else { None };
+            if unset && genre.is_none() {
                 if let Some(raw) = enc0_raw(&d, which == 2) {
                     legacy.push((which, raw));
                 }
@@ -270,7 +305,7 @@ fn id3v2(r: &mut Rd, ver: u8, flags: u8, end: u64, info: &mut Info, legacy: &mut
                 }
                 4 => {
                     if info.genre.is_empty() {
-                        info.genre = txt;
+                        info.genre = genre.unwrap_or(txt);
                     }
                 }
                 5 => {

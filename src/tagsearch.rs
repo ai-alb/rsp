@@ -137,10 +137,22 @@ fn netease(artist: &str, title: &str) -> Result<Vec<TagCand>, String> {
         let who: Vec<String> = list.as_array().map(|a| a.iter().map(|x| text(&x["name"])).filter(|x| !x.is_empty()).collect()).unwrap_or_default();
         let al = if s["al"].is_object() { &s["al"] } else { &s["album"] };
         let ms = s["publishTime"].as_i64().filter(|m| *m > 0).or_else(|| al["publishTime"].as_i64().filter(|m| *m > 0));
-        let year = ms.map(|m| (1970 + m / 31_556_952_000).to_string()).unwrap_or_default();
+        let year = ms.map(|m| cn_year(m).to_string()).unwrap_or_default();
         out.push(TagCand { artist: who.join("; "), album: text(&al["name"]), title, year, track: num(&s["no"]) });
     }
     Ok(out)
+}
+
+/// Calendar year of a Unix time in ms, in China time (UTC+8), where NetEase puts its release dates.
+fn cn_year(ms: i64) -> i64 {
+    // days since 0000-03-01, then the civil-from-days steps for the year
+    let z = (ms / 1000 + 8 * 3600).div_euclid(86_400) + 719_468;
+    let era = z.div_euclid(146_097);
+    let doe = z - era * 146_097;
+    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    yoe + era * 400 + i64::from(mp >= 10)
 }
 
 // ------------------------------------------------------------------ iTunes
