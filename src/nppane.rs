@@ -219,7 +219,7 @@ impl App {
         let now_ms = ui.input(|i| i.time) * 1000.0; // frame time: Viz steps its state only every >= 20 ms like the HTML
         let active = self.viz.draw(ui, cr, playing_now, if playing_now { Some(&wbuf[..]) } else { None }, now_ms, ac);
         if playing_now || active {
-            rp(ctx);
+            rp_after(ctx, PLAY_FRAME); // about 30 fps like the other playback timers; an immediate repaint ran at display rate (R338)
         }
     }
 }

@@ -17,7 +17,7 @@ impl App {
         self.seek_rect = sr;
         let (nv, done, wavy) = self.sqw.ui(ui, sr, frac, dur > 0.0, playing, self.seeking.is_some(), now * 1000.0, ac);
         if wavy {
-            rp(ctx);
+            rp_after(ctx, PLAY_FRAME); // the wave phase is time-based: 30 fps is enough, an immediate repaint ran at display rate (R338)
         }
         if let Some(v) = nv {
             self.seeking = Some(v as f64 * dur);
