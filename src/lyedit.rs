@@ -116,7 +116,7 @@ impl App {
         let msg = if self.ly_write(path, text) {
             format!("{kind} saved as {} next to the song", file.file_name().map(|x| x.to_string_lossy().into_owned()).unwrap_or_default())
         } else {
-            format!("{kind} saved in the app database (the folder is read-only)")
+            format!("{kind} saved in the app database (the .lrc file could not be written, folder read-only?)")
         };
         self.say(&msg);
     }

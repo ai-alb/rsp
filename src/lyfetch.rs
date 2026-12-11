@@ -24,6 +24,7 @@ struct LyJob {
     found: usize,
     filed: usize,
     consec: u32,
+    errs: u32, // lookups that failed (counted in `done`, but not looked up)
     err: Option<String>,
     workers: u8,
     miss: HashMap<String, i64>,
@@ -146,7 +147,7 @@ impl App {
             });
         }
         self.status = format!("Lyrics: 0 / {} looked up \u{b7} 0 found", todo.len());
-        self.ly_job = Some(LyJob { rx, stop, total: todo.len(), done: 0, found: 0, filed: 0, consec: 0, err: None, workers: 2, miss, saved: 0 });
+        self.ly_job = Some(LyJob { rx, stop, total: todo.len(), done: 0, found: 0, filed: 0, consec: 0, errs: 0, err: None, workers: 2, miss, saved: 0 });
     }
 
     /// Takes the results of the two workers (called every frame); the last one out writes the summary (HTML flash).
@@ -182,6 +183,7 @@ impl App {
                 }
                 LyMsg::Err(e) => {
                     j.consec += 1;
+                    j.errs += 1;
                     if j.consec >= 5 && j.err.is_none() {
                         j.err = Some(e);
                         j.stop.store(true, std::sync::atomic::Ordering::Relaxed);
@@ -222,7 +224,10 @@ impl App {
         if j.filed > 0 {
             msg += &format!(" \u{b7} {} saved as .lrc files", j.filed);
         } else if j.found > 0 {
-            msg += " \u{b7} saved in the app database (folder is read-only)";
+            msg += " \u{b7} saved in the app database (the .lrc files could not be written, folder read-only?)";
+        }
+        if j.errs > 0 {
+            msg += &format!(" \u{b7} {} failed", j.errs); // R265: failed lookups are not "looked up"
         }
         if let Some(e) = &j.err {
             msg += &format!(" \u{b7} stopped: {e}");
