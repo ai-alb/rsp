@@ -259,29 +259,36 @@ pub struct Style {
     pub weight: usize,
     pub align: u8, // 0 left, 1 centre, 2 right
     pub auto_hide: bool,
+    pub orig_tl: i32, // size of the lyric lines when the song shows a translation or word list, percent of `size`
+    pub tl_size: i32, // size of the translation lines, percent of `size` (the word list is 80 % of it)
 }
 
 impl Default for Style {
     fn default() -> Self {
-        Style { font: 1, size: 100, spacing: 130, weight: 0, align: 1, auto_hide: false }
+        Style { font: 1, size: 100, spacing: 130, weight: 0, align: 1, auto_hide: false, orig_tl: 80, tl_size: 100 }
     }
 }
 
 impl Style {
     pub fn to_setting(&self) -> String {
-        format!("{},{},{},{},{},{}", FONTS[self.font].0, self.size, self.spacing, WEIGHTS[self.weight].0, self.align, self.auto_hide as u8)
+        format!("{},{},{},{},{},{},{},{}", FONTS[self.font].0, self.size, self.spacing, WEIGHTS[self.weight].0, self.align, self.auto_hide as u8, self.orig_tl, self.tl_size)
     }
 
     pub fn parse(s: &str) -> Style {
         let mut st = Style::default();
         let p: Vec<&str> = s.split(',').collect();
-        if p.len() == 6 {
+        // 6 values = setting from before v5.82 (no translation sizes)
+        if p.len() == 6 || p.len() == 8 {
             st.font = FONTS.iter().position(|f| f.0 == p[0]).unwrap_or(st.font);
             st.size = p[1].parse().unwrap_or(st.size).clamp(70, 180);
             st.spacing = p[2].parse().unwrap_or(st.spacing).clamp(100, 200);
             st.weight = WEIGHTS.iter().position(|w| p[3].parse() == Ok(w.0)).unwrap_or(st.weight);
             st.align = p[4].parse().unwrap_or(st.align).min(2);
             st.auto_hide = p[5] == "1";
+        }
+        if p.len() == 8 {
+            st.orig_tl = p[6].parse().unwrap_or(st.orig_tl).clamp(50, 100);
+            st.tl_size = p[7].parse().unwrap_or(st.tl_size).clamp(50, 150);
         }
         st
     }

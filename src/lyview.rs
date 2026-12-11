@@ -287,7 +287,11 @@ impl App {
         let wrap = (area.width() - 56.0).max(40.0);
         let st = self.ly.style.clone();
         let base = if phone { (win.width() * 0.048).clamp(24.0, 35.2) } else { (win.width() * 0.024).clamp(20.8, 32.0) };
-        let size = base * st.size as f32 / 100.0;
+        let full = base * st.size as f32 / 100.0;
+        // a song that shows a translation or a word list: smaller lyric lines, the pasted lines bigger (Aa panel sliders)
+        let has_tl = !self.ly.doc.synced.is_empty()
+            && ((self.ly.tl_on && self.ly.doc.trans.iter().any(|s| !s.is_empty())) || (self.ly.gl_on && self.ly.doc.gloss.iter().any(|s| !s.is_empty())));
+        let size = if has_tl { full * st.orig_tl as f32 / 100.0 } else { full };
         let halign = match st.align {
             0 => egui::Align::LEFT,
             2 => egui::Align::RIGHT,
@@ -316,7 +320,7 @@ impl App {
             self.ly.doc.plain.iter().map(|l| if l.is_empty() { "\u{a0}" } else { l.as_str() }).collect()
         };
         // translation under each line (small, when the switch is on and `<song>.tl.lrc` has a line for it)
-        let tsize = size * 0.62;
+        let tsize = full * st.tl_size as f32 / 100.0;
         let tfont = egui::FontId::new(tsize, family.clone());
         let tline = |text: &str| {
             let mut job = egui::text::LayoutJob::default();
@@ -326,7 +330,7 @@ impl App {
             ui.painter().layout_job(job)
         };
         // word list under the translation (smaller, same switch rules with `gl_on` / `doc.gloss`)
-        let gsize = size * 0.5;
+        let gsize = tsize * 0.8;
         let gfont = egui::FontId::new(gsize, family);
         let gline = |text: &str| {
             let mut job = egui::text::LayoutJob::default();
@@ -593,6 +597,10 @@ impl App {
                 ly_slider(ui, w, "Size", &size, &mut st.size, 70, 180, 5, ac);
                 let spacing = format!("{:.2}", st.spacing as f32 / 100.0);
                 ly_slider(ui, w, "Line spacing", &spacing, &mut st.spacing, 100, 200, 5, ac);
+                let ot = format!("{}%", st.orig_tl);
+                ly_slider(ui, w, "Lyrics size with translation", &ot, &mut st.orig_tl, 50, 100, 5, ac);
+                let ts = format!("{}%", st.tl_size);
+                ly_slider(ui, w, "Translation size", &ts, &mut st.tl_size, 50, 150, 5, ac);
                 let weights: Vec<&str> = crate::lyrics::WEIGHTS.iter().map(|f| f.1).collect();
                 th_select_w(ui, "Weight", &weights, &mut st.weight, w);
                 ui.horizontal(|ui| {
