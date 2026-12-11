@@ -200,32 +200,44 @@ impl App {
     }
 
     fn add_folder_dialog(&mut self, ctx: &egui::Context) {
-        let mut dlg = rfd::FileDialog::new();
         // open where the last folder was picked
         let start = db::get_setting(&self.db, "last_dir").or_else(|| self.folders.last().cloned());
-        if let Some(d) = start.filter(|d| std::path::Path::new(d).is_dir()) {
-            dlg = dlg.set_directory(d);
-        }
-        if let Some(p) = dlg.pick_folder() {
+        let ask = move || {
+            let mut dlg = rfd::FileDialog::new();
+            if let Some(d) = start.filter(|d| std::path::Path::new(d).is_dir()) {
+                dlg = dlg.set_directory(d);
+            }
+            dlg.pick_folder()
+        };
+        self.dialog_open(ctx, ask, |app, ctx, p| {
             let p = p.to_string_lossy().into_owned();
-            self.put("last_dir", &p);
-            db::add_folder(&self.db, &p);
-            self.folders = db::folders(&self.db);
-            self.start_scan(ctx, false);
-        }
+            app.put("last_dir", &p);
+            db::add_folder(&app.db, &p);
+            app.folders = db::folders(&app.db);
+            if app.scan_rx.is_none() {
+                app.start_scan(ctx, false);
+            } else {
+                app.rescan_dirs(ctx, vec![p]); // a scan started meanwhile: the new folder is read when it ends
+                app.say("Folder added. It is read when the running scan ends");
+            }
+        });
     }
 
     /// Asks for the program that opens "Open album art" (e.g. JPEGView.exe); Cancel keeps the old one.
-    fn pick_viewer(&mut self) {
-        let mut dlg = rfd::FileDialog::new().add_filter("Program", &["exe"]);
-        if let Some(d) = Path::new(&self.viewer).parent().filter(|d| d.is_dir()) {
-            dlg = dlg.set_directory(d);
-        }
-        if let Some(p) = dlg.pick_file() {
-            self.viewer = p.to_string_lossy().into_owned();
-            self.put("viewer_path", &self.viewer);
-            self.say(&format!("Album art opens in {}", p.file_stem().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default()));
-        }
+    fn pick_viewer(&mut self, ctx: &egui::Context) {
+        let old = self.viewer.clone();
+        let ask = move || {
+            let mut dlg = rfd::FileDialog::new().add_filter("Program", &["exe"]);
+            if let Some(d) = Path::new(&old).parent().filter(|d| d.is_dir()) {
+                dlg = dlg.set_directory(d);
+            }
+            dlg.pick_file()
+        };
+        self.dialog_open(ctx, ask, |app, _, p| {
+            app.viewer = p.to_string_lossy().into_owned();
+            app.put("viewer_path", &app.viewer);
+            app.say(&format!("Album art opens in {}", p.file_stem().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default()));
+        });
     }
 
     fn queue_play_next(&mut self, s: Arc<Song>) {
@@ -331,6 +343,20 @@ impl App {
         }
     }
 
+    /// The cover bytes as a file in the temp folder, for another program. None (and a message) when it cannot be written.
+    fn cover_temp(&mut self, b: &[u8]) -> Option<std::path::PathBuf> {
+        let ext = if b.starts_with(&[0x89, 0x50]) { "png" } else if b.starts_with(b"GIF") { "gif" } else if b.starts_with(b"RIFF") { "webp" } else { "jpg" };
+        for old in ["png", "gif", "webp", "jpg"].iter().filter(|e| **e != ext) {
+            let _ = std::fs::remove_file(std::env::temp_dir().join(format!("rsmus_cover.{old}"))); // one cover file at most is left in the temp folder
+        }
+        let f = std::env::temp_dir().join(format!("rsmus_cover.{ext}"));
+        if std::fs::write(&f, b).is_err() {
+            self.say("Could not write the cover file"); // R300: a viewer may still hold the old file open
+            return None;
+        }
+        Some(f)
+    }
+
     /// Runs the choice of `cur_menu` for the song at `path`.
     fn cur_menu_act(&mut self, ctx: &egui::Context, act: Option<u8>, path: &str) {
         match act {
@@ -351,24 +377,19 @@ impl App {
             Some(a @ (3 | 5)) => match crate::art::cover_bytes(path) {
                 // HTML: the album art opens in a new tab; here it opens in the default image viewer
                 Some(b) => {
-                    let ext = if b.starts_with(&[0x89, 0x50]) { "png" } else if b.starts_with(b"GIF") { "gif" } else if b.starts_with(b"RIFF") { "webp" } else { "jpg" };
-                    for old in ["png", "gif", "webp", "jpg"].iter().filter(|e| **e != ext) {
-                        let _ = std::fs::remove_file(std::env::temp_dir().join(format!("rsmus_cover.{old}"))); // one cover file at most is left in the temp folder
-                    }
-                    let f = std::env::temp_dir().join(format!("rsmus_cover.{ext}"));
-                    if std::fs::write(&f, &b).is_ok() {
-                        if a == 5 {
-                            // "Open album art with...": a program chosen now, for this time only (the saved viewer stays)
-                            if let Some(v) = rfd::FileDialog::new().add_filter("Program", &["exe"]).pick_file() {
+                    if a == 5 {
+                        // "Open album art with...": a program chosen now, for this time only (the saved viewer stays).
+                        // The temp file is written after the choice: another cover may have replaced it meanwhile.
+                        let ask = || rfd::FileDialog::new().add_filter("Program", &["exe"]).pick_file();
+                        self.dialog_open(ctx, ask, move |app, _, v| {
+                            if let Some(f) = app.cover_temp(&b) {
                                 if std::process::Command::new(v).arg(&f).spawn().is_err() {
-                                    self.say("Could not start that program"); // R300
+                                    app.say("Could not start that program"); // R300
                                 }
                             }
-                        } else {
-                            open_image(&f, &self.viewer);
-                        }
-                    } else {
-                        self.say("Could not write the cover file"); // R300: a viewer may still hold the old file open
+                        });
+                    } else if let Some(f) = self.cover_temp(&b) {
+                        open_image(&f, &self.viewer);
                     }
                 }
                 None => self.say("This song has no album art"),

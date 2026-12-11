@@ -145,6 +145,7 @@ impl App {
             zoom,
             cover_q,
             viewer,
+            dlg: None,
             art_hi_t: None,
             bar_rect: egui::Rect::NOTHING,
             seek_rect: egui::Rect::NOTHING,

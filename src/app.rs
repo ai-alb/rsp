@@ -302,6 +302,7 @@ pub struct App {
     fav_fx: Option<crate::fx::FavFx>,
     play_fx: crate::fx::BtnFx, // bar play / pause button size
     art_fx: crate::fx::ArtFx, // cover play / pause effect (scale + dim + icon pop)
+    dlg: Option<Dlg>,         // the file dialog that is open
     viewer: String,           // program that opens "Open album art" (setting `viewer_path`; empty = Edge / browser / Paint)
     zoom: f32,                // text size / UI zoom (setting `zoom`, steps in zoom.rs `ZSTEPS`)
     cover_q: u8,              // Now Playing cover quality: 0 Auto (1200 px when the cover on screen is bigger than 640 px), 1 always 640 px, 2 always 1200 px (setting `cover_q`)
@@ -415,6 +416,7 @@ include!("lypick.rs");
 include!("lyedit.rs");
 include!("lyfetch.rs");
 include!("lytl.rs");
+include!("dialogs.rs");
 include!("libload.rs");
 include!("view.rs");
 include!("transport.rs");
@@ -479,6 +481,7 @@ impl eframe::App for App {
         self.ly_poll(ctx);
         self.ly_tl_watch(ctx);
         self.queue_drop_poll(ctx);
+        self.dialog_poll(ctx);
         self.lib_poll(ctx);
         if done {
             self.scan_rx = None;

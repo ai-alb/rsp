@@ -220,23 +220,27 @@ impl App {
             }
         }
         if act == 1 {
-            if let Some(p) = rfd::FileDialog::new().set_file_name("theme.json").add_filter("Theme file", &["json"]).save_file() {
-                match std::fs::write(&p, t.to_json()) {
-                    Ok(()) => self.say("Theme exported"),
-                    Err(e) => self.say(&format!("Could not save the theme file: {e}")),
-                }
-            }
+            let json = t.to_json();
+            let ask = || rfd::FileDialog::new().set_file_name("theme.json").add_filter("Theme file", &["json"]).save_file();
+            self.dialog_open(ctx, ask, move |app, _, p| match std::fs::write(&p, json) {
+                Ok(()) => app.say("Theme exported"),
+                Err(e) => app.say(&format!("Could not save the theme file: {e}")),
+            });
         } else if act == 2 {
-            if let Some(p) = rfd::FileDialog::new().add_filter("Theme file", &["json"]).pick_file() {
-                match std::fs::read_to_string(&p).ok().and_then(|s| theme::Theme::from_json(&s)) {
-                    Some(n) => {
-                        t = n;
-                        self.say("Theme imported");
-                    }
-                    None => self.say("That file is not a theme file"),
+            let ask = || rfd::FileDialog::new().add_filter("Theme file", &["json"]).pick_file();
+            self.dialog_open(ctx, ask, |app, ctx, p| match std::fs::read_to_string(&p).ok().and_then(|s| theme::Theme::from_json(&s)) {
+                Some(n) => {
+                    app.th_set(ctx, n);
+                    app.say("Theme imported");
                 }
-            }
+                None => app.say("That file is not a theme file"),
+            });
         }
+        self.th_set(ctx, t);
+    }
+
+    /// Takes `t` as the theme (saved, cover colour picked again) when it differs from the one in use.
+    fn th_set(&mut self, ctx: &egui::Context, t: theme::Theme) {
         if t != self.th {
             self.put("theme", &t.to_string());
             self.th = t;

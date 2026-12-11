@@ -202,6 +202,7 @@ fn art_poll(ctx: &egui::Context, e: &mut ArtEd) -> Option<Result<ArtDone, String
                         e.sel = Some(e.items.len() - 1);
                         e.msg = None;
                     }
+                    Err(m) if m.is_empty() => {} // the dialog was cancelled
                     Err(m) => e.msg = Some(m),
                 }
             }
@@ -275,12 +276,14 @@ fn art_save(ctx: &egui::Context, e: &mut ArtEd) {
 
 /// "Choose image file": the fallback when the web has nothing. The picture becomes one more card and is selected.
 fn art_choose_file(ctx: &egui::Context, e: &mut ArtEd) {
-    let Some(f) = rfd::FileDialog::new().add_filter("Picture", &["jpg", "jpeg", "png", "webp"]).pick_file() else { return };
-    // read + decode in a worker: a big picture or a network share must not stall the window (R121)
+    // dialog (R261), read and decode in a worker: neither an open dialog, a big picture nor a network share stalls the window (R121)
     let (tx, rx) = channel();
     let c2 = ctx.clone();
     std::thread::spawn(move || {
         let r = (|| -> ArtFile {
+            let Some(f) = rfd::FileDialog::new().add_filter("Picture", &["jpg", "jpeg", "png", "webp"]).pick_file() else {
+                return Err(String::new()); // cancelled: nothing to say
+            };
             // size first: the dialog accepts any typed file name (video, GBs) (R215)
             if std::fs::metadata(&f).is_ok_and(|m| m.len() > crate::artedit::MAX_SOURCE as u64) {
                 return Err("That picture is too large (over 40 MB).".into());

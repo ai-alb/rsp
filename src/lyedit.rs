@@ -356,12 +356,12 @@ impl App {
             }
             3 => {
                 let stem = std::path::Path::new(&e.path).file_stem().map(|x| x.to_string_lossy().into_owned()).unwrap_or_default();
-                if let Some(p) = rfd::FileDialog::new().set_file_name(format!("{stem}.lrc")).add_filter("Lyrics file", &["lrc"]).save_file() {
-                    match std::fs::write(&p, e.text.replace("\r\n", "\n")) {
-                        Ok(()) => self.say("Lyrics file saved"),
-                        Err(err) => self.say(&format!("Could not save the file: {err}")),
-                    }
-                }
+                let text = e.text.replace("\r\n", "\n"); // the text as it is at the click
+                let ask = move || rfd::FileDialog::new().set_file_name(format!("{stem}.lrc")).add_filter("Lyrics file", &["lrc"]).save_file();
+                self.dialog_open(ctx, ask, move |app, _, p| match std::fs::write(&p, text) {
+                    Ok(()) => app.say("Lyrics file saved"),
+                    Err(err) => app.say(&format!("Could not save the file: {err}")),
+                });
                 self.lyed = Some(e);
             }
             4 => {
