@@ -9,8 +9,8 @@ name = "rsmus"
 path = "src/main.rs"
 
 [dependencies]
-# patched copy in vendor/ (see [patch.crates-io]). Default features minus `wgpu` (= `egui-wgpu/default`, all wgpu backends) and `winit/default` (Linux only)
-eframe = { version = "0.38", default-features = false, features = ["wgpu_no_default_features", "accesskit", "clipboard", "default_fonts", "links", "system_fonts", "wayland", "web_screen_reader", "x11"] }
+# patched copy in vendor/ (see [patch.crates-io]). Default features minus `wgpu` (= `egui-wgpu/default`, all wgpu backends), `winit/default` (Linux only), `accesskit` (screen reader tree), `links` (webbrowser + url + idna + icu; no code opens a link), `web_screen_reader`, `wayland`, `x11`
+eframe = { version = "0.38", default-features = false, features = ["wgpu_no_default_features", "clipboard", "default_fonts", "system_fonts"] }
 wgpu = { version = "30", default-features = false, features = ["dx12", "parking_lot"] } # DX12 backend only (main.rs); egui-wgpu adds `std` + `wgsl`
 egui-winit = { version = "0.38", default-features = false } # patched copy in vendor/ (raw mouse motion draws no frame while the system moves the window)
 cpal = "0.18"
@@ -26,13 +26,13 @@ jpeg-encoder = "0.7"
 rfd = "0.15"
 dirs = "6"
 egui_extras = { version = "0.38", default-features = false, features = ["svg"] }
-regex = "1"
+regex = { version = "1", default-features = false, features = ["std", "unicode-perl", "unicode-gencat", "unicode-case"] } # no `perf-*` (matcher speed, no gain for these short strings), only the Unicode tables the patterns use: \s \d \b, \p{L}\p{M}\p{N}, (?i)
 rubato = { version = "5.1", default-features = false } # sample-rate conversion (asynchronous sinc resampler only; the FFT resamplers are not needed)
 serde_json = "1"
 unicode-normalization = "0.1"
 chardetng = "1" # charset guess for ID3 encoding 0 text (tagread.rs)
 encoding_rs = "0.8" # decode the guessed charset
-ureq = { version = "3", default-features = false, features = ["native-tls"] }
+ureq = { version = "3", default-features = false, features = ["native-tls-no-default"] } # Schannel with the system roots (`RootCerts::PlatformVerifier` in lysearch.rs); no bundled root list
 
 [target.'cfg(windows)'.dependencies]
 windows-sys = { version = "0.59", features = ["Win32_Foundation", "Win32_System_Threading", "Win32_System_Time", "Win32_UI_WindowsAndMessaging"] }
