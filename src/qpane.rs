@@ -21,6 +21,29 @@ struct QActs {
     clear: bool,
 }
 
+/// Per-frame settings every queue row needs (read-only).
+struct QRowCtx {
+    row_h: f32,
+    tx: f32,  // text left (grid with select mode)
+    txt: f32, // text width reserve
+    now: f64,
+    filtering: bool,
+    sel_mode: bool,
+    q_file: bool,
+    audio_on: bool,
+    qn: usize,
+    rc_block: bool,
+    kb_q: Option<usize>,
+}
+
+/// What the rows saw this frame; `queue_pane` acts on it after the list.
+#[derive(Default)]
+struct QRowOut {
+    rc_press: Option<(usize, egui::Pos2)>, // right-click press on a row (swipe select)
+    q_press: Option<(usize, f32)>,         // press on a grip (drag)
+    hov_q: Option<Arc<Song>>,              // row under the pointer
+}
+
 impl App {
     #[allow(clippy::too_many_arguments)]
     fn queue_pane(&mut self, ui: &mut egui::Ui, ctx: &egui::Context, phone: bool, th: &theme::Theme, ac: egui::Color32, np_a: egui::Color32, np_b: egui::Color32, q_a: egui::Color32, q_b: egui::Color32, tools_gap: f32, q_rect: &mut egui::Rect) {
@@ -34,21 +57,7 @@ impl App {
         };
         theme::grad(ui.painter(), q_area, q_a, q_b, th);
         if self.ly.shown {
-            let tools_right = if phone { ctx.content_rect().right() } else { q_area.right() } - tools_gap; // phone: the pane is inset
-            self.lyrics_pane(ui, q_area, q_a, q_b, ac, tools_right, phone);
-            if !phone {
-                self.ly_pact(ui, q_area);
-            }
-            // right-click anywhere on the lyrics goes straight to the player (phone: the player view; wide: leave the lyrics pane)
-            let ly_bg = ui.interact(q_area, ui.make_persistent_id("ly_bg"), egui::Sense::hover());
-            if ly_bg.contains_pointer() && self.lyed.is_none() && ctx.input(|i| i.pointer.button_clicked(egui::PointerButton::Secondary)) {
-                if phone {
-                    self.pview = 1;
-                } else {
-                    self.ly_set_pane(false);
-                }
-            }
-            ui.allocate_rect(*q_rect, egui::Sense::hover());
+            self.q_lyrics(ui, ctx, phone, q_area, q_a, q_b, ac, tools_gap, *q_rect);
             return;
         }
         let q_margin = if phone { egui::Margin { left: 28, right: 28, top: 16, bottom: 16 } } else { egui::Margin::symmetric(12, 0) };
@@ -64,20 +73,8 @@ impl App {
 
         let row_h = LIST_ROW_H;
         let qn = self.queue.len();
-        // while searching, the list shows the matches only (no dragging); the cache is redone when the text or the queue changes
         let filtering = !self.q_search.trim().is_empty();
-        if filtering {
-            // R296: the key holds the songs themselves, so a replaced song (tag edit, rescan) is never taken for the old one
-            let same = self.q_hits_key.0 == self.q_search && self.q_hits_key.1.len() == qn && self.q_hits_key.1.iter().zip(self.queue.iter()).all(|(a, b)| Arc::ptr_eq(a, b));
-            if !same {
-                self.q_hits = Arc::new(qsort::search(&self.queue, &self.q_search));
-                self.q_hits_key = (self.q_search.clone(), self.queue.clone());
-            }
-            self.q_drag = None;
-        } else if !self.q_hits_key.1.is_empty() {
-            self.q_hits_key = (String::new(), Vec::new()); // search closed: let go of the songs held for the cache
-        }
-        let hits = filtering.then(|| Arc::clone(&self.q_hits));
+        let hits = self.q_hits_prepare(filtering, qn);
         let rows = hits.as_ref().map_or(qn, |h| h.len());
         if q_changed && !filtering {
             self.q_center = true; // back to the playing song
@@ -88,7 +85,6 @@ impl App {
         let rc_block = self.q_rc.as_ref().is_some_and(|r| r.go) || now < self.q_rc_until;
         let sel_mode = self.q_sel_mode;
         let (tx, txt) = if sel_mode { (40.0f32, 100.0f32) } else { (24.0f32, 84.0f32) }; // HTML #upn.selmode li .row padding-left 40
-        let mut rc_press: Option<(usize, egui::Pos2)> = None;
         let audio_on = self.engine.as_ref().is_some_and(|e| e.is_playing());
         let q_file = self.name_file == Some(true);
         // centre the playing song: nothing to do near the top (offset stays 0), in the middle of the view once past the middle,
@@ -98,11 +94,10 @@ impl App {
         if let Some(y) = self.q_sc.pre(ui.ctx(), q_want) {
             q_sa = q_sa.vertical_scroll_offset(y);
         }
-        // a press on a grip is picked up here and becomes a drag after the list is drawn
-        let mut q_press: Option<(usize, f32)> = None;
         let over = self.q_sc.over();
         let kb_q = self.kb_row(KB_QUEUE);
-        let mut hov_q: Option<Arc<Song>> = None; // queue row under the pointer (cover preload)
+        let mut out = QRowOut::default(); // what the rows saw: press for a drag, right-click press, row under the pointer (cover preload)
+        let rc = QRowCtx { row_h, tx, txt, now, filtering, sel_mode, q_file, audio_on, qn, rc_block, kb_q };
         let q_out = q_sa.show_viewport(ui, |ui, viewport| {
             ui.with_visual_transform(egui::emath::TSTransform::from_translation(egui::vec2(0.0, -over)), |ui| {
             ui.set_clip_rect(ui.clip_rect().translate(egui::vec2(0.0, over)));
@@ -120,91 +115,8 @@ impl App {
                 if drag_j == Some(i) {
                     continue; // drawn last, on top
                 }
-                let s = self.queue[i].clone();
                 let rect = row_rect(slot);
-                let resp = ui.interact(rect, ui.make_persistent_id(("qrow", i)), egui::Sense::click());
-                let playing = self.cur == Some(i);
-                let sel_row = sel_mode && self.q_sel.contains(&s.path);
-                if !filtering && resp.contains_pointer() && ui.input(|inp| inp.pointer.button_pressed(egui::PointerButton::Secondary)) {
-                    if let Some(p) = ui.input(|inp| inp.pointer.interact_pos()) {
-                        rc_press = Some((i, p));
-                    }
-                }
-                let off = self.q_drag.as_mut().map_or(0.0, |d| d.offset(i, now));
-                let vrect = rect.translate(egui::vec2(0.0, off));
-                {
-                    let hov_row = drag_j.is_none() && row_hovered(ui, rect, &resp);
-                    if drag_j.is_none() {
-                        if sel_row {
-                            ui.painter().rect_filled(vrect, 4.0, egui::Color32::from_white_alpha(20)); // #upn li.sel
-                        } else {
-                            row_bg(ui, vrect, &resp);
-                            if playing {
-                                if let Some(ht) = self.q_hl {
-                                    let e = (now - ht) as f32;
-                                    let a = if e < 1.32 { 1.0 } else { (1.0 - (e - 1.32) / 0.88).max(0.0) };
-                                    ui.painter().rect_filled(vrect, 4.0, egui::Color32::from_rgba_unmultiplied(29, 185, 84, (0.28 * 255.0 * a) as u8));
-                                }
-                            }
-                        }
-                        if kb_q == Some(slot) {
-                            kb_ring(ui, vrect);
-                        }
-                    }
-                    let art = art_of(&self.art, &s, false);
-                    row_draw(ui, vrect, tx, txt, &shown_title(&s, q_file), &artist_of(&s), playing, false, art.as_ref());
-                    if sel_mode {
-                        q_check(ui, vrect, sel_row);
-                    }
-                    if hov_row {
-                        hov_q = Some(s.clone());
-                        row_play_overlay(ui, vrect, tx, playing && audio_on);
-                    }
-                    if playing {
-                        row_eq(ui, vrect, &self.eq);
-                    }
-                    // grip (HTML: left 2, 20 wide, opacity 0 -> 1 on hover, .12 s)
-                    let grip = egui::Rect::from_min_size(rect.min, egui::vec2(22.0, row_h));
-                    if !filtering && !sel_mode {
-                        let gr = ui.interact(grip, ui.make_persistent_id(("qgrip", i)), egui::Sense::drag()).on_hover_cursor(egui::CursorIcon::Grab);
-                        let ga = ui.ctx().animate_bool_with_time(ui.make_persistent_id(("qgrip_a", i)), hov_row || (drag_j.is_none() && gr.hovered()), 0.12);
-                        if ga > 0.0 {
-                            icons::paint(ui.painter(), egui::pos2(vrect.left() + 12.0, vrect.center().y), 16.0, "grip", MUTED.gamma_multiply(ga));
-                        }
-                        if gr.is_pointer_button_down_on() && ui.input(|i| i.pointer.primary_pressed()) {
-                            if let Some(p) = ui.input(|i| i.pointer.interact_pos()) {
-                                q_press = Some((i, p.y));
-                            }
-                        }
-                    }
-                    // "..." (HTML .mb: 32 circle, right 6, top 16, fades in on hover .12 s, hover bg #2a2a2a)
-                    let mc = egui::pos2(vrect.right() - 22.0, vrect.center().y);
-                    let mr = egui::Rect::from_center_size(mc, egui::vec2(32.0, 32.0));
-                    let mresp = ui.interact(mr, ui.make_persistent_id(("qmore", i)), egui::Sense::click());
-                    let ma = ui.ctx().animate_bool_with_time(ui.make_persistent_id(("qmore_a", i)), drag_j.is_none() && (hov_row || mresp.hovered()), 0.12);
-                    if ma > 0.0 {
-                        if mresp.hovered() {
-                            ui.painter().circle_filled(mc, 16.0, egui::Color32::from_rgb(42, 42, 42).gamma_multiply(ma));
-                        }
-                        icons::paint(ui.painter(), mc, 20.0, "more", (if mresp.hovered() { egui::Color32::WHITE } else { MUTED }).gamma_multiply(ma));
-                    }
-                    // HTML upn.onclick: cover of the current song = play / pause; clicking any other song plays it
-                    let cov = on_cover(ui, vrect, tx);
-                    if sel_mode {
-                        if resp.clicked() && !mresp.hovered() {
-                            acts.toggle = Some((i, ui.input(|inp| inp.modifiers.shift)));
-                        }
-                    } else if resp.clicked() && cov && playing && !mresp.hovered() {
-                        acts.cover_tog = true;
-                    } else if (resp.double_clicked() || (resp.clicked() && cov)) && !mresp.hovered() && !(cov && playing) {
-                        acts.play = Some(i);
-                    }
-                    let mut menu = |ui: &mut egui::Ui| self.q_row_menu(ui, i, &s, qn, filtering, &mut acts);
-                    if !rc_block {
-                        resp.context_menu(|ui| menu(ui));
-                    }
-                    egui::Popup::menu(&mresp).align(egui::RectAlign::BOTTOM_END).gap(3.0).show(|ui| menu(ui));
-                }
+                self.q_row(ui, slot, i, rect, drag_j.is_some(), &rc, &mut out, &mut acts);
             }
             // the dragged row on top: #2c2c2c, radius 6, shadow 0 8px 24px rgba(0,0,0,.55), scale 1.02
             if let Some(j) = drag_j {
@@ -212,13 +124,150 @@ impl App {
             }
             });
         });
-        if let Some((i, p)) = rc_press {
+        self.q_presses(ui, &out, rc_block, qn, row_h);
+        self.q_after(ui, q_out.inner_rect, q_out.content_size.y, q_out.state.offset().y, ac, qn, rows, filtering);
+        self.q_apply(ctx, acts, kb_q, out.hov_q);
+        });
+        if !phone {
+            self.ly_pact(ui, q_area);
+        }
+    }
+
+    /// Queue pane while the lyrics show: the lyrics pane takes the place of the list; right-click anywhere goes back to the player.
+    #[allow(clippy::too_many_arguments)]
+    fn q_lyrics(&mut self, ui: &mut egui::Ui, ctx: &egui::Context, phone: bool, q_area: egui::Rect, q_a: egui::Color32, q_b: egui::Color32, ac: egui::Color32, tools_gap: f32, q_rect: egui::Rect) {
+        let tools_right = if phone { ctx.content_rect().right() } else { q_area.right() } - tools_gap; // phone: the pane is inset
+        self.lyrics_pane(ui, q_area, q_a, q_b, ac, tools_right, phone);
+        if !phone {
+            self.ly_pact(ui, q_area);
+        }
+        // right-click anywhere on the lyrics goes straight to the player (phone: the player view; wide: leave the lyrics pane)
+        let ly_bg = ui.interact(q_area, ui.make_persistent_id("ly_bg"), egui::Sense::hover());
+        if ly_bg.contains_pointer() && self.lyed.is_none() && ctx.input(|i| i.pointer.button_clicked(egui::PointerButton::Secondary)) {
+            if phone {
+                self.pview = 1;
+            } else {
+                self.ly_set_pane(false);
+            }
+        }
+        ui.allocate_rect(q_rect, egui::Sense::hover());
+    }
+
+    /// While searching the list shows the matches only: makes the match cache when the text or the queue changed, lets go of it when the search closed.
+    fn q_hits_prepare(&mut self, filtering: bool, qn: usize) -> Option<Arc<Vec<usize>>> {
+        // while searching, the list shows the matches only (no dragging); the cache is redone when the text or the queue changes
+        if filtering {
+            // R296: the key holds the songs themselves, so a replaced song (tag edit, rescan) is never taken for the old one
+            let same = self.q_hits_key.0 == self.q_search && self.q_hits_key.1.len() == qn && self.q_hits_key.1.iter().zip(self.queue.iter()).all(|(a, b)| Arc::ptr_eq(a, b));
+            if !same {
+                self.q_hits = Arc::new(qsort::search(&self.queue, &self.q_search));
+                self.q_hits_key = (self.q_search.clone(), self.queue.clone());
+            }
+            self.q_drag = None;
+        } else if !self.q_hits_key.1.is_empty() {
+            self.q_hits_key = (String::new(), Vec::new()); // search closed: let go of the songs held for the cache
+        }
+        filtering.then(|| Arc::clone(&self.q_hits))
+    }
+
+    /// One queue row: background, text, grip, `...` button, clicks and menus. What it picked goes into `acts` / `o` for `q_apply` and the press handling.
+    #[allow(clippy::too_many_arguments)]
+    fn q_row(&mut self, ui: &mut egui::Ui, slot: usize, i: usize, rect: egui::Rect, dragging: bool, c: &QRowCtx, o: &mut QRowOut, acts: &mut QActs) {
+        let s = self.queue[i].clone();
+        let resp = ui.interact(rect, ui.make_persistent_id(("qrow", i)), egui::Sense::click());
+        let playing = self.cur == Some(i);
+        let sel_row = c.sel_mode && self.q_sel.contains(&s.path);
+        if !c.filtering && resp.contains_pointer() && ui.input(|inp| inp.pointer.button_pressed(egui::PointerButton::Secondary)) {
+            if let Some(p) = ui.input(|inp| inp.pointer.interact_pos()) {
+                o.rc_press = Some((i, p));
+            }
+        }
+        let off = self.q_drag.as_mut().map_or(0.0, |d| d.offset(i, c.now));
+        let vrect = rect.translate(egui::vec2(0.0, off));
+        {
+            let hov_row = !dragging && row_hovered(ui, rect, &resp);
+            if !dragging {
+                if sel_row {
+                    ui.painter().rect_filled(vrect, 4.0, egui::Color32::from_white_alpha(20)); // #upn li.sel
+                } else {
+                    row_bg(ui, vrect, &resp);
+                    if playing {
+                        if let Some(ht) = self.q_hl {
+                            let e = (c.now - ht) as f32;
+                            let a = if e < 1.32 { 1.0 } else { (1.0 - (e - 1.32) / 0.88).max(0.0) };
+                            ui.painter().rect_filled(vrect, 4.0, egui::Color32::from_rgba_unmultiplied(29, 185, 84, (0.28 * 255.0 * a) as u8));
+                        }
+                    }
+                }
+                if c.kb_q == Some(slot) {
+                    kb_ring(ui, vrect);
+                }
+            }
+            let art = art_of(&self.art, &s, false);
+            row_draw(ui, vrect, c.tx, c.txt, &shown_title(&s, c.q_file), &artist_of(&s), playing, false, art.as_ref());
+            if c.sel_mode {
+                q_check(ui, vrect, sel_row);
+            }
+            if hov_row {
+                o.hov_q = Some(s.clone());
+                row_play_overlay(ui, vrect, c.tx, playing && c.audio_on);
+            }
+            if playing {
+                row_eq(ui, vrect, &self.eq);
+            }
+            // grip (HTML: left 2, 20 wide, opacity 0 -> 1 on hover, .12 s)
+            let grip = egui::Rect::from_min_size(rect.min, egui::vec2(22.0, c.row_h));
+            if !c.filtering && !c.sel_mode {
+                let gr = ui.interact(grip, ui.make_persistent_id(("qgrip", i)), egui::Sense::drag()).on_hover_cursor(egui::CursorIcon::Grab);
+                let ga = ui.ctx().animate_bool_with_time(ui.make_persistent_id(("qgrip_a", i)), hov_row || (!dragging && gr.hovered()), 0.12);
+                if ga > 0.0 {
+                    icons::paint(ui.painter(), egui::pos2(vrect.left() + 12.0, vrect.center().y), 16.0, "grip", MUTED.gamma_multiply(ga));
+                }
+                if gr.is_pointer_button_down_on() && ui.input(|i| i.pointer.primary_pressed()) {
+                    if let Some(p) = ui.input(|i| i.pointer.interact_pos()) {
+                        o.q_press = Some((i, p.y));
+                    }
+                }
+            }
+            // "..." (HTML .mb: 32 circle, right 6, top 16, fades in on hover .12 s, hover bg #2a2a2a)
+            let mc = egui::pos2(vrect.right() - 22.0, vrect.center().y);
+            let mr = egui::Rect::from_center_size(mc, egui::vec2(32.0, 32.0));
+            let mresp = ui.interact(mr, ui.make_persistent_id(("qmore", i)), egui::Sense::click());
+            let ma = ui.ctx().animate_bool_with_time(ui.make_persistent_id(("qmore_a", i)), !dragging && (hov_row || mresp.hovered()), 0.12);
+            if ma > 0.0 {
+                if mresp.hovered() {
+                    ui.painter().circle_filled(mc, 16.0, egui::Color32::from_rgb(42, 42, 42).gamma_multiply(ma));
+                }
+                icons::paint(ui.painter(), mc, 20.0, "more", (if mresp.hovered() { egui::Color32::WHITE } else { MUTED }).gamma_multiply(ma));
+            }
+            // HTML upn.onclick: cover of the current song = play / pause; clicking any other song plays it
+            let cov = on_cover(ui, vrect, c.tx);
+            if c.sel_mode {
+                if resp.clicked() && !mresp.hovered() {
+                    acts.toggle = Some((i, ui.input(|inp| inp.modifiers.shift)));
+                }
+            } else if resp.clicked() && cov && playing && !mresp.hovered() {
+                acts.cover_tog = true;
+            } else if (resp.double_clicked() || (resp.clicked() && cov)) && !mresp.hovered() && !(cov && playing) {
+                acts.play = Some(i);
+            }
+            let mut menu = |ui: &mut egui::Ui| self.q_row_menu(ui, i, &s, c.qn, c.filtering, &mut *acts);
+            if !c.rc_block {
+                resp.context_menu(|ui| menu(ui));
+            }
+            egui::Popup::menu(&mresp).align(egui::RectAlign::BOTTOM_END).gap(3.0).show(|ui| menu(ui));
+        }
+    }
+
+    /// After the list: a right-click press starts the swipe select, a grip press starts a drag; the grabbing cursor while it runs.
+    fn q_presses(&mut self, ui: &mut egui::Ui, o: &QRowOut, rc_block: bool, qn: usize, row_h: f32) {
+        if let Some((i, p)) = o.rc_press {
             if self.q_rc.is_none() && self.q_drag.is_none() && !rc_block {
                 self.q_rc = Some(QRc { j0: i, x0: p.x, y0: p.y, go: false, j1: None, base: std::collections::HashSet::new(), mode: true });
                 rp(ui.ctx());
             }
         }
-        if let Some((i, y)) = q_press {
+        if let Some((i, y)) = o.q_press {
             if self.q_drag.is_none() {
                 self.q_drag = Some(QueueDrag::new(i, qn, row_h, y));
                 rp(ui.ctx());
@@ -227,12 +276,17 @@ impl App {
         if self.q_drag.as_ref().is_some_and(|d| d.go) {
             ui.ctx().set_cursor_icon(egui::CursorIcon::Grabbing);
         }
-        self.q_view = q_out.inner_rect;
-        self.q_off = q_out.state.offset().y;
-        self.q_view_h = q_out.inner_rect.height();
-        self.q_sc.post(ui.layer_id(), q_out.inner_rect, q_out.content_size.y, self.q_off);
-        self.q_sc.glow(ui.painter(), q_out.inner_rect, ac);
-        if let Some(y) = hsb(ui, "queue", q_out.inner_rect, q_out.content_size.y, q_out.state.offset().y, 4.0) {
+    }
+
+    /// After the list: remembers the view (rect, offset), scroll glow and bar, and paints the empty / no-match hint.
+    #[allow(clippy::too_many_arguments)]
+    fn q_after(&mut self, ui: &mut egui::Ui, inner: egui::Rect, content_h: f32, off: f32, ac: egui::Color32, qn: usize, rows: usize, filtering: bool) {
+        self.q_view = inner;
+        self.q_off = off;
+        self.q_view_h = inner.height();
+        self.q_sc.post(ui.layer_id(), inner, content_h, self.q_off);
+        self.q_sc.glow(ui.painter(), inner, ac);
+        if let Some(y) = hsb(ui, "queue", inner, content_h, off, 4.0) {
             self.q_req = Some(y);
         }
         // R294: painted into the list area; the `ScrollArea` takes all free height, a label after it falls outside the pane
@@ -244,15 +298,10 @@ impl App {
             None
         };
         if let Some(h) = hint {
-            let r = q_out.inner_rect.shrink(8.0);
+            let r = inner.shrink(8.0);
             let col = ui.visuals().weak_text_color();
             let g = ui.painter().layout(h.to_string(), egui::FontId::proportional(14.0), col, r.width().max(0.0));
             ui.painter().with_clip_rect(r).galley(r.min, g, col);
-        }
-        self.q_apply(ctx, acts, kb_q, hov_q);
-        });
-        if !phone {
-            self.ly_pact(ui, q_area);
         }
     }
 
