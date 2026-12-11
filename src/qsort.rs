@@ -177,12 +177,13 @@ pub fn order(queue: &[Arc<Song>], by: QSort, desc: bool, stats: &HashMap<String,
                 t.push('\0');
                 skey_into(t, &d);
             };
+            // R299: the number marks an empty tag, which stays at the end in both directions
             let tagged = |x: &str| {
                 let mut t = String::new();
-                skey_into(&mut t, if x.is_empty() { "\u{ffff}" } else { x });
+                skey_into(&mut t, x);
                 t.push('\0');
                 title_key(&mut t);
-                t
+                (t, i64::from(x.is_empty()))
             };
             let stat = || stats.get(&s.path).copied().unwrap_or((0, 0));
             let mut tie = String::new();
@@ -195,9 +196,9 @@ pub fn order(queue: &[Arc<Song>], by: QSort, desc: bool, stats: &HashMap<String,
                     title_key(&mut t);
                     (t, 0)
                 }
-                QSort::Artist => (tagged(&s.artist), 0),
-                QSort::Album => (tagged(&s.album), 0),
-                QSort::Genre => (tagged(&s.genre), 0),
+                QSort::Artist => tagged(&s.artist),
+                QSort::Album => tagged(&s.album),
+                QSort::Genre => tagged(&s.genre),
                 QSort::Name => {
                     let mut t = String::new();
                     skey_into(&mut t, &stem(&s.path));
@@ -229,7 +230,8 @@ pub fn order(queue: &[Arc<Song>], by: QSort, desc: bool, stats: &HashMap<String,
         if numeric {
             flip(x.1.cmp(&y.1)).then_with(|| x.2.cmp(&y.2))
         } else {
-            flip(x.0.cmp(&y.0))
+            // x.1 is 0 for every text sort but an empty artist / album / genre: those go last, not flipped
+            x.1.cmp(&y.1).then_with(|| flip(x.0.cmp(&y.0)))
         }
     });
     v

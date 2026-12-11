@@ -113,6 +113,8 @@ pub fn remove_folder(c: &Connection, p: &str) {
     let _ = c.execute("DELETE FROM folders WHERE path=?1", params![p]);
     let like = format!("{}%", escape_like(&with_sep(p)));
     let _ = c.execute("DELETE FROM songs WHERE path LIKE ?1 ESCAPE '\\'", params![like]);
+    // the quality verdict is only a cache; favourites, play counts and dates added stay on purpose (the songs may come back)
+    let _ = c.execute("DELETE FROM quality WHERE path LIKE ?1 ESCAPE '\\'", params![like]);
 }
 
 pub fn with_sep(p: &str) -> String {
@@ -194,8 +196,10 @@ pub fn delete_paths(c: &mut Connection, paths: &[String]) -> rusqlite::Result<()
     let tx = c.transaction()?;
     {
         let mut st = tx.prepare("DELETE FROM songs WHERE path=?1")?;
+        let mut qst = tx.prepare("DELETE FROM quality WHERE path=?1")?; // cache only, see `remove_folder`
         for p in paths {
             st.execute(params![p])?;
+            qst.execute(params![p])?;
         }
     }
     tx.commit()
