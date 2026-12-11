@@ -8,7 +8,7 @@ use std::sync::mpsc::Sender;
 use std::sync::{Arc, Mutex, OnceLock};
 
 // MusicBrainz asks for a User-Agent in the form `AppName/version ( contact URL or e-mail )`. Plain documented form since v1.4g.
-const UA_MB: &str = "rsmus/5.59 ( https://github.com/ai-alb/rsp )";
+const UA_MB: &str = "rsmus/5.60 ( https://github.com/ai-alb/rsp )";
 const NE: &str = "https://music.163.com/";
 const PER_SOURCE: usize = 8;
 /// A download larger than this is refused.
@@ -104,9 +104,8 @@ pub(crate) fn mb_get(url: &str) -> Result<(u16, String), String> {
             let mut last = LAST.lock().unwrap_or_else(|e| e.into_inner());
             if let Some(t) = *last {
                 let gap = Duration::from_millis(1100);
-                if t.elapsed() < gap {
-                    std::thread::sleep(gap - t.elapsed());
-                }
+                // one `elapsed()` call: a second call after the check can be longer than `gap`, and `gap - elapsed` then panics
+                std::thread::sleep(gap.saturating_sub(t.elapsed()));
             }
             *last = Some(Instant::now());
         }
