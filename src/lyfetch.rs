@@ -124,7 +124,7 @@ impl App {
                     let lrc = std::path::Path::new(&it.path).with_extension("lrc");
                     if lrc.exists() {
                         let _ = tx.send(LyMsg::Skip);
-                        ctx.request_repaint();
+                        crate::app::rp(&ctx);
                         continue;
                     }
                     // R263: a panic in the lookup must not end the worker silently (the job would never finish): it counts as an error for this song
@@ -139,11 +139,11 @@ impl App {
                     }))
                     .unwrap_or_else(|_| LyMsg::Err("Lyrics lookup failed for one song".to_string()));
                     let _ = tx.send(m);
-                    ctx.request_repaint();
+                    crate::app::rp(&ctx);
                     std::thread::sleep(Duration::from_millis(150)); // be kind to the free service
                 }
                 let _ = tx.send(LyMsg::Idle);
-                ctx.request_repaint();
+                crate::app::rp(&ctx);
             });
         }
         self.status = format!("Lyrics: 0 / {} looked up \u{b7} 0 found", todo.len());
@@ -205,7 +205,7 @@ impl App {
             if changed {
                 self.status = format!("Lyrics: {} / {} looked up \u{b7} {} found", j.done, j.total, j.found);
             }
-            ctx.request_repaint_after(Duration::from_millis(250));
+            crate::app::rp_after(ctx, Duration::from_millis(250));
             self.ly_job = Some(j);
             return;
         }
