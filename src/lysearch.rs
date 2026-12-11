@@ -3,7 +3,7 @@
 use regex::Regex;
 use serde_json::Value;
 use std::sync::{Mutex, OnceLock};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 use unicode_normalization::UnicodeNormalization;
 
 macro_rules! re {
@@ -366,12 +366,18 @@ fn ne_search(title: &str, artist: &str, free: &str) -> Result<Vec<Cand>, String>
     if !title.is_empty() && free.is_empty() && title != q {
         queries.push(title.to_string());
     }
+    // R274: no further NetEase request after this (one already running ends by its own timeout): the picker waits for every source
+    let deadline = Instant::now() + Duration::from_secs(15);
     let mut songs: Vec<Value> = vec![];
     let mut last_err: Option<String> = None;
     'outer: for query in &queries {
         for path in ["api/cloudsearch/pc", "api/search/get/web"] {
             let mut d: Option<Value> = None;
             for _ in 0..2 {
+                if Instant::now() >= deadline {
+                    last_err.get_or_insert_with(|| "timed out".to_string());
+                    break 'outer;
+                }
                 let body = format!("s={}&type=1&limit=6&offset=0&total=true&csrf_token=", uenc(query));
                 match http_json(&format!("{NE}{path}"), Some(&body), &hdr) {
                     Ok(v) => {
@@ -400,7 +406,7 @@ fn ne_search(title: &str, artist: &str, free: &str) -> Result<Vec<Cand>, String>
         for url in ["api/song/lyric?lv=-1&kv=-1&tv=-1&id=", "api/song/lyric?lv=1&kv=1&tv=-1&id=", "api/song/lyric/v1?lv=-1&kv=-1&tv=-1&rv=-1&yv=-1&id="] {
             let ly = http_json(&format!("{NE}{url}{id}"), None, &[("Referer", NE), ("Cookie", "appver=2.0.2; os=pc")]).ok();
             txt = ly.as_ref().and_then(|v| v.pointer("/lrc/lyric")).and_then(|v| v.as_str()).unwrap_or("").trim().to_string();
-            if !txt.is_empty() {
+            if !txt.is_empty() || Instant::now() >= deadline {
                 break;
             }
         }
@@ -427,7 +433,11 @@ fn ne_search(title: &str, artist: &str, free: &str) -> Result<Vec<Cand>, String>
         let hs: Vec<_> = songs.iter().map(|s| sc.spawn(|| one(s))).collect();
         hs.into_iter().map(|h| h.join().ok().flatten()).collect()
     });
-    Ok(out.into_iter().flatten().collect())
+    let out: Vec<Cand> = out.into_iter().flatten().collect();
+    if out.is_empty() && Instant::now() >= deadline {
+        return Err("timed out".to_string());
+    }
+    Ok(out)
 }
 
 // ----------------------------------------------------- helper-style match filter

@@ -60,15 +60,15 @@ static LY_RX: std::sync::Mutex<Option<(String, Receiver<(String, String, String)
 static LY_CTX: std::sync::OnceLock<egui::Context> = std::sync::OnceLock::new();
 
 impl App {
-    fn ly_song(&self) -> Option<String> {
-        self.cur.and_then(|i| self.queue.get(i)).map(|s| s.path.clone())
+    fn ly_song(&self) -> Option<&str> {
+        self.cur.and_then(|i| self.queue.get(i)).map(|s| s.path.as_str())
     }
 
     /// Once per frame, before the panes: load the .lrc of a new song and decide what the right pane shows.
     fn ly_sync(&mut self) {
         let path = self.ly_song();
-        if path != self.ly.path {
-            self.ly.path = path;
+        if path != self.ly.path.as_deref() {
+            self.ly.path = path.map(str::to_string);
             self.ly.over = None; // a choice made in auto-hide mode is for one song
             self.ly.doc = Default::default();
             self.ly_fade_reset();
@@ -207,10 +207,12 @@ impl App {
         if self.lyp.is_some() || self.lyed.is_some() || self.ly_ask.is_some() {
             return;
         }
-        let (hover, now, events) = ctx.input(|i| (i.pointer.hover_pos(), i.time, i.events.clone()));
+        let (hover, now) = ctx.input(|i| (i.pointer.hover_pos(), i.time));
         if !hover.is_some_and(|p| rect.contains(p)) {
             return;
         }
+        // the wheel events only: a pasted text must not be copied along
+        let events: Vec<egui::Event> = ctx.input(|i| i.events.iter().filter(|e| matches!(e, egui::Event::MouseWheel { .. })).cloned().collect());
         for ev in events {
             let egui::Event::MouseWheel { unit, delta, modifiers, .. } = ev else { continue };
             let r = if delta.x.abs() > delta.y.abs() { delta.x } else { delta.y };

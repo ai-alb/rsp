@@ -103,7 +103,7 @@ impl App {
         let Some(mut p) = self.lyp.take() else { return };
         let now = ctx.input(|i| i.time);
         lyp_poll(ctx, &mut p);
-        let same = self.ly_song().as_deref() == Some(p.path.as_str());
+        let same = self.ly_song() == Some(p.path.as_str());
         let (pos, playing) = self.engine.as_ref().map_or((0.0, false), |e| (e.position(), e.is_playing()));
         let has = if self.ly.path.as_deref() == Some(p.path.as_str()) { !self.ly.doc.is_empty() } else { p.has_file };
         let act_line = if same && !p.preview.synced.is_empty() { p.preview.current(pos) } else { None };
