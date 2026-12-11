@@ -31,21 +31,29 @@ impl Doc {
     }
 }
 
-/// `m:ss`, `m:ss.x` -> seconds.
+/// `m:ss`, `m:ss.x`, `m:ss:xx` (old LRC tools) -> seconds.
 fn stamp(s: &str) -> Option<f64> {
     let (m, sec) = s.split_once(':')?;
     if m.is_empty() || !m.bytes().all(|b| b.is_ascii_digit()) {
         return None;
     }
-    let (whole, frac) = match sec.split_once('.') {
+    let (whole, frac) = match sec.split_once(['.', ':']) {
         Some((w, f)) => (w, Some(f)),
         None => (sec, None),
     };
+    // after a second colon only two digits count (hundredths)
+    if sec.as_bytes().get(whole.len()) == Some(&b':') && frac.is_some_and(|f| f.len() != 2) {
+        return None;
+    }
     let digits = |x: &str| !x.is_empty() && x.bytes().all(|b| b.is_ascii_digit());
     if !digits(whole) || frac.is_some_and(|f| !digits(f)) {
         return None;
     }
-    Some(m.parse::<f64>().ok()? * 60.0 + sec.parse::<f64>().ok()?)
+    let secs = match frac {
+        Some(f) => format!("{whole}.{f}").parse::<f64>().ok()?,
+        None => whole.parse::<f64>().ok()?,
+    };
+    Some(m.parse::<f64>().ok()? * 60.0 + secs)
 }
 
 /// `<m:ss.xx>` word stamps inside a line.
@@ -76,7 +84,8 @@ pub fn parse(text: &str) -> Doc {
                 _ => None,
             };
             if let Some(close) = close {
-                if let Some(end) = rest.find(close) {
+                // tags are short: a bounded look keeps a line of unclosed brackets linear
+                if let Some(end) = rest.bytes().take(256).position(|b| b == close as u8) {
                     let inner = &rest[1..end];
                     if c == '[' {
                         if let Some(t) = stamp(inner) {

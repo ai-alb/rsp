@@ -28,7 +28,7 @@ fn lyed_stamp(text: &mut String, cursor: usize, secs: f64) -> usize {
     let cs = (secs.max(0.0) * 100.0).round() as u64;
     let ts = format!("[{:02}:{:02}.{:02}]", cs / 6000, cs % 6000 / 100, cs % 100);
     let line: String = chars[s..e].iter().collect();
-    let line = regex::Regex::new(r"^(\s*\[\d+:\d+(?:\.\d+)?\])+\s*").map(|r| r.replace(&line, "").into_owned()).unwrap_or(line);
+    let line = regex::Regex::new(r"^(\s*\[\d+:\d+(?:\.\d+|:\d{2})?\])+\s*").map(|r| r.replace(&line, "").into_owned()).unwrap_or(line);
     let new_line = format!("{ts}{line}");
     let mut out: Vec<char> = chars[..s].to_vec();
     out.extend(new_line.chars());

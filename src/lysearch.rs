@@ -67,7 +67,7 @@ pub fn query_of(title: &str, artist: &str) -> Query {
         }
     }
     let artist = re!(r"(?i)\s*(?:;|\s+feat\.?\s|\s+ft\.?\s|\s+featuring\s)\s*").split(&artist).next().unwrap_or("").trim().to_string();
-    let c = re!(r"\s*[\(\[].*?[\)\]]\s*").replace_all(&title, " ").into_owned();
+    let c = re!(r"\s*[\(\[（［【].*?[\)\]）］】]\s*").replace_all(&title, " ").into_owned();
     let c = re!(r"(?i)\s+-\s+(?:remaster|live|mono|stereo|single|radio|version|edit).*$").replace(&c, "").into_owned();
     let clean = re!(r"\s+").replace_all(&c, " ").trim().to_string();
     Query { title, artist, clean }
@@ -185,7 +185,9 @@ fn lrclib_cand(x: &Value) -> Option<Cand> {
 fn ly_norm(s: &str) -> String {
     let l = s.to_lowercase();
     let d: String = l.nfkd().filter(|c| !('\u{300}'..='\u{36f}').contains(c)).collect();
-    let d = re!(r"\(.*?\)|\[.*?\]").replace_all(&d, " ").into_owned();
+    // NFKD above already turned full-width ( ) [ ] into ASCII; a title that is one bracket keeps its text
+    let cut = re!(r"\(.*?\)|\[.*?\]|【.*?】").replace_all(&d, " ");
+    let d = if cut.chars().any(char::is_alphanumeric) { cut.into_owned() } else { d };
     let d = re!(r"\b(?:feat|ft|featuring)\b.*$").replace(&d, " ").into_owned();
     // letters and digits of every script (CJK titles must not normalise to an empty string)
     re!(r"[^\p{L}\p{M}\p{N}]+").replace_all(&d, " ").trim().to_string()
@@ -399,7 +401,7 @@ fn ne_search(title: &str, artist: &str, free: &str) -> Result<Vec<Cand>, String>
         if txt.is_empty() {
             return None;
         }
-        let timed = re!(r"\[\d+:\d+(?:\.\d+)?\]").is_match(&txt);
+        let timed = re!(r"\[\d+:\d+(?:\.\d+|:\d{2})?\]").is_match(&txt);
         let artists = s.get("artists").or_else(|| s.get("ar")).and_then(|v| v.as_array()).cloned().unwrap_or_default();
         let album = s.pointer("/album/name").or_else(|| s.pointer("/al/name")).and_then(|v| v.as_str()).unwrap_or("").to_string();
         let dur = s.get("duration").and_then(|v| v.as_f64()).or_else(|| s.get("dt").and_then(|v| v.as_f64())).unwrap_or(0.0) / 1000.0;
