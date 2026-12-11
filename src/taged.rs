@@ -452,7 +452,10 @@ impl App {
     fn taged_paste(&mut self, ctx: &egui::Context, e: &mut TagEd) -> bool {
         if let Some(t0) = e.paste_wait {
             let got = ctx.input(|i| i.events.iter().find_map(|ev| if let egui::Event::Paste(t) = ev { Some(t.clone()) } else { None }));
-            if let Some(text) = got {
+            if got.is_some() && taged_any(e) {
+                e.paste_wait = None;
+                e.msg = Some("Save or discard the typed tags first, then use LLM paste.".to_string()); // the list replaces this editor (R337)
+            } else if let Some(text) = got {
                 let paths = e.paths.clone();
                 match self.tlp_open_llm(ctx, &paths, &text) {
                     Ok(()) => return true, // the tag editor closes, the list opens
@@ -483,6 +486,8 @@ impl App {
                 let artist = e.basic.get(1).map(|f| f.text.clone()).unwrap_or_default();
                 let title = e.basic.get(0).map(|f| f.text.clone()).unwrap_or_default();
                 self.tf_open_single(ctx, paths, artist, title);
+            } else if taged_any(e) {
+                e.msg = Some("Save or discard the typed tags first, then use Find online.".to_string()); // the list replaces this editor (R337)
             } else {
                 self.tf_open_many(ctx, paths);
                 return false; // the tag editor closes, the list opens

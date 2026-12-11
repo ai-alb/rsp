@@ -74,9 +74,70 @@ fn ly_file_write(path: &str, text: &str) -> bool {
     write_synced(&std::path::Path::new(path).with_extension("lrc"), text)
 }
 
+/// A lyrics file write for the writer thread (R327): the flush to disk never runs on the UI thread.
+enum LyJob {
+    /// `<song>.lrc`; `kind` is the word for the status line.
+    Lrc { path: String, text: String, kind: String },
+    /// `<song>.<ext>` (translation or word list) and the database key `<key>:<path>`.
+    Side { path: String, ext: String, key: String, text: String },
+}
+
+struct LyDone {
+    job: LyJob,
+    filed: bool,
+}
+
+fn ly_run_job(job: LyJob) -> LyDone {
+    let filed = match &job {
+        LyJob::Lrc { path, text, .. } => ly_file_write(path, text),
+        LyJob::Side { path, ext, text, .. } => write_synced(&std::path::Path::new(path).with_extension(ext.as_str()), text),
+    };
+    LyDone { job, filed }
+}
+
+/// One thread that writes lyrics files in the order they were asked for. The app waits for it at exit (`Drop`).
+struct LyWriter {
+    tx: Option<std::sync::mpsc::Sender<LyJob>>,
+    rx: Receiver<LyDone>,
+    thread: Option<std::thread::JoinHandle<()>>,
+    pending: usize, // jobs sent whose answer has not been taken yet
+}
+
+impl LyWriter {
+    /// Without the thread (it did not start) `ly_submit` writes on the caller's thread as before.
+    fn new() -> Self {
+        let (jtx, jrx) = channel::<LyJob>();
+        let (dtx, drx) = channel::<LyDone>();
+        let run = move || {
+            while let Ok(job) = jrx.recv() {
+                if dtx.send(ly_run_job(job)).is_err() {
+                    break;
+                }
+                if let Some(c) = LY_CTX.get() {
+                    rp(c); // the answer is applied at the next frame
+                }
+            }
+        };
+        match std::thread::Builder::new().name("lrc-write".into()).spawn(run) {
+            Ok(t) => Self { tx: Some(jtx), rx: drx, thread: Some(t), pending: 0 },
+            Err(_) => Self { tx: None, rx: drx, thread: None, pending: 0 },
+        }
+    }
+}
+
+impl Drop for LyWriter {
+    fn drop(&mut self) {
+        self.tx = None; // ends the thread's loop once the queued writes are done
+        if let Some(t) = self.thread.take() {
+            let _ = t.join();
+        }
+    }
+}
+
 impl App {
     /// Edit lyrics / Add lyrics: for the song that is loaded.
     fn lyed_open(&mut self) {
+        self.ly_write_wait(); // a Save that is still being written must be read back, not the old file
         let Some(s) = self.cur.and_then(|i| self.queue.get(i)).cloned() else { return };
         let stem = std::path::Path::new(&s.path).file_stem().map(|x| x.to_string_lossy().into_owned()).unwrap_or_default();
         let title = if s.title.is_empty() { stem } else { s.title.clone() };
@@ -99,15 +160,70 @@ impl App {
         }
     }
 
-    /// Writes `<song>.lrc` (the app database when the folder is read-only) and refreshes everything that shows lyrics.
-    /// Returns true when the file was written, false when the text went to the app database.
-    fn ly_write(&mut self, path: &str, text: &str) -> bool {
-        let filed = ly_file_write(path, text);
-        self.ly_write_done(path, text, filed);
-        filed
+    /// Sends a file write to the writer thread; its answer is applied by `ly_write_poll`.
+    fn ly_submit(&mut self, job: LyJob) {
+        let back = match self.lyw.tx.as_ref() {
+            Some(tx) => tx.send(job).err().map(|e| e.0),
+            None => Some(job),
+        };
+        match back {
+            None => self.lyw.pending += 1,
+            Some(job) => {
+                let d = ly_run_job(job); // no writer thread: written here
+                self.ly_finish(d);
+            }
+        }
     }
 
-    /// Second half of `ly_write`: database, flag and refresh. No file call, so it is safe on the UI thread.
+    /// Once per frame: applies the answers of the writer thread.
+    fn ly_write_poll(&mut self) {
+        while self.lyw.pending > 0 {
+            match self.lyw.rx.try_recv() {
+                Ok(d) => {
+                    self.lyw.pending -= 1;
+                    self.ly_finish(d);
+                }
+                Err(_) => break,
+            }
+        }
+    }
+
+    /// Waits until every file write sent so far is done and applied: a delete must not run before a write that was asked for earlier.
+    fn ly_write_wait(&mut self) {
+        while self.lyw.pending > 0 {
+            match self.lyw.rx.recv() {
+                Ok(d) => {
+                    self.lyw.pending -= 1;
+                    self.ly_finish(d);
+                }
+                Err(_) => self.lyw.pending = 0,
+            }
+        }
+    }
+
+    /// A file write is done: database, flags, pane and the status line.
+    fn ly_finish(&mut self, d: LyDone) {
+        match d.job {
+            LyJob::Lrc { path, text, kind } => {
+                self.ly_write_done(&path, &text, d.filed);
+                let file = std::path::Path::new(&path).with_extension("lrc");
+                let msg = if d.filed {
+                    format!("{kind} saved as {} next to the song", file.file_name().map(|x| x.to_string_lossy().into_owned()).unwrap_or_default())
+                } else {
+                    format!("{kind} saved in the app database (the .lrc file could not be written, folder read-only?)")
+                };
+                self.say(&msg);
+            }
+            LyJob::Side { path, key, text, .. } => {
+                self.put(&format!("{key}:{path}"), if d.filed { "" } else { text.as_str() });
+                if self.ly.path.as_deref() == Some(path.as_str()) {
+                    self.ly_reload(); // the pane may have read the old file before the write ended
+                }
+            }
+        }
+    }
+
+    /// Second half of the lyrics write: database, flag and refresh. No file call, so it is safe on the UI thread.
     fn ly_write_done(&mut self, path: &str, text: &str, filed: bool) {
         let key = format!("lrc:{path}");
         self.put(&key, if filed { "" } else { text });
@@ -118,14 +234,9 @@ impl App {
         self.ly_refresh(path);
     }
 
+    /// Writes `<song>.lrc` on the writer thread (the app database when the folder is read-only); the status line comes when it ends.
     fn ly_store(&mut self, path: &str, text: &str, kind: &str) {
-        let file = std::path::Path::new(path).with_extension("lrc");
-        let msg = if self.ly_write(path, text) {
-            format!("{kind} saved as {} next to the song", file.file_name().map(|x| x.to_string_lossy().into_owned()).unwrap_or_default())
-        } else {
-            format!("{kind} saved in the app database (the .lrc file could not be written, folder read-only?)")
-        };
-        self.say(&msg);
+        self.ly_submit(LyJob::Lrc { path: path.to_string(), text: text.to_string(), kind: kind.to_string() });
     }
 
     /// Writes `<song>.tl.lrc` (the app database when the folder is read-only). Empty text removes the translation.
@@ -142,19 +253,20 @@ impl App {
     /// `ly_store_tl` / `ly_store_gl`: the side file `<song>.<ext>` and its database copy `<key>:<path>`.
     fn ly_store_side(&mut self, path: &str, ext: &str, key: &str, tl: &str) -> bool {
         let file = std::path::Path::new(path).with_extension(ext);
-        let key = format!("{key}:{path}");
         if tl.is_empty() {
+            self.ly_write_wait(); // an earlier write of this file must end first
             let gone = !file.exists() || std::fs::remove_file(&file).is_ok();
-            self.put(&key, "");
+            self.put(&format!("{key}:{path}"), "");
             return gone;
         }
-        let filed = write_synced(&file, tl); // temp + flush + rename (R259)
-        self.put(&key, if filed { "" } else { tl });
+        // temp + flush + rename (R259) on the writer thread; the database copy is set when it ends
+        self.ly_submit(LyJob::Side { path: path.to_string(), ext: ext.to_string(), key: key.to_string(), text: tl.to_string() });
         true
     }
 
     /// Blank text in the editor = no lyrics any more (HTML saveEd): the .lrc file and the database copy go.
     fn ly_remove(&mut self, path: &str) {
+        self.ly_write_wait();
         let tl_gone = self.ly_store_tl(path, "");
         let gl_gone = self.ly_store_gl(path, "");
         let file = std::path::Path::new(path).with_extension("lrc");

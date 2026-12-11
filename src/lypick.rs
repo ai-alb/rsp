@@ -16,6 +16,7 @@ impl App {
             self.say("A bulk lyrics lookup is running. Stop it first with the + menu.");
             return;
         }
+        self.ly_write_wait(); // the worker below reads the song's lyrics: a write still pending must end first
         let stem = std::path::Path::new(&s.path).file_stem().map(|x| x.to_string_lossy().into_owned()).unwrap_or_default();
         let title = if s.title.is_empty() { stem } else { s.title.clone() };
         let q = crate::lysearch::query_of(&title, &s.artist);

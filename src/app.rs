@@ -218,6 +218,7 @@ struct LibJob {
 pub struct App {
     art: ArtCache,
     db: Connection,
+    lyw: LyWriter, // lyrics files are written through this one (R327)
     qsave: QueueSaver, // queue, current song and position are written through this one only (order kept)
     engine: Option<Engine>,
     engine_err: String,
@@ -457,6 +458,7 @@ impl eframe::App for App {
         if db::write_failed_once() {
             self.say("Could not save a change to the database (busy or full). It may be lost after a restart.");
         }
+        self.ly_write_poll();
         self.move_tick(ctx);
         self.art.poll(ctx);
         if self.art.warm_left() > 0 {
