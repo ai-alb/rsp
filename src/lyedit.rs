@@ -75,7 +75,9 @@ impl App {
         let Some(s) = self.cur.and_then(|i| self.queue.get(i)).cloned() else { return };
         let stem = std::path::Path::new(&s.path).file_stem().map(|x| x.to_string_lossy().into_owned()).unwrap_or_default();
         let title = if s.title.is_empty() { stem } else { s.title.clone() };
-        let orig = crate::lyrics::read_text(&s.path, db::get_setting(&self.db, &format!("lrc:{}", s.path))).replace("\r\n", "\n");
+        // the same rule as the pane: a newer `.lrc` file beats the database copy
+        let dbv = self.ly_db_copy(&s.path);
+        let orig = crate::lyrics::read_text(&s.path, dbv).replace("\r\n", "\n");
         let mut text = orig.clone();
         // the draft of another song stays kept (R257)
         let kept = LYED_KEEP.lock().ok().and_then(|mut g| if g.as_ref().is_some_and(|(p, _)| *p == s.path) { g.take() } else { None });

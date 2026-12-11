@@ -24,7 +24,7 @@ impl App {
         let has_tl = Arc::new(std::sync::atomic::AtomicBool::new(false));
         {
             let (a, pth) = (synced.clone(), s.path.clone());
-            let dbv = db::get_setting(&self.db, &format!("lrc:{}", s.path));
+            let dbv = self.ly_db_copy(&s.path); // a newer `.lrc` file beats the database copy
             let (t, tdb) = (has_tl.clone(), db::get_setting(&self.db, &format!("tlrc:{}", s.path)));
             std::thread::spawn(move || {
                 t.store(!crate::lyrics::read_tl(&pth, tdb).is_empty(), std::sync::atomic::Ordering::Relaxed);

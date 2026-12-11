@@ -160,7 +160,7 @@ fn lrclib_get(path: &str) -> Result<Vec<Value>, String> {
         Ok(Value::Array(a)) => Ok(a),
         Ok(v @ Value::Object(_)) => Ok(vec![v]),
         Ok(_) => Ok(vec![]),
-        Err(e) => Err(format!("unreachable ({e})")),
+        Err(e) => Err(format!("unreadable answer ({e})")),
     }
 }
 
@@ -313,8 +313,14 @@ pub fn find_synced(title: &str, artist: &str, dur: f32) -> Result<Option<String>
     Ok(None)
 }
 
-/// HTML lyErr.
+/// HTML lyErr. An answer from the site (bad status, unreadable body) is not a connection problem and says so.
 pub fn lyerr(e: &str) -> String {
+    if e.starts_with("HTTP ") {
+        return format!("lrclib.net answered {e}");
+    }
+    if e.starts_with("unreadable") {
+        return "lrclib.net sent an unreadable answer".to_string();
+    }
     let l = e.to_lowercase();
     format!("Could not reach lrclib.net ({})", if l.contains("timeout") || l.contains("timed out") { "timed out" } else { "check your connection" })
 }
@@ -613,8 +619,8 @@ pub fn search(q: &Query, album: &str, dur: u32, free: &str) -> Result<Found, Str
         add(c);
     }
     if !ok && out.is_empty() {
-        let timed = lr.iter().any(|r| matches!(r, Err(e) if e.contains("timed out") || e.contains("Timeout") || e.contains("timeout")));
-        return Err(format!("Could not reach lrclib.net ({})", if timed { "timed out" } else { "check your connection" }));
+        let first = lr.iter().find_map(|r| r.as_ref().err()).map_or("", String::as_str);
+        return Err(lyerr(first));
     }
     let mut note = String::new();
     if !ok {

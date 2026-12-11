@@ -8,7 +8,7 @@ use std::sync::mpsc::Sender;
 use std::sync::{Arc, Mutex, OnceLock};
 
 // MusicBrainz asks for a User-Agent in the form `AppName/version ( contact URL or e-mail )`. Plain documented form since v1.4g.
-const UA_MB: &str = "rsmus/5.37 ( https://github.com/ai-alb/rsp )";
+const UA_MB: &str = "rsmus/5.38 ( https://github.com/ai-alb/rsp )";
 const NE: &str = "https://music.163.com/";
 const PER_SOURCE: usize = 8;
 /// A download larger than this is refused.
@@ -86,7 +86,7 @@ fn text(v: &Value) -> String {
 // ------------------------------------------------------------------ MusicBrainz + Cover Art Archive
 /// One MusicBrainz request. MusicBrainz allows 1 request per second for the whole app: all calls queue here, 1.1 s apart.
 /// It also sheds load: a share of the requests gets 503 / 429 with `Retry-After: 1` (seen 2026-12, about 2 of 3 failed). Its advice
-/// is to retry, at least 1 s apart, until one gets through. So up to 8 tries, 1.5 to 3 s apart. A timeout or network error is retried the same way.
+/// is to retry, at least 1 s apart, until one gets through. So up to 8 tries, 1.5 to 3 s apart. A timeout or network error is retried once; two in a row stop (site down or offline).
 pub(crate) fn mb_fetch(url: &str) -> Result<(u16, String), String> {
     mb_get(url)
 }
@@ -97,6 +97,7 @@ fn mb_get(url: &str) -> Result<(u16, String), String> {
     const WAIT_MS: [u64; 7] = [1500, 1500, 2000, 2000, 2500, 2500, 3000];
     let mut out = (0u16, String::new());
     let mut err = String::new();
+    let mut net_fails = 0;
     for attempt in 0..=WAIT_MS.len() {
         {
             // the lock is held while waiting, so concurrent callers line up behind each other
@@ -112,12 +113,19 @@ fn mb_get(url: &str) -> Result<(u16, String), String> {
         match http(url, None, &[], UA_MB) {
             Ok(o) => {
                 err.clear();
+                net_fails = 0;
                 out = o;
                 if out.0 != 503 && out.0 != 429 {
                     return Ok(out);
                 }
             }
-            Err(e) => err = e,
+            Err(e) => {
+                err = e;
+                net_fails += 1;
+                if net_fails > 1 {
+                    break;
+                }
+            }
         }
         if attempt < WAIT_MS.len() {
             std::thread::sleep(Duration::from_millis(WAIT_MS[attempt]));
