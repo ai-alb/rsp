@@ -124,13 +124,19 @@ pub fn add_folder(c: &Connection, p: &str) {
     note_write(c.execute("INSERT OR IGNORE INTO folders(path) VALUES(?1)", params![p]));
 }
 
-/// Removes the folder and every song stored under it.
+/// Removes the folder and the songs stored under it, except songs that another listed folder also covers.
 pub fn remove_folder(c: &Connection, p: &str) {
     note_write(c.execute("DELETE FROM folders WHERE path=?1", params![p]));
-    let like = format!("{}%", escape_like(&with_sep(p)));
-    note_write(c.execute("DELETE FROM songs WHERE path LIKE ?1 ESCAPE '\\'", params![like]));
+    // R347: songs that lie under a folder still in the list (nested music folders) stay, their rows are still wanted
+    let mut args = vec![format!("{}%", escape_like(&with_sep(p)))];
+    let mut rest = String::new();
+    for f in folders(c) {
+        args.push(format!("{}%", escape_like(&with_sep(&f))));
+        rest.push_str(&format!(" AND path NOT LIKE ?{} ESCAPE '\\'", args.len()));
+    }
+    note_write(c.execute(&format!("DELETE FROM songs WHERE path LIKE ?1 ESCAPE '\\'{rest}"), rusqlite::params_from_iter(args.iter())));
     // the quality verdict is only a cache; favourites, play counts and dates added stay on purpose (the songs may come back)
-    let _ = c.execute("DELETE FROM quality WHERE path LIKE ?1 ESCAPE '\\'", params![like]);
+    let _ = c.execute(&format!("DELETE FROM quality WHERE path LIKE ?1 ESCAPE '\\'{rest}"), rusqlite::params_from_iter(args.iter()));
 }
 
 pub fn with_sep(p: &str) -> String {
