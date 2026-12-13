@@ -10,7 +10,8 @@ const HYS: f32 = 1.0;
 const WMUL: f32 = 1.5; // distance per wheel pixel, left half of the pane
 const MINV: f32 = 110.0;
 const ES: f32 = 10.0; // distance per wheel pixel at the right edge
-const STEP_ROWS: f32 = 5.0; // list panes, normal zone: one wheel notch = this many rows, landing on a row edge (no long smear at 30 fps)
+const STEP_ROWS: f32 = 5.0; // list panes, middle of the left half: one wheel notch = this many rows, landing on a row edge (no long smear at 30 fps)
+const STEP_1_TO: f32 = 0.25; // left of this (0 = left edge, 1 = right edge) one notch = 1 row
 const STEP_T: f32 = 0.1; // glide time of such a step
 const RAMP_FROM: f32 = 0.5; // where the acceleration starts (0 = left edge, 1 = right edge)
 const LINE_PX: f32 = 100.0; // one wheel notch (what the browser reports on Windows)
@@ -101,7 +102,8 @@ impl Scroller {
         };
         let fx = ((pos.x - self.area.left()) / self.area.width().max(1.0)).clamp(0.0, 1.0);
         if self.rows > 0.0 && fx <= RAMP_FROM {
-            // normal zone of a list: whole steps of STEP_ROWS rows
+            // left half of a list: whole steps, 1 row at the far left, STEP_ROWS in the middle
+            let rows_per = if fx < STEP_1_TO { 1.0 } else { STEP_ROWS };
             let n = -match unit {
                 egui::MouseWheelUnit::Line => dy,
                 egui::MouseWheelUnit::Point => dy / LINE_PX,
@@ -116,7 +118,7 @@ impl Scroller {
             if k != 0.0 {
                 self.acc -= k;
                 self.smt = STEP_T;
-                self.pending.push((k * STEP_ROWS * self.rows, true));
+                self.pending.push((k * rows_per * self.rows, true));
             }
             return true;
         }
