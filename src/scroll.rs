@@ -40,6 +40,7 @@ pub struct Scroller {
     springing: bool,
     spring_first: bool,
     es: f32, // multiplier at the right edge
+    ppp: f32, // screen pixels per point, set every frame
 }
 
 impl Scroller {
@@ -67,6 +68,7 @@ impl Scroller {
             springing: false,
             spring_first: false,
             es: ES,
+            ppp: 1.0,
         }
     }
 
@@ -89,6 +91,7 @@ impl Scroller {
     /// Before the list is shown: returns the offset to set, if any. `req` (a jump from elsewhere) wins over the glide.
     pub fn pre(&mut self, ctx: &egui::Context, req: Option<f32>) -> Option<f32> {
         let dt = ctx.input(|i| i.stable_dt).min(0.05);
+        self.ppp = ctx.pixels_per_point().max(0.5);
         if req.is_some() {
             self.running = false;
             self.pending.clear();
@@ -135,6 +138,11 @@ impl Scroller {
         self.over
     }
 
+    /// Nearest whole screen pixel. Whole points are not whole pixels at 110 / 125 % DPI, and text blurs between pixels.
+    fn snap(&self, v: f32) -> f32 {
+        (v * self.ppp).round() / self.ppp
+    }
+
     fn bounce(&mut self, add: f32) {
         self.ov = (self.ov + add * 25.0 * (1.0 - self.over.abs() / 110.0).max(0.0)).clamp(-3600.0, 3600.0);
         if !self.springing {
@@ -149,7 +157,7 @@ impl Scroller {
             self.running = false;
         }
         if !self.running {
-            self.pos = off;
+            self.pos = self.snap(off);
             self.sp = off;
             self.tgt = off;
             self.tu = off;
@@ -216,10 +224,10 @@ impl Scroller {
             self.bounce(if v < 0.0 { -1.0 } else { 1.0 } * (v.abs() * 0.012).max(70.0)); // reached an end still moving
             self.bounced = true;
         }
-        // whole-pixel stepper
+        // whole-pixel stepper (k and need in screen pixels)
         let p_before = self.pos;
         let mut k = self.stp;
-        let need = self.sp - self.pos;
+        let need = (self.sp - self.pos) * self.ppp;
         if need - k > HYS {
             k += 1.0;
         } else if need - k < -HYS {
@@ -228,14 +236,14 @@ impl Scroller {
         if (need - k).abs() > 3.0 {
             k = need.round();
         }
-        if self.sp == self.tu && (self.tu - self.pos).abs() <= k.abs().max(1.5) {
-            self.pos = self.tu.round();
+        if self.sp == self.tu && (self.tu - self.pos).abs() * self.ppp <= k.abs().max(1.5) {
+            self.pos = self.snap(self.tu);
             k = 0.0;
         } else {
-            self.pos += k;
+            self.pos = self.snap(self.pos + k / self.ppp); // stays exactly on the pixel grid, no float drift
         }
         self.stp = k;
-        let done = self.sp == self.tu && self.pos == self.tu.round();
+        let done = self.sp == self.tu && self.pos == self.snap(self.tu);
         if done && self.tgt >= mx {
             self.pos = mx;
         }
