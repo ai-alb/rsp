@@ -4,7 +4,8 @@
 //! WMUL at the middle of the pane to ES at the right edge.
 use eframe::egui;
 
-const SMT: f32 = 0.4;
+const SMT_FAST: f32 = 0.4; // glide time at the accel edge (HTML value)
+const SMT_SLOW: f32 = 0.8; // glide time in the normal zone: half the speed per frame at the 30 fps cap, less smear
 const HYS: f32 = 1.0;
 const WMUL: f32 = 1.5; // distance per wheel pixel, left half of the pane
 const MINV: f32 = 110.0;
@@ -12,9 +13,13 @@ const ES: f32 = 10.0; // distance per wheel pixel at the right edge
 const RAMP_FROM: f32 = 0.5; // where the acceleration starts (0 = left edge, 1 = right edge)
 const LINE_PX: f32 = 100.0; // one wheel notch (what the browser reports on Windows)
 
+/// 0 in the normal zone, 1 at the right edge.
+fn ramp(fx: f32) -> f32 {
+    ((fx - RAMP_FROM) / (1.0 - RAMP_FROM)).clamp(0.0, 1.0)
+}
+
 fn multiplier(fx: f32, es: f32) -> f32 {
-    let t = ((fx - RAMP_FROM) / (1.0 - RAMP_FROM)).clamp(0.0, 1.0);
-    WMUL + (es - WMUL) * t
+    WMUL + (es - WMUL) * ramp(fx)
 }
 
 pub struct Scroller {
@@ -41,6 +46,7 @@ pub struct Scroller {
     spring_first: bool,
     es: f32, // multiplier at the right edge
     ppp: f32, // screen pixels per point, set every frame
+    smt: f32, // glide time of the last wheel event
 }
 
 impl Scroller {
@@ -69,6 +75,7 @@ impl Scroller {
             spring_first: false,
             es: ES,
             ppp: 1.0,
+            smt: SMT_SLOW,
         }
     }
 
@@ -83,6 +90,7 @@ impl Scroller {
             egui::MouseWheelUnit::Page => self.area.height(),
         };
         let fx = ((pos.x - self.area.left()) / self.area.width().max(1.0)).clamp(0.0, 1.0);
+        self.smt = SMT_SLOW + (SMT_FAST - SMT_SLOW) * ramp(fx);
         // egui: positive = towards the top; the HTML's deltaY is the other way round
         self.pending.push(-dy * px * multiplier(fx, self.es));
         true
@@ -180,7 +188,7 @@ impl Scroller {
         if !self.running {
             self.running = true;
             self.first = true;
-            self.sv = (self.tgt - self.pos) / SMT;
+            self.sv = (self.tgt - self.pos) / self.smt;
         }
     }
 
@@ -198,7 +206,7 @@ impl Scroller {
             self.tu = self.tgt;
         }
         // critically damped spring towards the target
-        let w = 2.0 / SMT;
+        let w = 2.0 / self.smt;
         let c1 = self.sp - self.tu;
         let c2 = self.sv + w * c1;
         let e = (-w * dt).exp();
