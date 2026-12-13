@@ -10,6 +10,8 @@ const HYS: f32 = 1.0;
 const WMUL: f32 = 1.5; // distance per wheel pixel, left half of the pane
 const MINV: f32 = 110.0;
 const ES: f32 = 10.0; // distance per wheel pixel at the right edge
+const STEP_ROWS: f32 = 5.0; // list panes, normal zone: one wheel notch = this many rows, landing on a row edge (no long smear at 30 fps)
+const STEP_T: f32 = 0.1; // glide time of such a step
 const RAMP_FROM: f32 = 0.5; // where the acceleration starts (0 = left edge, 1 = right edge)
 const LINE_PX: f32 = 100.0; // one wheel notch (what the browser reports on Windows)
 
@@ -27,7 +29,7 @@ pub struct Scroller {
     layer: Option<egui::LayerId>,
     off: f32, // offset the list really had last frame
     max: f32,
-    pending: Vec<f32>,        // wheel pixels
+    pending: Vec<(f32, bool)>, // wheel pixels, and whether the target snaps to a row edge
     running: bool,
     first: bool,
     pos: f32,
@@ -47,6 +49,10 @@ pub struct Scroller {
     es: f32, // multiplier at the right edge
     ppp: f32, // screen pixels per point, set every frame
     smt: f32, // glide time of the last wheel event
+    rows: f32, // row height of a list pane (0 = free glide, no row steps)
+    acc: f32,  // notches not yet worth a step (touchpad)
+    acc_fresh: bool, // acc changed since the last frame
+    acc_t: f64,      // time of that frame
 }
 
 impl Scroller {
@@ -76,6 +82,10 @@ impl Scroller {
             es: ES,
             ppp: 1.0,
             smt: SMT_SLOW,
+            rows: 0.0,
+            acc: 0.0,
+            acc_fresh: false,
+            acc_t: 0.0,
         }
     }
 
@@ -90,9 +100,29 @@ impl Scroller {
             egui::MouseWheelUnit::Page => self.area.height(),
         };
         let fx = ((pos.x - self.area.left()) / self.area.width().max(1.0)).clamp(0.0, 1.0);
+        if self.rows > 0.0 && fx <= RAMP_FROM {
+            // normal zone of a list: whole steps of STEP_ROWS rows
+            let n = -match unit {
+                egui::MouseWheelUnit::Line => dy,
+                egui::MouseWheelUnit::Point => dy / LINE_PX,
+                egui::MouseWheelUnit::Page => dy,
+            };
+            if self.acc * n < 0.0 {
+                self.acc = 0.0; // turned round
+            }
+            self.acc += n;
+            self.acc_fresh = true;
+            let k = self.acc.trunc();
+            if k != 0.0 {
+                self.acc -= k;
+                self.smt = STEP_T;
+                self.pending.push((k * STEP_ROWS * self.rows, true));
+            }
+            return true;
+        }
         self.smt = SMT_SLOW + (SMT_FAST - SMT_SLOW) * ramp(fx);
         // egui: positive = towards the top; the HTML's deltaY is the other way round
-        self.pending.push(-dy * px * multiplier(fx, self.es));
+        self.pending.push((-dy * px * multiplier(fx, self.es), false));
         true
     }
 
@@ -100,12 +130,19 @@ impl Scroller {
     pub fn pre(&mut self, ctx: &egui::Context, req: Option<f32>) -> Option<f32> {
         let dt = ctx.input(|i| i.stable_dt).min(0.05);
         self.ppp = ctx.pixels_per_point().max(0.5);
+        let now = ctx.input(|i| i.time);
+        if self.acc_fresh {
+            self.acc_fresh = false;
+            self.acc_t = now;
+        } else if now - self.acc_t > 0.4 {
+            self.acc = 0.0; // a leftover half notch must not turn into a step much later
+        }
         if req.is_some() {
             self.running = false;
             self.pending.clear();
         }
-        for dy in std::mem::take(&mut self.pending) {
-            self.roll(dy);
+        for (dy, snap) in std::mem::take(&mut self.pending) {
+            self.roll(dy, snap);
         }
         let want = req.or_else(|| if self.running { self.step(dt) } else { None });
         if self.springing {
@@ -137,6 +174,11 @@ impl Scroller {
         self.off = off;
     }
 
+    /// Row height of a list pane: the normal zone then scrolls in whole steps of rows. Call before `pre`.
+    pub fn set_rows(&mut self, h: f32) {
+        self.rows = h.max(0.0);
+    }
+
     pub fn set_max_accel(&mut self, es: f32) {
         self.es = es;
     }
@@ -159,7 +201,7 @@ impl Scroller {
         }
     }
 
-    fn roll(&mut self, dy: f32) {
+    fn roll(&mut self, dy: f32, to_row: bool) {
         let (off, lim) = (self.off, self.max);
         if self.running && (off - self.last).abs() > 2.0 {
             self.running = false;
@@ -176,7 +218,10 @@ impl Scroller {
             self.bounced = false;
             self.lv = 0.0;
         }
-        let want = self.tu + dy;
+        let mut want = self.tu + dy;
+        if to_row && self.rows > 0.0 {
+            want = (want / self.rows).round() * self.rows;
+        }
         self.tgt = want.clamp(0.0, lim);
         let at_end = if want < self.tgt { off <= 0.5 } else { off >= lim - 0.5 };
         if want != self.tgt && at_end {
