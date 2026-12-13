@@ -417,6 +417,7 @@ impl App {
             self.ly_none_msg(&host, area, wrap, pad);
         } else {
             let mut sa = egui::ScrollArea::vertical().id_salt("lyrics_scroll").auto_shrink(false).scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysHidden);
+            self.ly_sc.set_edges(rows.iter().map(|r| r.1 - pad), area.width() * 0.25); // left quarter: 1 line per notch
             if let Some(v) = self.ly_sc.pre(&ctx, req) {
                 sa = sa.vertical_scroll_offset(v);
             }

@@ -50,7 +50,8 @@ pub struct Scroller {
     ppp: f32, // screen pixels per point, set every frame
     smt: f32, // glide time of the last wheel event
     rows: f32, // row height of a list pane (0 = free glide, no row steps)
-    art_end: f32, // right edge of the cover in a row, points from the pane's left edge
+    art_end: f32, // right edge of the cover in a row (lyrics: of the 1-line zone), points from the pane's left edge
+    edges: Vec<f32>, // lyrics: offset of every line (sorted); empty in the list panes (equal rows) and the editor (free glide)
     acc: f32,  // notches not yet worth a step (touchpad)
     acc_fresh: bool, // acc changed since the last frame
     acc_t: f64,      // time of that frame
@@ -85,6 +86,7 @@ impl Scroller {
             smt: SMT_SLOW,
             rows: 0.0,
             art_end: 0.0,
+            edges: Vec::new(),
             acc: 0.0,
             acc_fresh: false,
             acc_t: 0.0,
@@ -103,8 +105,8 @@ impl Scroller {
         };
         let fx = ((pos.x - self.area.left()) / self.area.width().max(1.0)).clamp(0.0, 1.0);
         let over_art = pos.x - self.area.left() < self.art_end;
-        if self.rows > 0.0 && (over_art || fx <= RAMP_FROM) {
-            // left half of a list: whole steps, 1 row over the cover, STEP_ROWS from there to the middle
+        if (self.rows > 0.0 || !self.edges.is_empty()) && (over_art || fx <= RAMP_FROM) {
+            // left half of a list / lyrics: whole steps, 1 row (line) over the cover, STEP_ROWS from there to the middle
             let rows_per = if over_art { 1.0 } else { STEP_ROWS };
             let n = -match unit {
                 egui::MouseWheelUnit::Line => dy,
@@ -120,7 +122,7 @@ impl Scroller {
             if k != 0.0 {
                 self.acc -= k;
                 self.smt = STEP_T;
-                self.pending.push((k * rows_per * self.rows, true));
+                self.pending.push((k * rows_per, true)); // a count of rows / lines
             }
             return true;
         }
@@ -184,6 +186,13 @@ impl Scroller {
         self.art_end = art_end;
     }
 
+    /// Lyrics: offset of each line (ascending) and where the 1-line zone ends. The left half then scrolls in whole lines. Call before `pre`.
+    pub fn set_edges(&mut self, tops: impl Iterator<Item = f32>, art_end: f32) {
+        self.edges.clear();
+        self.edges.extend(tops);
+        self.art_end = art_end;
+    }
+
     pub fn set_max_accel(&mut self, es: f32) {
         self.es = es;
     }
@@ -206,6 +215,34 @@ impl Scroller {
         }
     }
 
+    /// Target `n` rows (lines) from the one nearest to the current target: always an edge, or past an end (that bounces).
+    fn step_target(&self, n: f32) -> f32 {
+        let e = &self.edges;
+        if e.is_empty() {
+            return ((self.tu / self.rows.max(1.0)).round() + n) * self.rows;
+        }
+        let last = e.len() - 1;
+        let p = e.partition_point(|&t| t < self.tu);
+        let i = if p == 0 {
+            0
+        } else if p > last {
+            last
+        } else if self.tu - e[p - 1] < e[p] - self.tu {
+            p - 1
+        } else {
+            p
+        };
+        let avg = if last > 0 { ((e[last] - e[0]) / last as f32).max(1.0) } else { 64.0 };
+        let j = i as f32 + n;
+        if j < 0.0 {
+            e[0] + j * avg
+        } else if j > last as f32 {
+            e[last] + (j - last as f32) * avg
+        } else {
+            e[j as usize]
+        }
+    }
+
     fn roll(&mut self, dy: f32, to_row: bool) {
         let (off, lim) = (self.off, self.max);
         if self.running && (off - self.last).abs() > 2.0 {
@@ -223,10 +260,7 @@ impl Scroller {
             self.bounced = false;
             self.lv = 0.0;
         }
-        let mut want = self.tu + dy;
-        if to_row && self.rows > 0.0 {
-            want = (want / self.rows).round() * self.rows;
-        }
+        let want = if to_row { self.step_target(dy) } else { self.tu + dy };
         self.tgt = want.clamp(0.0, lim);
         let at_end = if want < self.tgt { off <= 0.5 } else { off >= lim - 0.5 };
         if want != self.tgt && at_end {
