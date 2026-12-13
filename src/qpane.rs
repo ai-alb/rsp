@@ -91,7 +91,7 @@ impl App {
         // and the natural end of the list near the bottom (clamped); runs at start and whenever the playing row changes
         let q_want = self.q_scroll_to(ui, qn, row_h, filtering, q_changed, scroll_by);
         let mut q_sa = egui::ScrollArea::vertical().id_salt("queue_scroll").auto_shrink(false).scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysHidden);
-        self.q_sc.set_rows(row_h);
+        self.q_sc.set_rows(row_h, tx + 48.0); // cover: x `tx`, 48 wide
         if let Some(y) = self.q_sc.pre(ui.ctx(), q_want) {
             q_sa = q_sa.vertical_scroll_offset(y);
         }

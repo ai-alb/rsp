@@ -49,7 +49,7 @@ impl App {
         ui.spacing_mut().item_spacing.y = 0.0;
         let mut lib_sa = egui::ScrollArea::vertical().id_salt(("lib_scroll", self.nav_gen)).auto_shrink(false).scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysHidden);
         let lib_req = self.lib_req.take();
-        self.lib_sc.set_rows(row_h);
+        self.lib_sc.set_rows(row_h, 8.0 + 48.0); // cover: x 8, 48 wide (`librows.rs`)
         if let Some(y) = self.lib_sc.pre(ctx, lib_req) {
             lib_sa = lib_sa.vertical_scroll_offset(y);
         }

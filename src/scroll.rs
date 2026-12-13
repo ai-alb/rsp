@@ -10,8 +10,7 @@ const HYS: f32 = 1.0;
 const WMUL: f32 = 1.5; // distance per wheel pixel, left half of the pane
 const MINV: f32 = 110.0;
 const ES: f32 = 10.0; // distance per wheel pixel at the right edge
-const STEP_ROWS: f32 = 5.0; // list panes, middle of the left half: one wheel notch = this many rows, landing on a row edge (no long smear at 30 fps)
-const STEP_1_TO: f32 = 0.25; // left of this (0 = left edge, 1 = right edge) one notch = 1 row
+const STEP_ROWS: f32 = 5.0; // list panes, middle of the left half: one wheel notch = this many rows (over the cover: 1 row), landing on a row edge (no long smear at 30 fps)
 const STEP_T: f32 = 0.1; // glide time of such a step
 const RAMP_FROM: f32 = 0.5; // where the acceleration starts (0 = left edge, 1 = right edge)
 const LINE_PX: f32 = 100.0; // one wheel notch (what the browser reports on Windows)
@@ -51,6 +50,7 @@ pub struct Scroller {
     ppp: f32, // screen pixels per point, set every frame
     smt: f32, // glide time of the last wheel event
     rows: f32, // row height of a list pane (0 = free glide, no row steps)
+    art_end: f32, // right edge of the cover in a row, points from the pane's left edge
     acc: f32,  // notches not yet worth a step (touchpad)
     acc_fresh: bool, // acc changed since the last frame
     acc_t: f64,      // time of that frame
@@ -84,6 +84,7 @@ impl Scroller {
             ppp: 1.0,
             smt: SMT_SLOW,
             rows: 0.0,
+            art_end: 0.0,
             acc: 0.0,
             acc_fresh: false,
             acc_t: 0.0,
@@ -101,9 +102,10 @@ impl Scroller {
             egui::MouseWheelUnit::Page => self.area.height(),
         };
         let fx = ((pos.x - self.area.left()) / self.area.width().max(1.0)).clamp(0.0, 1.0);
-        if self.rows > 0.0 && fx <= RAMP_FROM {
-            // left half of a list: whole steps, 1 row at the far left, STEP_ROWS in the middle
-            let rows_per = if fx < STEP_1_TO { 1.0 } else { STEP_ROWS };
+        let over_art = pos.x - self.area.left() < self.art_end;
+        if self.rows > 0.0 && (over_art || fx <= RAMP_FROM) {
+            // left half of a list: whole steps, 1 row over the cover, STEP_ROWS from there to the middle
+            let rows_per = if over_art { 1.0 } else { STEP_ROWS };
             let n = -match unit {
                 egui::MouseWheelUnit::Line => dy,
                 egui::MouseWheelUnit::Point => dy / LINE_PX,
@@ -176,9 +178,10 @@ impl Scroller {
         self.off = off;
     }
 
-    /// Row height of a list pane: the normal zone then scrolls in whole steps of rows. Call before `pre`.
-    pub fn set_rows(&mut self, h: f32) {
+    /// Row height of a list pane and where its cover ends: the left half then scrolls in whole steps of rows. Call before `pre`.
+    pub fn set_rows(&mut self, h: f32, art_end: f32) {
         self.rows = h.max(0.0);
+        self.art_end = art_end;
     }
 
     pub fn set_max_accel(&mut self, es: f32) {
